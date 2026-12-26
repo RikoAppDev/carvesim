@@ -1,0 +1,1141 @@
+import {
+  BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, LinearMipmapLinearFilter, Material, Matrix4, Mesh, MeshStandardMaterial,
+  Object3D, RepeatWrapping, SRGBColorSpace,
+} from 'three';
+import type { V3 } from '../core/types';
+import { smoothLine, type CourseSetup } from '../game/gates';
+import type { Terrain } from '../world/terrain';
+import { Geo, MATS, type Mat } from './kit/geo';
+import { hook, type Patch } from './kit/material';
+import { Lods, Pool, type View } from './kit/pool';
+import { fitText, SignSheet } from './kit/signs';
+import { random } from './plan';
+
+const RED = [0.74, 0.014, 0.018] as const;
+const BLUE = [0.01, 0.11, 0.8] as const;
+/** Invented sponsors. */
+const BRANDS: [string, string, string][] = [
+  ['FIRNLINE', '#0b3a75', '#ffffff'],
+  ['BERGLAUT', '#c8102e', '#ffffff'],
+  ['KARVO SKI', '#f5c400', '#14181c'],
+  ['NEVORA', '#ffffff', '#0b3a75'],
+  ['HOLZWERK 77', '#1b5e3a', '#ffffff'],
+  ['ALTIVIA', '#14181c', '#ffffff'],
+];
+
+/** Panel of the direction gates, 0.75 m wide and 0.5 m high, 1 m above the snow. */
+const PANEL_W = 0.75;
+const PANEL_H = 0.5;
+const PANEL_Y = 1.05;
+
+const TINT: Mat = { ...MATS.paint, snow: 0 };
+
+function gatePole(detail: boolean): Geo {
+  const g = new Geo(200);
+  const n = detail ? 9 : 3;
+  g.use(TINT).cyl([0, 0.06, 0], [0, 1.8, 0], 0.0145, 0.0145, n, detail);
+  if (detail) {
+    // Spring hinge at the snow surface.
+    g.use(MATS.black).cyl([0, -0.12, 0], [0, 0.07, 0], 0.021, 0.019, 9);
+    g.use({ ...TINT, color: 0xb9b9b9 }).cyl([0, 1.79, 0], [0, 1.815, 0], 0.0165, 0.0165, 9);
+  }
+  return g;
+}
+
+function gatePanel(): Geo {
+  const g = new Geo(300);
+  g.use({ ...MATS.plaster, color: 0xffffff, snow: 0, tint: true, scale: 0.35 });
+  const y0 = PANEL_Y;
+  const n = 6;
+  // Cloth stretched between two poles: slightly hollow, both faces.
+  for (const s of [1, -1]) {
+    const at = (u: number, v: number): [number, number, number] => [
+      (u - 0.5) * PANEL_W * s, y0 + v * PANEL_H, s * 0.004 + 0.035 * Math.sin(u * Math.PI) * (0.6 + 0.4 * Math.sin(v * Math.PI)) * 1,
+    ];
+    g.sheet(n, 3, (u, v) => at(u, v));
+  }
+  g.use({ ...TINT, color: 0xf2f2f2 });
+  for (const s of [-1, 1]) for (const v of [0.06, 0.94]) g.cyl([(s * PANEL_W) / 2, y0 + v * PANEL_H - 0.03, 0], [(s * PANEL_W) / 2, y0 + v * PANEL_H + 0.03, 0], 0.021, 0.021, 7, false);
+  return g;
+}
+
+/** Standing person in winter clothes, 1.78 m; faces -Z. `cheer` lifts the arms. */
+function spectator(detail: boolean, cheer: boolean): Geo {
+  const g = new Geo(900);
+  const n = detail ? 12 : 6;
+  const cloth: Mat = { ...MATS.plaster, color: 0xffffff, snow: 0, tint: true, scale: 0.4 };
+  const trousers: Mat = { ...MATS.cushion, color: 0xffffff, snow: 0, style: 201 };
+  const hat: Mat = { ...MATS.cushion, color: 0xffffff, snow: 0, style: 202 };
+  const skin: Mat = { ...MATS.cushion, color: 0xc48f72, snow: 0 };
+  const boot: Mat = { ...MATS.black, color: 0x1a1a1c };
+  for (const s of [-1, 1]) {
+    // One knee is relaxed, feet slightly apart and turned out.
+    const k = s > 0 ? -0.05 : 0;
+    g.use(trousers).tube([[s * 0.13, 0.1, 0.02 + k], [s * 0.115, 0.48, -0.02 + k], [s * 0.095, 0.9, 0]], detail ? 0.082 : 0.09, detail ? 9 : 5, false);
+    if (detail) {
+      g.use(boot).push().move(s * 0.14, 0, k).ry(-s * 0.22);
+      g.box(0, 0.09, 0.0, 0.12, 0.2, 0.15, 0.03).box(0, 0.05, -0.09, 0.115, 0.1, 0.22, 0.035);
+      g.pop();
+    }
+  }
+  // Quilted jacket: ribs, hem and collar.
+  g.use(cloth).push().scale(1.2, 1, 0.84);
+  const body: [number, number][] = [[0.14, 0.76], [0.168, 0.77]];
+  const ribs = detail ? 6 : 2;
+  for (let i = 0; i < ribs; i++) {
+    const y = 0.79 + (i / ribs) * 0.58;
+    const h = 0.58 / ribs;
+    const w = 0.168 - 0.014 * Math.sin((i / ribs) * Math.PI) + (i / ribs) * 0.018;
+    body.push([w - 0.004, y], [w + 0.006, y + h * 0.5], [w - 0.004, y + h]);
+  }
+  body.push([0.16, 1.415], [0.112, 1.465], [0.078, 1.49]);
+  g.lathe(body, n).pop();
+  g.push().move(0, 0, 0.012).lathe([[0.085, 1.45], [0.09, 1.5], [0.082, 1.555], [0.06, 1.56]], n).pop();
+  const seg = detail ? 8 : 4;
+  for (const s of [-1, 1]) {
+    const up = cheer && (detail || s > 0);
+    const path: [number, number, number][] = up
+      ? [[s * 0.21, 1.4, 0], [s * 0.36, 1.5, -0.08], [s * 0.33, 1.8, -0.14]]
+      : [[s * 0.21, 1.41, 0], [s * 0.285, 1.16, 0.03], [s * 0.2, 0.98, -0.14]];
+    g.use(cloth).tube(path, 0.058, seg);
+    const e = path[2];
+    if (detail) g.use(boot).push().move(e[0], e[1] + (up ? 0.05 : 0), e[2] - (up ? 0.01 : 0.03)).lathe([[0.001, -0.06], [0.045, -0.04], [0.05, 0.02], [0.03, 0.07], [0.001, 0.085]], 8).pop();
+  }
+  g.push().move(0, 1.635, -0.012).scale(0.86, 1, 1);
+  g.use(skin).lathe([[0.045, -0.125], [0.068, -0.1], [0.088, -0.045], [0.095, 0.02], [0.09, 0.06]], n);
+  g.use(hat).lathe([[0.1, 0.02], [0.106, 0.045], [0.104, 0.075], [0.096, 0.1], [0.07, 0.137], [0.03, 0.155], [0.001, 0.158]], n);
+  if (detail) {
+    g.use(skin).box(0, -0.012, -0.095, 0.026, 0.045, 0.03, 0.008);
+    // Sunglasses or goggles.
+    g.use({ ...MATS.glass, color: 0x0b0d10 }).box(0, 0.012, -0.082, 0.15, 0.04, 0.03, 0.012);
+    g.use(hat).push().move(0, 0.175, 0).lathe([[0.001, -0.03], [0.03, 0], [0.001, 0.03]], 7).pop();
+  }
+  g.pop();
+  return g;
+}
+
+/** Diamond netting as a repeating texture, 0.5 m per tile. */
+function netTexture(): CanvasTexture {
+  const S = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const c = cv.getContext('2d')!;
+  const im = c.createImageData(S, S);
+  const k = 6;
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const u = ((x + y) / S) * k;
+      const v = ((x - y) / S) * k;
+      const d = Math.min(Math.abs(u - Math.round(u)), Math.abs(v - Math.round(v)));
+      const knot = Math.hypot(u - Math.round(u), v - Math.round(v));
+      const a = Math.max(0, Math.min(1, (0.11 - d) / 0.05 + 0.5), Math.min(1, (0.19 - knot) / 0.05 + 0.5));
+      const o = (y * S + x) * 4;
+      im.data[o] = im.data[o + 1] = im.data[o + 2] = 200 + 55 * Math.max(0, 1 - d * 9);
+      im.data[o + 3] = a * 255;
+    }
+  c.putImageData(im, 0, 0);
+  const t = new CanvasTexture(cv);
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.colorSpace = SRGBColorSpace;
+  t.minFilter = LinearMipmapLinearFilter;
+  t.anisotropy = 8;
+  return t;
+}
+
+interface Ribbon {
+  pos: number[];
+  nor: number[];
+  uv: number[];
+  col: number[];
+  idx: number[];
+}
+const ribbon = (): Ribbon => ({ pos: [], nor: [], uv: [], col: [], idx: [] });
+
+function fill(mesh: Mesh, r: Ribbon) {
+  const g = new BufferGeometry();
+  if (!r.idx.length) {
+    r.pos.push(0, -9999, 0);
+    r.nor.push(0, 1, 0);
+    r.uv.push(0, 0);
+    r.col.push(1, 1, 1);
+    r.idx.push(0, 0, 0);
+  }
+  g.setAttribute('position', new BufferAttribute(new Float32Array(r.pos), 3));
+  g.setAttribute('normal', new BufferAttribute(new Float32Array(r.nor), 3));
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(r.uv), 2));
+  g.setAttribute('color', new BufferAttribute(new Float32Array(r.col), 3));
+  g.setIndex(new BufferAttribute(new Uint32Array(r.idx), 1));
+  mesh.geometry.dispose();
+  mesh.geometry = g;
+}
+
+interface Gate {
+  /** Foot of each pole and panel: x, y, z; pool offsets. */
+  poles: { o: number; x: number; y: number; z: number }[];
+  panels: { o: number; x: number; y: number; z: number; yaw: number }[];
+  /** Axis of the bend, in plan. */
+  ax: number;
+  az: number;
+  angle: number;
+  speed: number;
+  /** Which of the two sides was hit: only the inner one moves. */
+  inner: number;
+  live: boolean;
+}
+
+export class Course {
+  readonly root = new Object3D();
+  private readonly pole: Pool;
+  private readonly panel: Pool;
+  private readonly crowd: Pool[];
+  private readonly lods: Lods[] = [];
+  private readonly solid: Mesh;
+  private readonly nets: Mesh;
+  private readonly dye: Mesh;
+  private readonly banners: Mesh;
+  private readonly signs: SignSheet;
+  /** Columns and walls of the course buildings: x, z, radius. */
+  solids = new Float32Array(0);
+  private circles: number[] = [];
+  private gates: Gate[] = [];
+  private wand: { o: number; x: number; y: number; z: number; yaw: number; t: number } | null = null;
+  private setup: CourseSetup | null = null;
+  private readonly m = new Matrix4();
+  private readonly q = new Matrix4();
+  private time = 0;
+
+  constructor(parent: Object3D, kit: Material, patch: Patch | undefined, private readonly terrain: Terrain, quality: number, private readonly blocked: (x: number, z: number) => boolean) {
+    this.root.name = 'course';
+    this.root.matrixAutoUpdate = false;
+    parent.add(this.root);
+    const lods = (name: string, levels: { g: Geo; to: number; cap: number; cast?: boolean }[]) => {
+      const l = new Lods(this.root, kit, levels.map((v) => ({ geometry: v.g.build(), to: v.to, cap: v.cap, cast: v.cast })), name);
+      this.lods.push(l);
+      return new Pool(l);
+    };
+    this.pole = lods('gate-pole', [{ g: gatePole(true), to: 70, cap: 500 }, { g: gatePole(false), to: 800, cap: 2400, cast: false }]);
+    this.panel = lods('gate-panel', [{ g: gatePanel(), to: 1100, cap: 260 }]);
+    this.crowd = [false, true].map((cheer) =>
+      lods(cheer ? 'fans' : 'spectators', [{ g: spectator(true, cheer), to: 45, cap: 180 }, { g: spectator(false, cheer), to: 420, cap: Math.round(300 * quality), cast: false }]));
+
+    const net = new MeshStandardMaterial({ map: netTexture(), vertexColors: true, transparent: true, side: DoubleSide, roughness: 0.75, depthWrite: false });
+    net.name = 'net';
+    patch?.(net);
+    this.nets = this.mesh(net, 'nets', false);
+    const dye = new MeshStandardMaterial({ color: 0xffffff, vertexColors: true, transparent: true, depthWrite: false, roughness: 0.85 });
+    dye.name = 'dye';
+    hook(dye, 'kit-dye', (s) => {
+      // Lifted towards the camera, so that the line stays on the snow at every distance.
+      s.vertexShader = s.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vDye;')
+        .replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix*vec4(transformed,1.0);
+           vDye = vec3(uv, 0.0);
+           mvPosition.xyz *= 1.0-0.0035-0.02/max(1.0,length(mvPosition.xyz));
+           gl_Position = projectionMatrix*mvPosition;`);
+      s.fragmentShader = s.fragmentShader
+        .replace('#include <common>', `#include <common>
+           varying vec3 vDye;
+           float dh(vec2 p){ p = fract(p*vec2(0.1031,0.1030)); p += dot(p,p.yx+33.33); return fract((p.x+p.y)*p.x); }
+           float dn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+             return mix(mix(dh(i),dh(i+vec2(1,0)),f.x),mix(dh(i+vec2(0,1)),dh(i+vec2(1,1)),f.x),f.y); }`)
+        .replace('#include <map_fragment>', `{
+           // Sprayed by hand: soft edges, uneven pressure, droplets beside the line.
+           float a = abs(vDye.x);
+           float n = dn(vDye.yy*vec2(1.3,1.7)+3.0)*0.6 + dn(vec2(vDye.x*5.0,vDye.y*9.0))*0.4;
+           float body = smoothstep(1.0,0.35,a+0.45*(n-0.5));
+           float drops = step(0.86,dn(vec2(vDye.x*9.0,vDye.y*26.0)))*smoothstep(1.0,0.8,a);
+           diffuseColor.a = clamp(body*(0.45+0.5*n)+0.35*drops,0.0,0.86);
+         }`);
+    }, patch);
+    this.dye = this.mesh(dye, 'dye-lines', false);
+    this.dye.renderOrder = -1;
+    this.solid = this.mesh(kit, 'course-structures', true);
+    this.solid.geometry = emptySolid();
+    this.signs = new SignSheet(1024, 1024);
+    BRANDS.forEach((b, i) => this.brand(i, b));
+    const sm = this.signs.material(patch);
+    sm.side = DoubleSide;
+    this.banners = this.mesh(sm, 'course-banners', false);
+    for (const m of [this.nets, this.dye, this.banners]) fill(m, ribbon());
+    this.show(null);
+  }
+
+  private mesh(m: Material, name: string, cast: boolean): Mesh {
+    const o = new Mesh(new BufferGeometry(), m);
+    o.name = name;
+    o.frustumCulled = false;
+    o.matrixAutoUpdate = false;
+    o.receiveShadow = true;
+    if (cast) o.layers.enable(1);
+    this.root.add(o);
+    return o;
+  }
+
+  private brand(i: number, [name, bg, fg]: [string, string, string]) {
+    return this.signs.label(`brand${i}`, 332, 66, (c, w, h) => {
+      c.fillStyle = bg;
+      c.fillRect(-2, -2, w + 4, h + 4);
+      c.fillStyle = fg;
+      const mark = i % 3;
+      c.save();
+      c.translate(36, h / 2);
+      c.beginPath();
+      if (mark === 0) for (const [x, y] of [[-20, 16], [-6, -14], [2, 2], [8, -8], [22, 16]]) c.lineTo(x, y);
+      else if (mark === 1) c.arc(0, 0, 17, 0.6, 5.2);
+      else c.rect(-15, -15, 30, 30);
+      if (mark === 1) {
+        c.lineWidth = 8;
+        c.strokeStyle = fg;
+        c.stroke();
+      } else c.fill();
+      c.restore();
+      fitText(c, name, w / 2 + 26, h / 2 + 3, w - 90, 44, 800);
+    });
+  }
+
+  show(setup: CourseSetup | null) {
+    this.setup = setup;
+    this.gates = [];
+    this.circles = [];
+    this.wand = null;
+    this.pole.clear();
+    this.panel.clear();
+    for (const c of this.crowd) c.clear();
+    const s = new Geo(4000);
+    const nets = ribbon();
+    const dye = ribbon();
+    const boards = ribbon();
+    if (setup) {
+      this.setGates(setup);
+      const line = resample(rounded(setup.course.line), 2.5);
+      this.setDye(setup, line, dye);
+      this.setNets(setup, line, nets, boards, s);
+      this.startHut(setup, s, boards);
+      this.finishArea(setup, s, nets, boards, dye);
+    }
+    this.root.visible = true;
+    this.pole.finish();
+    this.panel.finish();
+    for (const c of this.crowd) c.finish();
+    fill(this.nets, nets);
+    fill(this.dye, dye);
+    fill(this.banners, boards);
+    this.solid.geometry.dispose();
+    this.solid.geometry = s.nv ? s.build() : emptySolid();
+    this.solids = new Float32Array(this.circles);
+  }
+
+  /* ----------------------------------------------------------------- gates */
+
+  private setGates(setup: CourseSetup) {
+    const t = this.terrain;
+    const single = setup.course.discipline === 'SL';
+    const m = this.m;
+    for (const g of setup.gates) {
+      const [r, gg, b] = g.color === 'red' ? RED : BLUE;
+      const ux = g.outer.x - g.inner.x;
+      const uz = g.outer.z - g.inner.z;
+      const l = Math.hypot(ux, uz) || 1;
+      const ex = ux / l;
+      const ez = uz / l;
+      const gate: Gate = {
+        poles: [], panels: [], ax: 0, az: 0, angle: 0, speed: 0, inner: single ? 1 : 2, live: false,
+      };
+      // Poles fall down the course and a little to the inside of the turn.
+      const fx = g.dx - ex * 0.3;
+      const fz = g.dz - ez * 0.3;
+      const fl = Math.hypot(fx, fz);
+      gate.ax = fz / fl;
+      gate.az = -fx / fl;
+      const pole = (x: number, z: number) => {
+        const y = t.height(x, z);
+        m.makeRotationY(((x * 7.3) % 1) * 6).setPosition(x, y, z);
+        gate.poles.push({ o: this.pole.add(m, r, gg, b), x, y, z });
+      };
+      const pair = (x: number, z: number, side: number) => {
+        pole(x, z);
+        if (single) return;
+        const x1 = x + ex * PANEL_W * side;
+        const z1 = z + ez * PANEL_W * side;
+        pole(x1, z1);
+
+        const px = (x + x1) / 2;
+        const pz = (z + z1) / 2;
+        const y = (gate.poles[gate.poles.length - 1].y + gate.poles[gate.poles.length - 2].y) / 2;
+        const turn = Math.atan2(-(z1 - z), x1 - x);
+
+        m.makeRotationY(turn).setPosition(px, y, pz);
+        gate.panels.push({ o: this.panel.add(m, r, gg, b), x: px, y, z: pz, yaw: turn });
+      };
+      pair(g.inner.x, g.inner.z, -1);
+      if (!single) pair(g.outer.x, g.outer.z, 1);
+      this.gates.push(gate);
+    }
+  }
+
+  /** Bends the inner pole down; strength 0..1. */
+  hit(index: number, strength: number) {
+    const g = this.gates[index];
+    if (!g) return;
+    g.speed = Math.max(g.speed, 6 + 20 * Math.min(1, Math.max(0, strength)));
+    g.live = true;
+  }
+
+  private swing(dt: number) {
+    for (const g of this.gates) {
+      if (!g.live) continue;
+      // Hinge spring: 2.4 Hz, damping ratio 0.16; the snow stops the pole short of flat.
+      const w = 2 * Math.PI * 2.4;
+      let left = Math.min(dt, 0.1);
+      while (left > 1e-5) {
+        const h = Math.min(left, 1 / 240);
+        left -= h;
+        g.speed += (-w * w * g.angle - 2 * 0.16 * w * g.speed) * h;
+        g.angle += g.speed * h;
+        if (g.angle > 1.5) {
+          g.angle = 1.5;
+          g.speed *= -0.15;
+        }
+      }
+      if (Math.abs(g.angle) < 0.002 && Math.abs(g.speed) < 0.03) {
+        g.angle = g.speed = 0;
+        g.live = false;
+      }
+      this.pose(g);
+    }
+  }
+
+  private pose(g: Gate) {
+    const c = Math.cos(g.angle);
+    const s = Math.sin(g.angle);
+    const { ax, az } = g;
+    const k = 1 - c;
+    // Rotation about the horizontal axis (ax, 0, az).
+    const r00 = c + ax * ax * k;
+    const r01 = -az * s;
+    const r02 = ax * az * k;
+    const r10 = az * s;
+    const r12 = -ax * s;
+    const r20 = r02;
+    const r21 = ax * s;
+    const r22 = c + az * az * k;
+    const put = (pool: Pool, i: number, x: number, y: number, z: number, yaw: number) => {
+      const o = pool.matrixOffset(i);
+      const e = pool.matrices;
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      e[o] = r00 * cy - r02 * sy;
+      e[o + 1] = r10 * cy - r12 * sy;
+      e[o + 2] = r20 * cy - r22 * sy;
+      e[o + 4] = r01;
+      e[o + 5] = c;
+      e[o + 6] = r21;
+      e[o + 8] = r00 * sy + r02 * cy;
+      e[o + 9] = r10 * sy + r12 * cy;
+      e[o + 10] = r20 * sy + r22 * cy;
+      e[o + 12] = x;
+      e[o + 13] = y;
+      e[o + 14] = z;
+    };
+    for (let i = 0; i < g.inner; i++) put(this.pole, g.poles[i].o, g.poles[i].x, g.poles[i].y, g.poles[i].z, 0);
+    if (g.panels.length) put(this.panel, g.panels[0].o, g.panels[0].x, g.panels[0].y, g.panels[0].z, g.panels[0].yaw);
+  }
+
+  /* ------------------------------------------------------------- dye lines */
+
+  private strip(out: Ribbon, corners: { x: number; z: number }[], width: number, color: readonly [number, number, number], step = 2) {
+    const t = this.terrain;
+    const fine = smoothLine(corners.flatMap((p) => [p.x, p.z]), step);
+    const pts: { x: number; z: number }[] = [];
+    for (let i = 0; i < fine.length; i += 2) pts.push({ x: fine[i], z: fine[i + 1] });
+    let run = 0;
+    const base = out.pos.length / 3;
+    pts.forEach((p, i) => {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const nx = -(b.z - a.z) / l;
+      const nz = (b.x - a.x) / l;
+      if (i) run += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+      const h: number[] = [];
+      for (const s of [-1, 0, 1]) h.push(t.height(p.x + nx * s * width * 0.5, p.z + nz * s * width * 0.5));
+      const cross = (h[2] - h[0]) / width;
+      const along = i ? (h[1] - this.lastH) / (Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) || 1) : 0;
+      this.lastH = h[1];
+      const fx = nz;
+      const fz = -nx;
+      for (const s of [-1, 0, 1]) {
+        out.pos.push(p.x + nx * s * width * 0.5, h[s + 1] + 0.012, p.z + nz * s * width * 0.5);
+        out.nor.push(-(nx * cross + fx * along), 1, -(nz * cross + fz * along));
+        out.uv.push(s, run);
+        out.col.push(...color);
+      }
+      if (i) {
+        const o = base + i * 3;
+        for (const k of [0, 1]) out.idx.push(o - 3 + k, o - 3 + k + 1, o + k + 1, o - 3 + k, o + k + 1, o + k);
+      }
+    });
+  }
+  private lastH = 0;
+
+  private setDye(setup: CourseSetup, line: Line, out: Ribbon) {
+    const d = setup.course.discipline;
+    const color = [0.01, 0.12, 0.55] as const;
+    if (d === 'SL') {
+      // Short arcs on the outside of every turn.
+      const p = resample(setup.raceLine, 0.6);
+      for (const g of setup.gates) {
+        let best = 0;
+        let e = Infinity;
+        for (let i = 0; i < p.x.length; i++) {
+          const q = (p.x[i] - g.inner.x) ** 2 + (p.z[i] - g.inner.z) ** 2;
+          if (q < e) {
+            e = q;
+            best = i;
+          }
+        }
+        const pts: { x: number; z: number }[] = [];
+        for (let i = Math.max(0, best - 8); i <= Math.min(p.x.length - 1, best + 8); i++)
+          pts.push({ x: p.x[i] + p.dz[i] * g.turn * 1.5, z: p.z[i] - p.dx[i] * g.turn * 1.5 });
+        // The offset of a tight turn has a cusp: round it off.
+        for (let pass = 0; pass < 10; pass++)
+          for (let i = 1; i + 1 < pts.length; i++) {
+            pts[i].x = (pts[i - 1].x + 2 * pts[i].x + pts[i + 1].x) / 4;
+            pts[i].z = (pts[i - 1].z + 2 * pts[i].z + pts[i + 1].z) / 4;
+          }
+        if (pts.length > 2) this.strip(out, pts, 0.22, color, 0.6);
+      }
+      return;
+    }
+    const half = d === 'GS' ? 7 : 8.5;
+    for (const s of [-1, 1]) {
+      const pts: { x: number; z: number }[] = [];
+      const n = line.x.length;
+      for (let i = 3; i < n; i++) {
+        // The lines open behind the start and lead into the finish.
+        const a = Math.min(1, i / 16);
+        const b = Math.min(1, (n - 1 - i) / 14);
+        const w = 2.2 + (half - 2.2 + 0.7 * Math.sin(i * 0.11 + s) * b) * a + (setup.finish.width / 2 - half) * (1 - b) * (1 - b);
+        pts.push({ x: line.x[i] - line.dz[i] * w * s, z: line.z[i] + line.dx[i] * w * s });
+      }
+      // On the inner side of a bend the offset points crowd together: even them out.
+      for (let pass = 0; pass < 45; pass++)
+        for (let i = 1; i + 1 < pts.length; i++) {
+          pts[i].x = (pts[i - 1].x + 2 * pts[i].x + pts[i + 1].x) / 4;
+          pts[i].z = (pts[i - 1].z + 2 * pts[i].z + pts[i + 1].z) / 4;
+        }
+      this.strip(out, pts, 0.32, color, 1.25);
+    }
+    if (d === 'GS') return;
+    // Lines across the piste show rolls and jumps in flat light.
+    for (let i = 24; i < line.x.length - 20; i++) {
+      const y = (k: number) => this.terrain.height(line.x[k], line.z[k]);
+      if (i % 4 || y(i - 4) + y(i + 4) - 2 * y(i) > -1.3) continue;
+      const pts: { x: number; z: number }[] = [];
+      for (let k = -8; k <= 8; k++) pts.push({ x: line.x[i] - line.dz[i] * k, z: line.z[i] + line.dx[i] * k });
+      this.strip(out, pts, 0.28, color, 1);
+      i += 14;
+    }
+  }
+
+  /* ------------------------------------------------------------------ nets */
+
+  private setNets(setup: CourseSetup, line: Line, nets: Ribbon, boards: Ribbon, g: Geo) {
+    const d = setup.course.discipline;
+    if (d === 'SL') return;
+    const t = this.terrain;
+    const n = line.x.length;
+    const speed = d === 'DH' || d === 'SG';
+    for (const side of [1, -1]) {
+      // Distance of the net from the line, 0 where there is none.
+      const off = new Float32Array(n);
+      const kind = new Uint8Array(n);
+      for (let i = 10; i < n - 10; i++) {
+        const a = Math.max(0, i - 14);
+        const b = Math.min(n - 1, i + 14);
+        const turn = line.dx[a] * line.dz[b] - line.dz[a] * line.dx[b];
+        const outside = turn * side < 0 ? Math.abs(turn) : 0;
+        const drop = t.height(line.x[a], line.z[a]) - t.height(line.x[b], line.z[b]);
+        const steep = drop / ((b - a) * 2.5);
+        const need = outside > (speed ? 0.16 : 0.2) ? (speed && steep > 0.22 ? 2 : 1) : 0;
+        if (!need) continue;
+        for (let k = Math.max(0, i - 8); k <= Math.min(n - 1, i + 8); k++) kind[k] = Math.max(kind[k], need);
+      }
+      for (let i = 0; i < n; i++) {
+        if (!kind[i]) continue;
+        let w = speed ? 12 : 11;
+        const at = (r: number) => t.pisteDistance(line.x[i] - line.dz[i] * r * side, line.z[i] + line.dx[i] * r * side);
+        while (w < 34 && at(w) > 1) w += 1;
+        off[i] = w;
+      }
+      // Even out the distance so that the net runs in long curves.
+      for (let pass = 0; pass < 14; pass++)
+        for (let i = 1; i + 1 < n; i++) if (off[i] && off[i - 1] && off[i + 1]) off[i] = Math.max(speed ? 11 : 9.5, (off[i - 1] + off[i] * 2 + off[i + 1]) / 4);
+      // Nets pass in front of buildings and end where there is no room for them.
+      for (let i = 0; i < n; i++) {
+        const hit = (r: number) => this.blocked(line.x[i] - line.dz[i] * r * side, line.z[i] + line.dx[i] * r * side);
+        const room = speed ? 8 : 7;
+        for (let r = room; off[i] && r <= off[i] + 6; r += 1.5)
+          if (hit(r)) off[i] = r - 7 >= room ? r - 7 : 0;
+      }
+      let from = -1;
+      let runs = 0;
+      for (let i = 0; i <= n; i++) {
+        const on = i < n && off[i] > 0 && (from < 0 || kind[i] === kind[from]);
+        if (on && from < 0) from = i;
+        else if (!on && from >= 0) {
+          const at = (k: number, extra: number) => ({
+            x: line.x[k] - line.dz[k] * (off[k] + extra) * side, z: line.z[k] + line.dx[k] * (off[k] + extra) * side,
+          });
+          const pts = (extra: number) => Array.from({ length: i - from }, (_, k) => at(from + k, extra));
+          if (i - from > 5) {
+            if (kind[from] === 2) this.aNet(nets, g, pts(1.5), side, boards, runs);
+            else {
+              for (let k = 0; k < (speed ? 3 : 2); k++) this.bNet(nets, pts(k * 2.2), runs);
+              if (runs % 2 === 0) this.fenceBoards(boards, pts(-0.05), side, 0.35, 1.15, 7, runs);
+            }
+            runs++;
+          }
+          from = i < n && off[i] > 0 ? i : -1;
+        }
+      }
+    }
+  }
+
+  private sheet(out: Ribbon, pts: { x: number; z: number }[], y0: number, y1: number, sag: number, color: readonly [number, number, number], post: number, lean = 0, side = 1) {
+    const t = this.terrain;
+    let run = 0;
+    const base = out.pos.length / 3;
+    const rows = 3;
+    pts.forEach((p, i) => {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const nx = (-(b.z - a.z) / l) * side;
+      const nz = ((b.x - a.x) / l) * side;
+      if (i) run += Math.hypot(p.x - a.x, p.z - a.z);
+      const y = t.height(p.x, p.z);
+      const dip = sag * Math.sin(((run % post) / post) * Math.PI);
+      for (let r = 0; r <= rows; r++) {
+        const v = r / rows;
+        const h = y0 + (y1 - dip - y0) * v;
+        const bulge = lean * v + dip * 0.6 * Math.sin(v * Math.PI);
+        out.pos.push(p.x + nx * bulge, y + h, p.z + nz * bulge);
+        out.nor.push(-nx, 0.3, -nz);
+        out.uv.push(run / 0.5, h / 0.5);
+        out.col.push(...color);
+      }
+      if (i) {
+        const w = rows + 1;
+        const o = base + i * w;
+        for (let r = 0; r < rows; r++) out.idx.push(o - w + r, o + r, o + r + 1, o - w + r, o + r + 1, o - w + r + 1);
+      }
+    });
+  }
+
+  private aNet(out: Ribbon, g: Geo, pts: { x: number; z: number }[], side: number, boards: Ribbon, k: number) {
+    const color = [0.75, 0.06, 0.018] as const;
+    const t = this.terrain;
+    // The net hangs in front of the masts from a cable.
+    this.sheet(out, pts, 0.02, 4.1, 0.22, color, 10, 0.45, side);
+    let last: [number, number, number] | null = null;
+    for (let i = 0; i < pts.length; i += 4) {
+      const p = pts[i];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      const a = pts[Math.max(0, i - 1)];
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const nx = (-(b.z - a.z) / l) * side;
+      const nz = ((b.x - a.x) / l) * side;
+      const x = p.x + nx * 1.6;
+      const z = p.z + nz * 1.6;
+      const y = t.height(x, z);
+      const top: [number, number, number] = [p.x + nx * 0.5, t.height(p.x, p.z) + 4.25, p.z + nz * 0.5];
+      g.use(MATS.galvanised).cyl([x, y - 0.7, z], top, 0.055, 0.045, 8);
+      const sx = p.x + nx * 4.2;
+      const sz = p.z + nz * 4.2;
+      g.use(MATS.darkSteel).cyl(top, [sx, t.height(sx, sz) - 0.1, sz], 0.007, 0.007, 4, false);
+      if (last) g.cyl(last, top, 0.008, 0.008, 4, false);
+      last = top;
+    }
+    this.fenceBoards(boards, pts.map((p) => p), side, 0.4, 1.3, 12, k);
+  }
+
+  private bNet(out: Ribbon, pts: { x: number; z: number }[], k: number) {
+    const t = this.terrain;
+    this.sheet(out, pts, 0.03, 1.95, 0.1, k % 2 ? [0.72, 0.05, 0.02] : [0.78, 0.11, 0.012], 2.5);
+    const m = this.m;
+    for (const p of pts) {
+      const h = ((p.x * 3.7 + p.z * 1.3) % 1) * 0.12 - 0.06;
+      m.makeRotationX(h).multiply(this.q.makeRotationZ(h * 0.7)).multiply(this.q.makeScale(1.05, 1.13, 1.05)).setPosition(p.x, t.height(p.x, p.z) - 0.02, p.z);
+      this.pole.add(m, 0.85, 0.72, 0.03);
+    }
+  }
+
+  /** Sponsor cloths tied to a net or fence, facing the course. */
+  private fenceBoards(out: Ribbon, pts: { x: number; z: number }[], side: number, y0: number, h: number, every: number, seed: number) {
+    const t = this.terrain;
+    const len = Math.max(2, Math.round((h * 5) / 2.5));
+    const turn = (i: number) => {
+      const [a, b, c, d] = [pts[i - 1], pts[i + 1], pts[i + len - 1], pts[i + len]];
+      const x = b.x - a.x;
+      const z = b.z - a.z;
+      return Math.abs(Math.atan2(x * (d.z - c.z) - z * (d.x - c.x), x * (d.x - c.x) + z * (d.z - c.z)));
+    };
+    for (let i = 1 + (seed % 3), k = seed; i + len < pts.length; i += len + every, k++) {
+      // A cloth is not tied round a corner.
+      while (i + len < pts.length && turn(i) > 0.4) i++;
+      if (i + len >= pts.length) break;
+      const r = this.signs.label(`brand${k % BRANDS.length}`, 0, 0, () => undefined);
+      const base = out.pos.length / 3;
+      for (let e = 0; e <= len; e++) {
+        const p = pts[i + e];
+        const a = pts[i + e - 1];
+        const b = pts[Math.min(pts.length - 1, i + e + 1)];
+        const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const nx = ((b.z - a.z) / l) * side;
+        const nz = (-(b.x - a.x) / l) * side;
+        const y = t.height(p.x, p.z);
+        // Read from the course: the text runs along the line on its left and against it on its right.
+        const u = side < 0 ? e / len : 1 - e / len;
+        for (const v of [0, 1]) {
+          out.pos.push(p.x + nx * (0.05 + 0.02 * v), y + y0 + h * v, p.z + nz * (0.05 + 0.02 * v));
+          out.nor.push(nx, 0.05, nz);
+          out.uv.push(r.u0 + (r.u1 - r.u0) * u, r.v0 + (r.v1 - r.v0) * v);
+          out.col.push(1, 1, 1);
+        }
+        if (e) {
+          const o = base + e * 2;
+          if (side < 0) out.idx.push(o - 2, o, o + 1, o - 2, o + 1, o - 1);
+          else out.idx.push(o, o - 2, o - 1, o, o - 1, o + 1);
+        }
+      }
+    }
+  }
+
+  /* -------------------------------------------------------- start and finish */
+
+  private board(out: Ribbon, r: { u0: number; v0: number; u1: number; v1: number }, x: number, y: number, z: number, w: number, h: number, yaw: number) {
+    const cx = Math.cos(yaw) * (w / 2);
+    const cz = -Math.sin(yaw) * (w / 2);
+    const o = out.pos.length / 3;
+    for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      out.pos.push(x + cx * a, y + (h / 2) * b, z + cz * a);
+      out.nor.push(Math.sin(yaw), 0, Math.cos(yaw));
+      out.uv.push(a < 0 ? r.u0 : r.u1, b < 0 ? r.v0 : r.v1);
+      out.col.push(1, 1, 1);
+    }
+    out.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+  }
+
+  private startHut(setup: CourseSetup, g: Geo, boards: Ribbon) {
+    const { x, z, heading } = setup.start;
+    const t = this.terrain;
+    // -Z runs down the course; the start line is at the origin.
+    const yaw = -heading;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    const at = (a: number, b: number) => ({ x: x + c * a + s * b, z: z - s * a + c * b });
+    const gy = (a: number, b: number) => {
+      const p = at(a, b);
+      return t.height(p.x, p.z);
+    };
+    // Room for the starter in the middle and three lanes on each side, 1.8 m apart.
+    const W = 7.5;
+    const L = 5.8;
+    const F = 0.35;
+    let y = gy(0, 0);
+    for (let a = -W; a <= W; a += W / 3) for (const b of [0, L / 2, L]) y = Math.max(y, Math.min(gy(a, b), gy(0, 0) + 1.2));
+    const H = y + 2.85;
+    // A hut needs fairly level ground; on a steep slope there is only the starting gate.
+    const open = gy(0, L) - gy(0, 0) > 0.4 * L;
+    const timber: Mat = { ...MATS.timber, color: 0x8a5f38, snow: 0.1 };
+    const planks: Mat = { ...MATS.planks, color: 0x7b5734, snow: 0 };
+    const rise = W * 0.17;
+    const roofY = (a: number) => H + 0.34 + rise * (1 - Math.abs(a) / W);
+    const solid = (a: number, b: number, r: number) => {
+      const p = at(a, b);
+      this.circles.push(p.x, p.z, r);
+    };
+    g.push().move(x, 0, z).ry(yaw);
+    const post = (a: number, b: number, w: number) => {
+      const foot = gy(a, b) - 0.6;
+      g.use({ ...planks, color: 0x8a6540 }).box(a, (foot + H) / 2, b, w, H - foot, w, 0.015);
+      solid(a, b, w * 0.6);
+    };
+    if (!open) {
+      for (const e of [-1, 1]) {
+        for (const b of [F, L / 2, L]) post(e * W, b, 0.26);
+        post(e * 1.35, L, 0.22);
+        post(e * 4.4, L, 0.22);
+        // Boarded parapets at the sides and behind the lanes; the front stays open over the whole width.
+        const rail = (a0: number, b0: number, a1: number, b1: number) => {
+          const n = Math.ceil(Math.hypot(a1 - a0, b1 - b0) / 1.1);
+          for (let k = 0; k < n; k++) {
+            const p = [a0 + ((a1 - a0) * k) / n, b0 + ((b1 - b0) * k) / n];
+            const q = [a0 + ((a1 - a0) * (k + 1)) / n, b0 + ((b1 - b0) * (k + 1)) / n];
+            const foot = Math.min(gy(p[0], p[1]), gy(q[0], q[1])) - 0.4;
+            const along = Math.abs(a1 - a0) > 0.1;
+            const len = along ? Math.abs(q[0] - p[0]) : Math.abs(q[1] - p[1]);
+            g.use(planks).box((p[0] + q[0]) / 2, (foot + y + 1.05) / 2, (p[1] + q[1]) / 2, along ? len : 0.06, y + 1.05 - foot, along ? 0.06 : len);
+            for (const f of [0.25, 0.75]) solid(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, 0.3);
+          }
+          g.use(timber).box((a0 + a1) / 2, y + 1.09, (b0 + b1) / 2, Math.abs(a1 - a0) + 0.14, 0.07, Math.abs(b1 - b0) + 0.14, 0.01);
+        };
+        rail(e * W, F, e * W, L);
+        rail(e * 1.35, L, e * W, L);
+        // Purlins on the eaves.
+        g.use(timber).box(e * W, H + 0.12, (F + L) / 2, 0.24, 0.32, L - F + 1.5, 0.01);
+      }
+      // Glued beams across and the gable boards above them.
+      for (const b of [F, L / 2, L]) {
+        g.use(timber).box(0, H + 0.02, b, 2 * W + 0.5, 0.42, 0.2, 0.01);
+        if (b !== L / 2) g.use(planks).extrude([[-W, H + 0.2], [W, H + 0.2], [0, roofY(0) - 0.04]], b - 0.05, b + 0.05);
+        else for (const a of [-W / 2, 0, W / 2]) g.use(timber).box(a, (H + roofY(a)) / 2, b, 0.18, roofY(a) - H, 0.18);
+      }
+      const tilt = Math.atan(rise / W);
+      const slope = (W + 0.7) / Math.cos(tilt);
+      for (const e of [-1, 1]) {
+        g.push().move(0, roofY(0), (F + L) / 2).rz(-e * tilt);
+        for (let k = 1; k <= 4; k++) g.use({ ...timber, snow: 0 }).box((e * slope * k) / 4.3, -0.1, 0, 0.14, 0.16, L - F + 1.6);
+        g.use(planks).box((e * slope) / 2, 0, 0, slope + 0.02, 0.07, L - F + 1.8, 0.01);
+        g.snowCap((e * slope) / 2, 0.035, 0, slope - 0.05, L - F + 1.74, 0.34, 0.03, 6);
+        g.pop();
+      }
+      g.use({ ...timber, snow: 0 }).box(0, roofY(0) - 0.12, (F + L) / 2, 0.3, 0.26, L - F + 1.7, 0.01);
+      g.push().move(0, roofY(0) + 0.2, (F + L) / 2).scale(1.9, 0.8, 1);
+      g.use(MATS.snow).cyl([0, 0, -(L - F + 1.6) / 2], [0, 0, (L - F + 1.6) / 2], 0.24, 0.24, 14).pop();
+    }
+    // Starting gate: two posts, clock and the wand at shin height.
+    const y0 = gy(0, 0);
+    for (const e of [-1, 1]) {
+      g.use(MATS.darkSteel).box(e * 0.62, y0 + 0.28, 0, 0.09, 1.1, 0.09, 0.01);
+      g.use(MATS.yellow).box(e * 0.62, y0 + 0.86, 0, 0.13, 0.1, 0.13, 0.01);
+    }
+    g.use(MATS.machine).box(0.62, y0 + 0.55, 0.0, 0.16, 0.26, 0.2, 0.02);
+    if (!open) {
+      // The clock hangs from the beam where the starter sees it.
+      g.use(MATS.machine).box(1.5, H - 0.46, F - 0.16, 0.66, 0.38, 0.1, 0.02);
+      g.use(MATS.darkSteel);
+      for (const e of [-1, 1]) g.cyl([1.5 + e * 0.22, H - 0.28, F - 0.13], [1.5 + e * 0.22, H - 0.1, F - 0.1], 0.015, 0.015, 6);
+    }
+    // Foot plates of the six side lanes.
+    for (const e of [-1, 1])
+      for (const a of [2.2, 4, 5.8]) {
+        const q = gy(e * a, -0.12);
+        for (const o of [-0.55, 0.55]) {
+          g.use(MATS.darkSteel).cyl([e * a + o, q - 0.4, -0.12], [e * a + o, q + 0.62, -0.12], 0.022, 0.022, 7);
+          g.use(o < 0 ? MATS.red : MATS.yellow).cyl([e * a + o, q + 0.46, -0.12], [e * a + o, q + 0.64, -0.12], 0.03, 0.03, 8);
+        }
+      }
+    g.pop();
+    const w = at(0.6, -0.04);
+    this.m.makeRotationY(yaw).multiply(this.q.makeRotationZ(Math.PI / 2)).multiply(this.q.makeScale(0.7, 0.62, 0.7)).setPosition(w.x, y0 + 0.5, w.z);
+    this.wand = { o: this.pole.add(this.m, 0.75, 0.05, 0.02), x: w.x, y: y0 + 0.5, z: w.z, yaw, t: -1 };
+    if (!open) {
+      const clock = this.signs.label('clock', 120, 60, (cx, a, b) => {
+        cx.fillStyle = '#0a0b0c';
+        cx.fillRect(-2, -2, a + 4, b + 4);
+        cx.fillStyle = '#ff3a1c';
+        fitText(cx, '0:05', a / 2, b / 2 + 3, a - 16, 48, 700);
+      });
+      const cp = at(1.5, F - 0.105);
+      this.board(boards, clock, cp.x, H - 0.46, cp.z, 0.54, 0.27, yaw);
+      const name = this.titleLabel(setup);
+      const f = at(0, F - 0.125);
+      this.board(boards, name, f.x, H + 0.03, f.z, 5.2, 0.4, yaw + Math.PI);
+      for (const e of [-1, 1]) {
+        const p = at(e * (W + 0.15), (F + L) / 2);
+        const brand = (k: number) => this.signs.label(`brand${k}`, 0, 0, () => undefined);
+        this.board(boards, brand(0), p.x, y + 0.52, p.z, 4.6, 0.92, yaw + (Math.PI / 2) * e);
+        // One cloth in each bay between two posts.
+        for (const d of [0, 1])
+          for (const [i, a] of [2.88, 5.95].entries()) {
+            const q = at(e * a, L + (d ? -0.05 : 0.05));
+            this.board(boards, brand((e < 0 ? 1 : 3) + i), q.x, y + 0.6, q.z, 2.7, 0.54, yaw + d * Math.PI);
+          }
+      }
+    }
+  }
+
+  private titleLabel(setup: CourseSetup) {
+    return this.signs.label('title', 560, 60, (c, w, h) => {
+      c.fillStyle = '#0b3a75';
+      c.fillRect(-2, -2, w + 4, h + 4);
+      c.fillStyle = '#fff';
+      fitText(c, `${setup.course.name}`, w / 2, h / 2 + 2, w - 30, 38, 800);
+    }, true);
+  }
+
+  private finishArea(setup: CourseSetup, g: Geo, nets: Ribbon, boards: Ribbon, dye: Ribbon) {
+    const { x, z, dx, dz, width } = setup.finish;
+    const t = this.terrain;
+    // Right of travel is (-dz, dx).
+    const at = (a: number, b: number) => ({ x: x - dz * a + dx * b, z: z + dx * a + dz * b });
+    const gy = (a: number, b: number) => {
+      const p = at(a, b);
+      return t.height(p.x, p.z);
+    };
+    const yaw = Math.atan2(-dx, -dz);
+    const W = width / 2 + 0.9;
+    const y = Math.max(gy(-W, 0), gy(W, 0), gy(0, 0));
+    const H = y + 5.2;
+    g.push().move(x, 0, z).ry(yaw);
+    // Local frame: +X is left of travel seen from the front face... the arch is symmetric.
+    const truss = (a: [number, number, number], b: [number, number, number], s: number, n: number) => {
+      const v = a[0] === b[0];
+      const corner = (k: number): [number, number] => [k & 1 ? s : -s, k & 2 ? s : -s];
+      const p = (e: [number, number, number], k: number): [number, number, number] => {
+        const [u, w] = corner(k);
+        return v ? [e[0] + u, e[1], e[2] + w] : [e[0], e[1] + u, e[2] + w];
+      };
+      g.use(MATS.galvanised);
+      for (let k = 0; k < 4; k++) g.cyl(p(a, k), p(b, k), 0.025, 0.025, 6, false);
+      for (let i = 0; i < n; i++) {
+        const q = (f: number, k: number) => {
+          const u = p(a, k);
+          const w = p(b, k);
+          return [u[0] + (w[0] - u[0]) * f, u[1] + (w[1] - u[1]) * f, u[2] + (w[2] - u[2]) * f] as [number, number, number];
+        };
+        for (const [k, l] of [[0, 1], [1, 3], [3, 2], [2, 0]]) g.cyl(q(i / n, k), q((i + 1) / n, l), 0.012, 0.012, 4, false);
+      }
+    };
+    for (const e of [-1, 1]) {
+      const foot = Math.min(gy(-e * W, 0), y) - 0.3;
+      truss([e * W, foot, 0], [e * W, H, 0], 0.2, 9);
+      const c = at(-e * W, 0);
+      this.circles.push(c.x, c.z, 0.55);
+      g.use(MATS.concrete).box(e * W, foot + 0.35, 0, 1.2, 0.7, 1.2, 0.04);
+      g.use({ ...MATS.red, snow: 0.2 }).box(e * W, foot + 1.75, 0, 0.72, 2.1, 0.72, 0.12);
+      g.use(MATS.snow).box(e * W, foot + 2.83, 0, 0.62, 0.08, 0.62, 0.03);
+      // Photocells of the timing beam, 0.3 m above the snow.
+      const cell = gy(-e * (width / 2 + 0.2), 0.02);
+      g.use(MATS.darkSteel).cyl([e * (width / 2 + 0.2), cell - 0.4, 0], [e * (width / 2 + 0.2), cell + 0.85, 0], 0.025, 0.025, 8);
+      g.use(MATS.machine);
+      for (const h of [0.3, 0.72]) g.box(e * (width / 2 + 0.2), cell + h, 0, 0.12, 0.1, 0.16, 0.015);
+      g.use(MATS.red);
+      for (const h of [0.3, 0.72]) g.cyl([e * (width / 2 + 0.135), cell + h, 0], [e * (width / 2 + 0.125), cell + h, 0], 0.025, 0.025, 8);
+    }
+    truss([-W - 0.2, H, 0], [W + 0.2, H, 0], 0.2, 24);
+    g.use(MATS.anthracite).box(0, H - 0.62, 0, 2 * W - 0.6, 1.24, 0.1, 0.01);
+    g.snowCap(0, H + 0.22, 0, 2 * W, 0.42, 0.14, 0.02, 3);
+    g.pop();
+    const finish = this.signs.label('finish', 660, 96, (c, w, h) => {
+      c.fillStyle = '#c8102e';
+      c.fillRect(-2, -2, w + 4, h + 4);
+      const q = h / 4;
+      for (let i = 0; i < 4; i++)
+        for (let j = 0; j < 6; j++) {
+          c.fillStyle = (i + j) & 1 ? '#fff' : '#111';
+          c.fillRect(j * q, i * q, q + 0.5, q + 0.5);
+          c.fillRect(w - (j + 1) * q, i * q, q + 0.5, q + 0.5);
+        }
+      c.fillStyle = '#fff';
+      fitText(c, 'CIEĽ · FINISH', w / 2, h / 2 + 4, w - 330, 58, 800);
+    });
+    for (const e of [0, 1]) {
+      const a = yaw + e * Math.PI;
+      this.board(boards, finish, x + Math.sin(a) * 0.07, H - 0.62, z + Math.cos(a) * 0.07, 2 * W - 0.7, 1.18, a);
+    }
+    // Red line across, then the run-out with fences, a scoreboard and the public.
+    const line: { x: number; z: number }[] = [];
+    for (let a = -width / 2; a <= width / 2 + 0.01; a += 0.7) line.push(at(a, 0));
+    this.strip(dye, line, 0.55, [0.6, 0.015, 0.02]);
+    const R = 24;
+    const depth = 46;
+    const ring: { x: number; z: number }[] = [];
+    for (let b = -14; b < depth - R; b += 2.5) ring.push(at(-Math.min(R, width / 2 + 4 + Math.max(0, b + 8) * 0.8), b));
+    for (let k = 0; k <= 30; k++) {
+      const a = Math.PI - (k / 30) * Math.PI;
+      ring.push(at(Math.cos(a) * R, depth - R + Math.sin(a) * R));
+    }
+    for (let b = depth - R - 2.5; b >= -14; b -= 2.5) ring.push(at(Math.min(R, width / 2 + 4 + Math.max(0, b + 8) * 0.8), b));
+    // Keep to ground that is not too far below or above the finish.
+    this.sheet(nets, ring, 0.02, 1.25, 0.05, [0.012, 0.09, 0.42], 2.5);
+    this.fenceBoards(boards, ring, -1, 0.12, 1.0, 1, 1);
+    const m = this.m;
+    for (const p of ring) {
+      m.makeScale(1.3, 0.74, 1.3).setPosition(p.x, t.height(p.x, p.z), p.z);
+      this.pole.add(m, 0.8, 0.8, 0.82);
+    }
+    const seed = random(77);
+    const tints = [[0.36, 0.03, 0.03], [0.02, 0.07, 0.2], [0.42, 0.24, 0.03], [0.02, 0.02, 0.025], [0.025, 0.028, 0.035], [0.4, 0.4, 0.4], [0.03, 0.12, 0.08], [0.2, 0.04, 0.1], [0.05, 0.18, 0.26], [0.06, 0.065, 0.075], [0.18, 0.14, 0.09]];
+    const crowd = 260;
+    for (let i = 0; i < crowd; i++) {
+      const k = 8 + Math.floor(seed() * (ring.length - 17));
+      const p = ring[k];
+      const q = ring[k + 1];
+      const l = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+      // Outside of the fence: left of the direction in which the ring is walked.
+      const nx = (q.z - p.z) / l;
+      const nz = -(q.x - p.x) / l;
+      const back = 0.7 + Math.floor(seed() * 3.4) * 0.75 + seed() * 0.3;
+      const f = seed();
+      const px = p.x + (q.x - p.x) * f + nx * back;
+      const pz = p.z + (q.z - p.z) * f + nz * back;
+      const k2 = 0.92 + seed() * 0.14;
+      m.makeRotationY(Math.atan2(nx, nz) + (seed() - 0.5) * 0.9).multiply(this.q.makeRotationX((seed() - 0.5) * 0.08)).multiply(this.q.makeScale(k2, k2, k2)).setPosition(px, t.height(px, pz) - 0.02, pz);
+      const c = tints[Math.floor(seed() * tints.length)];
+      const lum = 0.7 + 0.6 * seed();
+      this.crowd[seed() < 0.3 ? 1 : 0].add(m, c[0] * lum, c[1] * lum, c[2] * lum, seed());
+    }
+    this.scoreboard(setup, g, boards, at, gy, yaw, R);
+  }
+
+  private scoreboard(setup: CourseSetup, g: Geo, boards: Ribbon, at: (a: number, b: number) => { x: number; z: number }, gy: (a: number, b: number) => number, yaw: number, R: number) {
+    const a = R + 9;
+    const b = 22;
+    const p = at(a, b);
+    const y = gy(a, b);
+    // Faces the run-out and the finish line.
+    const f = at(0, 8);
+    const face = Math.atan2(f.x - p.x, f.z - p.z);
+    g.push().move(p.x, 0, p.z).ry(face);
+    g.use(MATS.galvanised);
+    for (const s of [-1, 1]) {
+      const q = this.terrain.height(p.x + Math.cos(face) * s * 2.6, p.z - Math.sin(face) * s * 2.6);
+      g.box(s * 2.6, (q - 0.8 + y + 6.6) / 2, -0.25, 0.22, y + 6.6 - q + 0.8, 0.22, 0.01);
+      this.circles.push(p.x + Math.cos(face) * s * 2.6 - Math.sin(face) * 0.25, p.z - Math.sin(face) * s * 2.6 - Math.cos(face) * 0.25, 0.2);
+      g.cyl([s * 2.6, y + 4.6, -0.3], [s * 2.6, q - 0.4, -2.8], 0.06, 0.06, 8);
+    }
+    g.use(MATS.machine).box(0, y + 4.7, 0, 6.6, 3.9, 0.36, 0.04);
+    g.snowCap(0, y + 6.65, 0, 6.5, 0.36, 0.2, 0.03, 3);
+    g.pop();
+    const r = this.signs.label('score', 480, 270, (c, w, h) => {
+      c.fillStyle = '#05070a';
+      c.fillRect(-2, -2, w + 4, h + 4);
+      c.fillStyle = '#ffd21f';
+      fitText(c, setup.course.name.toUpperCase(), w / 2, 30, w - 30, 30, 700);
+      c.fillStyle = '#eef2f4';
+      const k = Math.round(setup.course.length);
+      const rows: [string, string][] = [['DĹŽKA · LENGTH', `${k} m`], ['PREVÝŠENIE · DROP', `${Math.round(setup.course.drop)} m`], ['BRÁNKY · GATES', String(setup.gates.length)]];
+      if (setup.course.reference) rows.push(['REF', `${Math.floor(setup.course.reference.time / 60)}:${(setup.course.reference.time % 60).toFixed(2).padStart(5, '0')}`]);
+      rows.forEach(([n, v], i) => {
+        c.textAlign = 'left';
+        c.font = '600 22px "Zjazd Sans", Arial, sans-serif';
+        c.fillText(n, 24, 84 + i * 48);
+        c.textAlign = 'right';
+        c.fillText(v, w - 24, 84 + i * 48);
+      });
+    }, true);
+    this.board(boards, r, p.x + Math.sin(face) * 0.195, y + 4.7, p.z + Math.cos(face) * 0.195, 6.3, 3.55, face);
+    void yaw;
+  }
+
+  /* --------------------------------------------------------------- runtime */
+
+  update(dt: number, focus: V3, v: View) {
+    this.time += dt;
+    this.swing(dt);
+    const w = this.wand;
+    if (w && this.setup) {
+      // The first skier through the gate pushes the wand open.
+      const s = this.setup.start;
+      const a = (focus.x - s.x) * Math.sin(s.heading) - (focus.z - s.z) * Math.cos(s.heading);
+      const d = Math.hypot(focus.x - s.x, focus.z - s.z);
+      if (w.t < 0 && d < 2.5 && a > -0.25) w.t = 0;
+      else if (w.t >= 0 && d > 60) w.t = -1;
+      if (w.t >= 0 && w.t < 3) w.t += dt;
+      const open = w.t < 0 ? 0 : 1.35 * (1 - Math.exp(-w.t * 14)) * (1 + 0.25 * Math.exp(-w.t * 4) * Math.sin(w.t * 22));
+      const o = this.pole.matrixOffset(w.o);
+      const e = this.pole.matrices;
+      // Rod along the local -X, turned about the vertical.
+      const y = w.yaw - open;
+      const l = 0.62;
+      const k = 0.7;
+      e[o] = 0; e[o + 1] = k; e[o + 2] = 0;
+      e[o + 4] = -Math.cos(y) * l; e[o + 5] = 0; e[o + 6] = Math.sin(y) * l;
+      e[o + 8] = Math.sin(y) * k; e[o + 9] = 0; e[o + 10] = Math.cos(y) * k;
+    }
+    for (const l of this.lods) l.begin();
+    this.pole.emit(v);
+    this.panel.emit(v);
+    for (const c of this.crowd) c.emit(v);
+    for (const l of this.lods) l.end();
+  }
+
+  dispose() {
+    for (const l of this.lods) l.dispose();
+    for (const m of [this.solid, this.nets, this.dye, this.banners]) {
+      m.geometry.dispose();
+      if (m !== this.solid) {
+        const mat = m.material as MeshStandardMaterial;
+        mat.map?.dispose();
+        mat.dispose();
+      }
+    }
+    this.root.removeFromParent();
+  }
+}
+
+type Q = [number, number, number];
+const order = (s: number, p: Q[]): Q[] => (s > 0 ? p : p.slice().reverse());
+/** Orders a level quad so that it faces up. */
+const up = (p: Q[]): Q[] => {
+  const [a, b, c] = p;
+  const y = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+  return y > 0 ? p : p.slice().reverse();
+};
+
+function emptySolid(): BufferGeometry {
+  const g = new Geo(4);
+  g.use(MATS.snow);
+  const i = g.vert(0, -9999, 0, 0, 1, 0, 0, 0);
+  g.tri(i, i, i);
+  return g.build();
+}
+
+export interface Line {
+  x: Float32Array;
+  z: Float32Array;
+  dx: Float32Array;
+  dz: Float32Array;
+}
+
+/** Course line without the corners of the mapped polyline: a curve through its points, then evened out over about 15 m. */
+function rounded(p: number[]): number[] {
+  const l = resample(smoothLine(p, 2), 2);
+  const n = l.x.length;
+  for (const a of [l.x, l.z])
+    for (let pass = 0; pass < 28; pass++) {
+      let prev = a[0];
+      for (let i = 1; i + 1 < n; i++) {
+        const c = a[i];
+        a[i] = (prev + 2 * c + a[i + 1]) / 4;
+        prev = c;
+      }
+    }
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) out.push(l.x[i], l.z[i]);
+  out.push(p[p.length - 2], p[p.length - 1]);
+  return out;
+}
+
+/** Polyline at even steps with directions averaged over a few points. */
+function resample(p: number[], step: number): Line {
+  const xs: number[] = [];
+  const zs: number[] = [];
+  let run = 0;
+  let next = 0;
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const ex = p[i + 2] - p[i];
+    const ez = p[i + 3] - p[i + 1];
+    const d = Math.hypot(ex, ez);
+    if (d < 1e-6) continue;
+    while (next <= run + d) {
+      xs.push(p[i] + (ex * (next - run)) / d);
+      zs.push(p[i + 1] + (ez * (next - run)) / d);
+      next += step;
+    }
+    run += d;
+  }
+  const n = xs.length;
+  const out = { x: new Float32Array(xs), z: new Float32Array(zs), dx: new Float32Array(n), dz: new Float32Array(n) };
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - 2);
+    const b = Math.min(n - 1, i + 2);
+    const l = Math.hypot(xs[b] - xs[a], zs[b] - zs[a]) || 1;
+    out.dx[i] = (xs[b] - xs[a]) / l;
+    out.dz[i] = (zs[b] - zs[a]) / l;
+  }
+  return out;
+}

@@ -1,0 +1,415 @@
+import './style.css';
+import type { RaceCourse } from '../core/types';
+import type { GameMode, HudData, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import { h, ico } from './dom';
+import { translate } from './i18n';
+import { Hud } from './hud';
+import { LESSONS } from './lessons';
+import type { MapPlayer } from './map';
+import { focusOn, Nav } from './nav';
+import { defaultPlan, defaultSpawn, load, repair, store, toRequest, type Plan } from './plan';
+import type { SplitMark } from './profile';
+import {
+  aboutScreen,
+  conditionsScreen,
+  controlsScreen,
+  lessonDoneScreen,
+  loadingScreen,
+  mapScreen,
+  pauseScreen,
+  planScreen,
+  resultsScreen,
+  settingsScreen,
+  titleScreen,
+  trackerScreen,
+  type App,
+  type Screen,
+  type ScreenName,
+} from './screens';
+
+export { formatTime } from './format';
+export { CONDITIONS, FAULTS, LESSONS, ZONES, type FaultId, type InstrumentId, type L10n, type Lesson, type LessonCondition, type LessonStep } from './lessons';
+export { CONTROLS } from './screens';
+export { courseProfile, type CourseWithProfile } from './profile';
+
+const SETTINGS_KEY = 'skier.settings.v1';
+const PLAN_KEY = 'skier.plan.v1';
+const STARS_KEY = 'skier.stars.v1';
+
+export class GameUI implements App {
+  readonly settings: Settings;
+  readonly plan: Plan;
+  readonly stars: number[];
+  playing: GameMode | null = null;
+  hasPlayed: boolean;
+  player: MapPlayer | null = null;
+  readonly runStats = { distance: 0, drop: 0, top: 0, time: 0 };
+
+  private readonly ui: HTMLElement;
+  private readonly hudSlot = h('div', { class: 'hud-slot' });
+  private readonly layer = h('div', { class: 'layer' });
+  private readonly toasts = h('div', { class: 'toasts', role: 'status' });
+  private readonly nav: Nav;
+  private hud: Hud | null = null;
+  private list: UIResorts[] = [];
+  private current: UIResorts | null = null;
+  private stack: ScreenName[] = [];
+  private screen: Screen | null = null;
+  private loadingName = '';
+  private progress = 0;
+  private progressLabel: string | undefined;
+  private results: { rows: ResultRow[]; course: RaceCourse; splits: SplitMark[] } | null = null;
+  private lessonResult = { index: 0, stars: 0 };
+  private rem = 16;
+  private lastHud: HudData | null = null;
+  private lifting = false;
+
+  constructor(
+    root: HTMLElement,
+    readonly handlers: UIHandlers,
+    settings: Settings,
+  ) {
+    this.settings = load(SETTINGS_KEY, settings);
+    const stored = load<Plan & { played: boolean }>(PLAN_KEY, { ...defaultPlan(), played: false });
+    const { played, ...plan } = stored;
+    this.plan = plan;
+    if (!LESSONS[this.plan.lesson]) this.plan.lesson = 0;
+    this.hasPlayed = played;
+    this.stars = load<{ s: number[] }>(STARS_KEY, { s: [] }).s;
+    this.ui = h('div', { class: 'ui' }, this.hudSlot, this.layer, this.toasts);
+    root.append(this.ui);
+    this.nav = new Nav(
+      () => (this.stack.length ? this.layer : null),
+      () => this.back(),
+      () => this.ui.classList.add('pad'),
+    );
+    addEventListener('keydown', this.onKey, true);
+    addEventListener('pointerdown', () => this.ui.classList.remove('pad'));
+    addEventListener('resize', () => this.scale());
+    this.ui.addEventListener('click', (e) => {
+      if ((e.target as Element).closest('button')) this.handlers.onSound('click');
+    });
+    this.scale();
+    this.applySettings();
+  }
+
+  /* ---------------------------------------------------------- public API */
+
+  t(key: string): string {
+    return translate(key, this.settings.language);
+  }
+
+  get mapOpen(): boolean {
+    return this.top === 'map';
+  }
+
+  /** True while any menu covers the game; the game should ignore its own keys then. */
+  get menuOpen(): boolean {
+    return this.stack.length > 0;
+  }
+
+  get resorts(): readonly UIResorts[] {
+    return this.list;
+  }
+
+  get resort(): UIResorts | null {
+    return this.current;
+  }
+
+  setResorts(list: UIResorts[]): void {
+    this.list = list;
+    this.current = repair(this.plan, list);
+    if (this.top && this.top !== 'loading' && this.top !== 'tracker') this.refresh();
+  }
+
+  showTitle(): void {
+    this.leaveGame();
+    this.stack = ['title'];
+    this.render();
+  }
+
+  showLoading(name: string): void {
+    if (this.top === 'loading' && this.loadingName === name) return;
+    this.loadingName = name;
+    this.progress = 0;
+    this.progressLabel = undefined;
+    this.stack = ['loading'];
+    this.render();
+  }
+
+  setProgress(f: number, label?: string): void {
+    this.progress = f;
+    this.progressLabel = label;
+    this.screen?.progress?.(f, label);
+  }
+
+  enterGame(mode: GameMode): void {
+    this.playing = mode;
+    this.hud = null;
+    this.stack = [];
+    this.render();
+    this.buildHud();
+  }
+
+  showPause(): void {
+    if (this.playing === null || this.stack.length) return;
+    this.stack = ['pause'];
+    this.render();
+  }
+
+  hidePause(): void {
+    if (!this.stack.length || this.playing === null) return;
+    this.stack = [];
+    this.render();
+  }
+
+  toggleMap(): void {
+    if (this.playing === null) return;
+    if (this.mapOpen) this.back();
+    else if (!this.stack.length) {
+      this.open('map');
+      this.handlers.onPause();
+    }
+  }
+
+  showResults(rows: ResultRow[], course: RaceCourse): void {
+    this.results = { rows, course, splits: this.hud ? [...this.hud.splits] : [] };
+    this.stack = ['results'];
+    this.render();
+  }
+
+  showLessonDone(index: number, stars: number): void {
+    this.lessonResult = { index, stars };
+    this.stars[index] = Math.max(this.stars[index] ?? 0, stars);
+    store(STARS_KEY, { s: Array.from(this.stars, (v) => v ?? 0) });
+    this.stack = ['lessonDone'];
+    this.render();
+  }
+
+  toast(text: string, tone: 'info' | 'good' | 'bad' = 'info'): void {
+    const el = h('div', { class: `toast ${tone}` }, ico(tone === 'good' ? 'check' : tone === 'bad' ? 'warn' : 'info'), h('span', null, text));
+    this.toasts.append(el);
+    while (this.toasts.childElementCount > 3) this.toasts.firstElementChild!.remove();
+    setTimeout(() => {
+      el.classList.add('away');
+      setTimeout(() => el.remove(), 250);
+    }, 3400);
+  }
+
+  updateTracker(view: TrackerView): void {
+    this.screen?.tracker?.(view);
+  }
+
+  updateHud(d: HudData): void {
+    this.lastHud = d;
+    this.lifting = d.lift !== null;
+    if (this.hud && this.stack.length === 0) this.hud.update(d);
+  }
+
+  /* ------------------------------------------------------------- for screens */
+
+  open(s: ScreenName, replace = false): void {
+    if (replace) this.stack.pop();
+    this.stack.push(s);
+    this.render();
+  }
+
+  back(): void {
+    const from = this.top;
+    if (from === null || from === 'title' || from === 'loading') return;
+    if (from === 'pause') {
+      this.resume();
+      return;
+    }
+    if (from === 'results' || from === 'lessonDone') {
+      this.quit();
+      return;
+    }
+    this.stack.pop();
+    this.render(true);
+    if (from === 'map' && !this.stack.length) this.handlers.onResume();
+  }
+
+  start(): void {
+    const r = this.current;
+    if (!r) return;
+    this.hasPlayed = true;
+    this.savePlan();
+    const req = toRequest(this.plan, r);
+    this.leaveGame();
+    this.showLoading(r.meta.name);
+    this.handlers.onStart(req);
+  }
+
+  resume(): void {
+    this.hidePause();
+    this.buildHud();
+    this.handlers.onResume();
+  }
+
+  restart(): void {
+    this.hud = null;
+    this.stack = [];
+    this.render();
+    this.buildHud();
+    this.handlers.onRestart();
+  }
+
+  quit(): void {
+    this.handlers.onQuit();
+    this.showTitle();
+  }
+
+  /** Leaves the run and opens a planning screen with the title below it. */
+  quitTo(s: ScreenName, mode?: GameMode): void {
+    this.handlers.onQuit();
+    this.leaveGame();
+    if (mode && mode !== this.plan.mode) {
+      this.plan.mode = mode;
+      if (this.current) this.plan.spawn = defaultSpawn(this.current, mode);
+      this.savePlan();
+    }
+    this.stack = ['title', s];
+    this.render();
+  }
+
+  savePlan(): void {
+    this.current = repair(this.plan, this.list);
+    store(PLAN_KEY, { ...this.plan, played: this.hasPlayed });
+  }
+
+  change(patch: Partial<Settings>): void {
+    Object.assign(this.settings, patch);
+    store(SETTINGS_KEY, this.settings);
+    this.applySettings();
+    this.handlers.onSettings(this.settings);
+  }
+
+  refresh(): void {
+    this.render(true, true);
+  }
+
+  /* ---------------------------------------------------------------- inside */
+
+  private get top(): ScreenName | null {
+    return this.stack[this.stack.length - 1] ?? null;
+  }
+
+  private leaveGame(): void {
+    this.playing = null;
+    this.hud = null;
+    this.hudSlot.replaceChildren();
+    this.lastHud = null;
+    this.lifting = false;
+  }
+
+  private buildHud(): void {
+    if (this.playing === null) return;
+    const old = this.hud;
+    const meta = this.current?.meta ?? null;
+    const course = (this.playing === 'race' && meta?.courses.find((c) => c.id === this.plan.course)) || null;
+    this.hud = new Hud(this.settings, this.playing, meta, course, () => this.handlers.onSkipLift());
+    if (old) this.hud.splits.push(...old.splits);
+    this.hudSlot.replaceChildren(this.hud.el);
+    this.hud.resize(this.rem);
+  }
+
+  private make(s: ScreenName): Screen {
+    switch (s) {
+      case 'title':
+        return titleScreen(this);
+      case 'plan':
+        return planScreen(this);
+      case 'conditions':
+        return conditionsScreen(this);
+      case 'settings':
+        return settingsScreen(this);
+      case 'controls':
+        return controlsScreen(this);
+      case 'about':
+        return aboutScreen(this);
+      case 'tracker':
+        return trackerScreen(this);
+      case 'loading':
+        return loadingScreen(this, this.loadingName);
+      case 'pause':
+        return pauseScreen(this);
+      case 'map':
+        return mapScreen(this);
+      case 'results':
+        return resultsScreen(this, this.results!.rows, this.results!.course, this.results!.splits);
+      case 'lessonDone':
+        return lessonDoneScreen(this, this.lessonResult.index, this.lessonResult.stars);
+    }
+  }
+
+  private render(backwards = false, still = false): void {
+    const focusKey = still ? indexOfFocus(this.layer) : -1;
+    this.screen?.dispose?.();
+    this.screen = null;
+    const top = this.top;
+    const d = this.lastHud;
+    if (d) {
+      const c = d.state.com;
+      this.player = { x: c.x, z: c.z, heading: d.state.heading, others: d.others, othersCount: d.othersCount };
+      this.runStats.distance = d.runDistance;
+      this.runStats.drop = d.runDrop;
+      this.runStats.top = d.topSpeed;
+      this.runStats.time = d.runTime;
+    } else {
+      this.player = null;
+      this.runStats.distance = 0;
+    }
+    if (!top) {
+      this.layer.replaceChildren();
+      (document.activeElement as HTMLElement | null)?.blur();
+    } else {
+      const s = this.make(top);
+      this.screen = s;
+      s.el.classList.add(still ? 'still' : backwards ? 'enter-back' : 'enter');
+      this.layer.replaceChildren(s.el);
+      s.progress?.(this.progress, this.progressLabel);
+      const all = focusables(s.el);
+      const target = focusKey >= 0 ? all[focusKey] : (s.el.querySelector<HTMLElement>('[data-first]:not([disabled])') ?? s.el.querySelector<HTMLElement>('[data-go]:not([disabled])') ?? all[0]);
+      if (target) focusOn(target);
+    }
+    this.hudSlot.classList.toggle('away', top !== null);
+    this.nav.sync();
+  }
+
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (!this.stack.length) {
+      if (this.lifting && e.key === 'Enter' && !e.repeat) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.handlers.onSkipLift();
+      }
+      return;
+    }
+    const close = e.key === 'Escape' || (this.mapOpen && e.code === 'KeyM');
+    if (!close) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) this.back();
+  };
+
+  private scale(): void {
+    // one unit for everything: 16 px at 1440 x 900, never below readable size
+    this.rem = Math.max(14.5, Math.min(38, 16 * Math.min(innerWidth / 1440, innerHeight / 860)));
+    document.documentElement.style.fontSize = `${this.rem}px`;
+    this.hud?.resize(this.rem);
+  }
+
+  private applySettings(): void {
+    document.documentElement.lang = this.settings.language;
+    this.ui.classList.toggle('calm', this.settings.reducedMotion);
+  }
+}
+
+function focusables(el: HTMLElement): HTMLElement[] {
+  return [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input, a[href]')];
+}
+
+function indexOfFocus(el: HTMLElement): number {
+  return document.activeElement instanceof HTMLElement ? focusables(el).indexOf(document.activeElement) : -1;
+}

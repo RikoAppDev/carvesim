@@ -1,0 +1,57 @@
+# CarveSim
+
+Realistický lyžiarsky simulátor v prehliadači. Skutočné hory z výškových meraní, skutočné zjazdovky a lanovky z OpenStreetMap, lyže a sneh počítané fyzikou.
+
+[English](README.md)
+
+## Spustenie
+
+Potrebuješ Node.js 22 alebo novší a pnpm.
+
+```
+pnpm install
+pnpm build
+pnpm preview
+```
+
+Na Macu stačí po `pnpm install` dvakrát kliknúť na `Hraj.command`. Okno terminálu nechaj počas hrania otvorené. Pri vývoji použi `pnpm dev`. Najlepšie beží v Chrome.
+
+## Čo v hre je
+
+| Režim | Obsah |
+|---|---|
+| Voľná jazda | celé stredisko, lanovky a vleky, voľný terén, ostatní lyžiari |
+| Preteky | zjazd s najviac piatimi súpermi, obrovský slalom a slalom proti času, medzičasy |
+| Lyžiarska škola | osem lekcií od postoja po skok, živé rady k technike |
+
+Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses).
+
+## Ovládanie
+
+| Akcia | Klávesnica | Gamepad |
+|---|---|---|
+| Zatáčanie | ← → alebo A D | ľavá páčka |
+| Odrážanie a korčuľovanie, potom zjazdový postoj | ↑ alebo W | pravá spúšť |
+| Brzdenie šmykom | ↓ alebo S | ľavá spúšť |
+| Pluh | Shift alebo Q | ľavé tlačidlo |
+| Skok (podrž a pusti) | medzerník | A |
+| Nastúpiť na lanovku | E | X |
+| Mapa, pohľad, reštart, pauza | M, C, R, Esc | späť, Y, –, štart |
+
+### Jazda s webkamerou
+
+V nastaveniach zapni ovládanie kamerou, postav sa asi dva metre od nej a chvíľu stoj rovno. Náklon tela zatáča, podrep zníži postoj, široký postoj urobí pluh, výskok je skok. Obraz spracúva len tvoj počítač, nikam sa neposiela.
+
+## Ako hra vznikla
+
+Hra vznikla s pomocou AI: kód napísal Claude Opus 5.6, Claude Sonnet 5.6 pomohol nájsť výškové dáta a skontroloval repozitár.
+
+## Licencie
+
+Copyright © 2026 RikoAppDev. Kód a vlastná grafika sú open source pod licenciou [GNU Affero General Public License, verzia 3](LICENSE). Môžeš ich používať, študovať, meniť aj šíriť. Ak hru šíriš ďalej alebo umožníš iným hrať upravenú verziu cez sieť, musíš im ponúknuť celý zdrojový kód pod rovnakou licenciou. Iné podmienky sa dajú dohodnúť na hello@rikoapp.dev.
+
+Hlásenia chýb a nápady sú vítané v Issues. Pred prípravou pull requestu sa, prosím, najprv ozvi.
+
+Licencia sa nevzťahuje na dáta a diela iných autorov: dáta stredísk v `public/resorts` majú [vlastné podmienky](public/resorts/LICENSE.md) a všetky zdroje sú v [`public/CREDITS.md`](public/CREDITS.md).
+
+Neoficiálny projekt, nie je spojený so žiadnym strediskom, usporiadateľom pretekov ani zväzom. Názvy len opisujú skutočné miesta. Hra je na zábavu a inštruktora nenahradí.

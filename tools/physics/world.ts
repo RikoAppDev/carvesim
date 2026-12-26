@@ -1,0 +1,26 @@
+/* Real resorts for the measurement scripts. */
+import { existsSync, readFileSync } from 'node:fs';
+import type { ResortMeta } from '../../src/core/types';
+import { decodeResort, RESORT_FILES } from '../../src/world/codec';
+import { Terrain } from '../../src/world/terrain';
+
+const root = (globalThis as unknown as { PROJECT_ROOT: string }).PROJECT_ROOT;
+export const RESORTS = ['wengen', 'kitzbuhel', 'verbier', 'jasna'].filter((id) => existsSync(`${root}/public/resorts/${id}/core.bin`));
+
+export async function loadResort(id: string): Promise<{ meta: ResortMeta; terrain: Terrain }> {
+  const dir = `${root}/public/resorts/${id}/`;
+  const meta = JSON.parse(readFileSync(`${dir}meta.json`, 'utf8')) as ResortMeta;
+  const files = Object.fromEntries(
+    RESORT_FILES.map((f) => {
+      const b = readFileSync(dir + f);
+      return [f, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)];
+    }),
+  ) as Parameters<typeof decodeResort>[1];
+  return { meta, terrain: new Terrain(await decodeResort(meta, files)) };
+}
+
+export function parseArgs(argv: string[]): { words: string[]; kv: Record<string, string>; num: (k: string, d: number) => number } {
+  const words = argv.filter((a) => !a.includes('='));
+  const kv = Object.fromEntries(argv.filter((a) => a.includes('=')).map((a) => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
+  return { words, kv, num: (k, d) => (k in kv ? Number(kv[k]) : d) };
+}

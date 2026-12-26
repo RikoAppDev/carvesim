@@ -1,0 +1,127 @@
+import type { BodyPose, Environment, QualityLevel, ResortId, ResortMeta, SkierState } from './types';
+
+export type GameMode = 'free' | 'race' | 'school';
+export type SkiType = 'allmountain' | 'slalom' | 'giant' | 'downhill' | 'freeride';
+export type CameraMode = 'chase' | 'first' | 'drone' | 'side';
+
+export interface StartRequest {
+  resort: ResortId;
+  mode: GameMode;
+  /** Index into ResortMeta.spawns for free skiing. */
+  spawn: number;
+  /** RaceCourse.id for races. */
+  course: string | null;
+  /** Lesson index for the school. */
+  lesson: number;
+  /** AI racers in a race, 0..7. */
+  opponents: number;
+  /** Other skiers on the pistes, 0..60. */
+  traffic: number;
+  ski: SkiType;
+  env: Environment;
+}
+
+export interface Settings {
+  language: 'sk' | 'en';
+  quality: QualityLevel;
+  /** Render scale, 0.5..1. */
+  resolution: number;
+  volume: number;
+  /** 0 = pure physics, 1 = strong help. */
+  assist: number;
+  control: 'keys' | 'gamepad' | 'camera';
+  camera: CameraMode;
+  units: 'metric' | 'imperial';
+  /** Force vectors and technique numbers on screen. */
+  telemetry: boolean;
+  reducedMotion: boolean;
+}
+
+export interface TrackerView {
+  status: 'off' | 'loading' | 'searching' | 'tracking' | 'error';
+  message: string;
+  latencyMs: number;
+  video: HTMLVideoElement | null;
+  /** 33 points as x, y (0..1, mirrored for display), visibility. */
+  landmarks: Float32Array | null;
+  pose: BodyPose | null;
+}
+
+/** Calls from the UI into the game. */
+export interface UIHandlers {
+  onStart(req: StartRequest): void;
+  onPause(): void;
+  onResume(): void;
+  onRestart(): void;
+  onQuit(): void;
+  onSettings(s: Settings): void;
+  onTrackerStart(): Promise<void>;
+  onTrackerStop(): void;
+  onCalibrate(): Promise<boolean>;
+  /** Free skiing: jump to a spawn, a lift bottom or a lift top picked on the map. */
+  onTeleport(x: number, z: number): void;
+  onSkipLift(): void;
+  onSound(name: 'click' | 'beep'): void;
+}
+
+export interface RaceView {
+  phase: 'countdown' | 'running' | 'finished' | 'dsq';
+  countdown: number;
+  time: number;
+  gate: number;
+  gates: number;
+  /** Last split: difference to the best run, s. */
+  split: { index: number; delta: number } | null;
+  position: number;
+  racers: number;
+  section: string;
+  missed: number;
+}
+
+export interface ResultRow {
+  rank: number;
+  name: string;
+  time: number | null;
+  gap: number;
+  topSpeed: number;
+  player: boolean;
+}
+
+export interface LessonView {
+  index: number;
+  title: string;
+  goal: string;
+  steps: { text: string; done: boolean }[];
+  /** Live coaching line, already translated. */
+  tip: string;
+  tone: 'good' | 'fix' | 'info';
+  progress: number;
+}
+
+export interface HudData {
+  mode: GameMode;
+  state: SkierState;
+  altitude: number;
+  slopeDeg: number;
+  piste: { name: string; ref: string; difficulty: string } | null;
+  runTime: number;
+  runDistance: number;
+  runDrop: number;
+  topSpeed: number;
+  race: RaceView | null;
+  lesson: LessonView | null;
+  lift: { name: string; progress: number; remaining: number } | null;
+  /** Key hint shown while something can be done here, already translated. */
+  prompt: string | null;
+  tracker: TrackerView | null;
+  fps: number;
+  /** Other skiers as x, z pairs for the map. */
+  others: Float32Array;
+  othersCount: number;
+}
+
+export interface UIResorts {
+  meta: ResortMeta;
+  /** Hillshade preview, any size, north up, covering the core grid. */
+  preview: string;
+}
