@@ -12,7 +12,7 @@ export interface V3 {
 
 /* ------------------------------------------------------------------ world */
 
-export type ResortId = 'jasna' | 'wengen' | 'kitzbuhel' | 'verbier';
+export type ResortId = 'jasna' | 'wengen' | 'kitzbuhel' | 'verbier' | 'stmoritz';
 export type Difficulty = 'novice' | 'easy' | 'intermediate' | 'advanced' | 'expert' | 'freeride';
 export type LiftType = 'gondola' | 'cable_car' | 'chair_lift' | 'drag_lift' | 'magic_carpet' | 'funicular';
 

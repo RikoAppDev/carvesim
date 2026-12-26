@@ -12,6 +12,7 @@ RADIUS = 14.0
 FLAT = 12.0
 BLEND = (10.0, 30.0)
 REACH = 60.0
+PLATFORM = 44.0
 MAX_SLOPE = math.tan(math.radians(3.6))
 
 
@@ -93,6 +94,37 @@ def guide_lines(stat):
         out.append((np.array([s["pos"] - u * RADIUS, s["pos"], s["pos"] + u * RADIUS]), RADIUS))
         if s["way"] is not None:
             out.append((s["way"], 5.0))
+    return out
+
+
+def track_bed(h, line, sdf, grid, xs, zs):
+    """Cutting for a railway and a nearly level platform at both of its ends. Runs that cross it keep their snow."""
+    from scipy.ndimage import gaussian_filter1d
+    from scipy.spatial import cKDTree
+
+    q = F.resample(line, 2.0)
+    s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(q, axis=0).T))])
+    bed = gaussian_filter1d(grid.sample(h, q[:, 0], q[:, 1]), 10.0, mode="nearest")
+    end = np.minimum(s, s[-1] - s)
+    for near in (s < s[-1] / 2, s >= s[-1] / 2):
+        mid = near & (end < PLATFORM)
+        k, e = np.polyfit(s[mid], bed[mid], 1)
+        c = s[mid].mean()
+        flat = k * c + e + np.clip(k, -MAX_SLOPE, MAX_SLOPE) * (s - c)
+        w = 1 - S.smoothstep((end - PLATFORM) / 40.0)
+        bed = np.where(near, bed + (flat - bed) * w, bed)
+    lo, hi = q.min(0) - 26, q.max(0) + 26
+    i0, i1 = (int(max(0, min(grid.cols, (v - grid.x0) / grid.cell))) for v in (lo[0], hi[0]))
+    j0, j1 = (int(max(0, min(grid.rows, (v - grid.z0) / grid.cell))) for v in (lo[1], hi[1]))
+    w = np.s_[j0:j1, i0:i1]
+    d, k = cKDTree(q).query(np.column_stack([xs[w].ravel(), zs[w].ravel()]))
+    d, k = d.reshape(xs[w].shape), k.reshape(xs[w].shape)
+    platform = 1 - S.smoothstep((end[k] - PLATFORM) / 10.0)
+    off = bed[k] - h[w]
+    v = 1 - S.smoothstep((d - 3.5 - 5.0 * platform) / (6.0 + 8.0 * platform))
+    v *= 1 - S.smoothstep((sdf[w] + 6.0) / 6.0)
+    out = h.copy()
+    out[w] += np.where(off < 0, off, off * platform) * v
     return out
 
 

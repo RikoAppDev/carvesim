@@ -126,6 +126,49 @@ CURATED = {
         hut_min_altitude=1800,
         tree_top=2300,
     ),
+    "stmoritz": dict(
+        attribution=[SWISSTOPO, OSM, COPERNICUS],
+        # Samedan, outside the core.
+        drop_lifts=[32339154, 1321449030],
+        # The end of the run from the other side of the valley, whose start lies outside the core.
+        drop_ways=[29183933, 223124837, 889318867, 889318868, 889318869, 918370816, 918377267, 45779505],
+        way_tags={469481005: dict(name="Free Fall"), 698803262: dict(name="Engiadina")},
+        lift_overrides={
+            "Corviglia-Piz Nair": dict(name="Corviglia - Piz Nair"),
+            "Marguns-Corviglia": dict(name="Marguns - Corviglia"),
+            "Randolins-Munt da San Murezzan": dict(name="Randolins - Munt da San Murezzan"),
+        },
+        rail_lifts=[
+            # The lower section from the village runs in a tunnel and ends below the runs.
+            dict(name="Chantarella - Corviglia", start=(1561, 438), end=(327, -220), gauge="1435", seats=130, speed=8.0, bed=True),
+        ],
+        courses=[
+            dict(
+                id="corviglia-dh", name="Corviglia", discipline="DH", half=15.0, smooth=8.0,
+                # Down the Free Fall, then onto the Corviglia Run.
+                path=[(469481005, 0, 15), (158408892, 1, 33)],
+                sections=[("Free Fall", "start"), ("Alp Giop", 406, 1071), ("Finish", "finish")],
+            ),
+            dict(
+                id="salastrains-gs", name="Salastrains", discipline="GS", half=15.0, smooth=10.0,
+                path=[158408892], **{"from": (-72, 504), "to": (1050, 991)},
+                sections=[("Start", "start"), ("Finish", "finish")],
+            ),
+        ],
+        spawn_lifts=[
+            "Corviglia - Piz Nair", "Plateau Nair", "Trais Fluors", "Glüna", "Fuorcla Grischa", "Lej da la Pêsch", "Marguns - Corviglia", "Alp Giop",
+            "Salastrains", "Signalbahn", "Suvretta - Randolins", "Tschainas",
+        ],
+        spawns=[
+            ("Piz Nair summit", -2110.0, -40.0, "freeride"),
+            ("Piz Grisch", -2271.0, -1360.0, "freeride"),
+            ("Trais Fluors summit", 422.0, -2832.0, "freeride"),
+            ("Marguns", 636.4, -1163.0, "school"),
+        ],
+        hut_min_altitude=1950,
+        # Larch and stone pine reach higher here than spruce does elsewhere.
+        tree_top=2350,
+    ),
     "jasna": dict(
         attribution=[SLOVAKIA, OSM, COPERNICUS],
         courses=[

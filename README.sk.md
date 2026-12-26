@@ -24,7 +24,7 @@ Na Macu stačí po `pnpm install` dvakrát kliknúť na `Hraj.command`. Okno ter
 | Preteky | zjazd s najviac piatimi súpermi, obrovský slalom a slalom proti času, medzičasy |
 | Lyžiarska škola | osem lekcií od postoja po skok, živé rady k technike |
 
-Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses).
+Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses), St. Moritz (Corviglia).
 
 ## Ovládanie
 

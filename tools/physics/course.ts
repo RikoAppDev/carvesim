@@ -11,7 +11,7 @@ const only = args.find((a) => !a.includes('=')) ?? '';
 const kv = Object.fromEntries(args.filter((a) => a.includes('=')).map((a) => a.split('='))) as Record<string, string>;
 const every = Number(kv.every ?? 0);
 
-for (const id of ['wengen', 'kitzbuhel', 'verbier', 'jasna']) {
+for (const id of ['wengen', 'kitzbuhel', 'verbier', 'stmoritz', 'jasna']) {
   const dir = `${root}/public/resorts/${id}/`;
   if (!existsSync(`${dir}core.bin`)) continue;
   const meta = JSON.parse(readFileSync(`${dir}meta.json`, 'utf8'));

@@ -5,7 +5,7 @@ import { decodeResort, RESORT_FILES } from '../../src/world/codec';
 import { Terrain } from '../../src/world/terrain';
 
 const root = (globalThis as unknown as { PROJECT_ROOT: string }).PROJECT_ROOT;
-export const RESORTS = ['wengen', 'kitzbuhel', 'verbier', 'jasna'].filter((id) => existsSync(`${root}/public/resorts/${id}/core.bin`));
+export const RESORTS = ['wengen', 'kitzbuhel', 'verbier', 'stmoritz', 'jasna'].filter((id) => existsSync(`${root}/public/resorts/${id}/core.bin`));
 
 export async function loadResort(id: string): Promise<{ meta: ResortMeta; terrain: Terrain }> {
   const dir = `${root}/public/resorts/${id}/`;

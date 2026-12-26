@@ -26,6 +26,11 @@ RESORTS = {
         lat=46.0800, lon=7.2792, half=(3240.0, 3240.0), h0=2300.0,
         dem="swiss",
     ),
+    "stmoritz": dict(
+        name="St. Moritz", country="CH", region="Engadin, Corviglia",
+        lat=46.5057, lon=9.8150, half=(3240.0, 3240.0), h0=2300.0,
+        dem="swiss",
+    ),
     "jasna": dict(
         name="Jasná", country="SK", region="Nízke Tatry, Chopok",
         lat=48.9550, lon=19.5900, half=(3200.0, 3200.0), h0=1400.0,

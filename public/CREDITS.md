@@ -6,7 +6,7 @@ Every resort carries the texts it needs in `meta.json` under `attribution`; the 
 
 ### Elevation
 
-- Wengen, Verbier: ©swisstopo (swissALTI3D, swissSURFACE3D Raster). Resampled, smoothed and graded. https://www.swisstopo.admin.ch
+- Wengen, Verbier, St. Moritz: ©swisstopo (swissALTI3D, swissSURFACE3D Raster). Resampled, smoothed and graded. https://www.swisstopo.admin.ch
 - Kitzbühel: Datenquelle: Land Tirol - data.tirol.gv.at. Terrain and surface model, licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Resampled, smoothed and graded.
 - Jasná: Terrain and surface model: ÚGKK SR, DMR 5.0 and DMP 1.0, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), cropped and resampled. Zdroj produktov LLS: ÚGKK SR. https://www.geoportal.sk
 - Horizon of all resorts: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30. Whoever takes the horizon data from here is bound by the licence in `licences/copdem30.pdf`.

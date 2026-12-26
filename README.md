@@ -26,7 +26,7 @@ For development use `pnpm dev`. On a Mac you can double-click `Hraj.command` aft
 | Races | downhill against up to five computer opponents, giant slalom and slalom against the clock, split times |
 | Ski school | eight lessons from the basic stance to a jump, with live advice on technique |
 
-Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses).
+Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses), St. Moritz (Corviglia).
 
 ## Controls
 

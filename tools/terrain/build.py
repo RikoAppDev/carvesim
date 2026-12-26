@@ -58,6 +58,8 @@ def course_line(osm, spec):
         if isinstance(c, int):
             p = osm.ways[abs(c)]["xy"]
             pts.append(p[::-1] if c < 0 else p)
+        elif len(c) == 3:
+            pts.append(osm.ways[c[0]]["xy"][c[1] : c[2]])
         else:
             pts.append(np.array([c], float))
     p = np.vstack(pts)
@@ -308,6 +310,9 @@ def main(rid, install=True):
     sd_g = np.where(near, sdf, -99.0)
     h, bridged = S.groom(h, grid, sd_g, ang, cross, sig, sig_c)
     log("groomed; cells bridged over roads and tracks", bridged)
+    for spec in cur.get("rail_lifts", []):
+        if spec.get("bed"):
+            h = pads.track_bed(h, next(l["line"] for l in lifts if l["name"] == spec["name"]), sdf, grid, xs, zs)
     h, pad_groups = pads.level(h, stat, [(c["line"], c["spec"].get("half", 14.0)) for c in courses if c["spec"]["discipline"] == "DH"], grid, xs, zs)
     log("station pads levelled", pad_groups)
 

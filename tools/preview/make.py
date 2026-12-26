@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 OUT = Path(__file__).resolve().parents[2] / "public" / "resorts"
-ORDER = ["jasna", "wengen", "kitzbuhel", "verbier"]
+ORDER = ["jasna", "wengen", "kitzbuhel", "verbier", "stmoritz"]
 SIZE = 1400
 
 
