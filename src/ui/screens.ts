@@ -158,6 +158,7 @@ export function titleScreen(a: App): Screen {
       h(
         'div',
         { class: 'title-foot' },
+        matchMedia('(hover: none) and (pointer: coarse)').matches ? h('p', { class: 'needs-keys' }, t('needs_keys')) : null,
         plate(t('webcam'), 'camera', () => a.open('tracker')),
         plate(t('settings'), 'sliders', () => a.open('settings')),
         plate(t('controls'), 'keys', () => a.open('controls')),

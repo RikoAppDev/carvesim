@@ -10,6 +10,7 @@ const T = {
   off: ['Vypnuté', 'Off'],
   of: ['z', 'of'],
   loading_resorts: ['Načítavam strediská', 'Loading resorts'],
+  needs_keys: ['Na jazdu potrebuješ počítač s klávesnicou alebo gamepad. Dotykové ovládanie hra zatiaľ nemá.', 'You need a computer with a keyboard or a gamepad to ski. There are no touch controls yet.'],
 
   // modes
   mode_free: ['Voľná jazda', 'Free skiing'],
