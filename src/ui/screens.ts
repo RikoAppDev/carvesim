@@ -9,6 +9,7 @@ import { Instrument } from './instruments';
 import { LESSONS } from './lessons';
 import { disc, liftTargets, PisteMap, spawnPiste, spawnTargets, targetName, targetSub, type MapPlayer, type MapTarget } from './map';
 import { PRESETS, SKIS, WEATHERS, defaultSpawn, type Plan, type PresetId } from './plan';
+import { hosted, touchOnly } from './device';
 import { drawTracker, FrameCheck, type Check } from './pose';
 import { ProfileView, steepest, type SplitMark } from './profile';
 
@@ -158,7 +159,7 @@ export function titleScreen(a: App): Screen {
       h(
         'div',
         { class: 'title-foot' },
-        matchMedia('(hover: none) and (pointer: coarse)').matches ? h('p', { class: 'needs-keys' }, t('needs_keys')) : null,
+        touchOnly() ? h('p', { class: 'needs-keys' }, t('needs_keys')) : null,
         plate(t('webcam'), 'camera', () => a.open('tracker')),
         plate(t('settings'), 'sliders', () => a.open('settings')),
         plate(t('controls'), 'keys', () => a.open('controls')),
@@ -623,6 +624,7 @@ export function aboutScreen(a: App): Screen {
       h('p', null, t('credits_code_text')),
       h('p', null, t('credits_source'), ' ', h('a', { href: 'https://github.com/RikoAppDev/carvesim', target: '_blank', rel: 'noopener' }, 'github.com/RikoAppDev/carvesim')),
       h('p', { class: 'note' }, t('about_note')),
+      ...(hosted ? [h('p', { class: 'note' }, t('about_visits'))] : []),
     ),
   };
 }

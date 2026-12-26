@@ -2200,6 +2200,11 @@
   }
 }
 
+/* Without a loaded resort the title shows a picture of one. */
+.ui[data-photo] .title {
+  background: url('/title.webp') center / cover;
+}
+
 /* phones: upright the boards fill the width, sideways they hang in two columns */
 @media (max-width: 640px) {
   .title {

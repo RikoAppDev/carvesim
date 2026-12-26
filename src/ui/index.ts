@@ -64,6 +64,10 @@ export class GameUI implements App {
   private lastHud: HudData | null = null;
   private lifting = false;
 
+  set photo(on: boolean) {
+    this.ui.toggleAttribute('data-photo', on);
+  }
+
   constructor(
     root: HTMLElement,
     readonly handlers: UIHandlers,

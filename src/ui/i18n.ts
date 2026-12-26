@@ -301,6 +301,7 @@ const T = {
   credits_code_text: ['Three.js (MIT), MediaPipe (Apache 2.0).', 'Three.js (MIT), MediaPipe (Apache 2.0).'],
   credits_source: ['CarveSim © 2026 RikoAppDev, licencia GNU AGPL 3.0, bez záruky. Zdrojový kód:', 'CarveSim © 2026 RikoAppDev, GNU AGPL 3.0 licence, no warranty. Source code:'],
   about_text: ['Lyžiarsky simulátor na skutočných horách. Terén pochádza z výškových meraní, zjazdovky a lanovky z otvorenej mapy.', 'A ski simulator on real mountains. The terrain comes from elevation surveys, the pistes and lifts from an open map.'],
+  about_visits: ['Táto stránka počíta návštevy bez cookies cez Vercel Web Analytics.', 'This site counts visits without cookies through Vercel Web Analytics.'],
   about_note: ['Hra slúži na zábavu a pochopenie techniky. Skutočného inštruktora nenahradí.', 'The game is for fun and for understanding technique. It does not replace a real instructor.'],
 
   // loading

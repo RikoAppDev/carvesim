@@ -20,6 +20,7 @@ import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
 import { GameUI, LESSONS } from '../ui';
+import { touchOnly } from '../ui/device';
 import { loadResort } from '../world/codec';
 import { Terrain } from '../world/terrain';
 import { CameraRig } from './camera';
@@ -166,6 +167,12 @@ export class Game {
       }),
     );
     this.ui.setResorts(list);
+    if (touchOnly()) {
+      this.photoTitle();
+      this.last = performance.now();
+      requestAnimationFrame(this.frame);
+      return;
+    }
     const wanted = this.lastResort(ids);
     this.ui.showLoading(this.metas.get(wanted)?.name ?? '');
     await SkierAvatar.load();
@@ -286,6 +293,13 @@ export class Game {
     this.ui.showTitle();
   }
 
+  /** Title over a picture, before any resort is loaded. */
+  private photoTitle(): void {
+    this.phase = 'title';
+    this.ui.photo = true;
+    this.ui.showTitle();
+  }
+
   private async start(req: StartRequest): Promise<void> {
     void this.audio.resume();
     this.request = req;
@@ -295,10 +309,13 @@ export class Game {
       this.ui.showLoading(meta?.name ?? '');
     }
     try {
+      await SkierAvatar.load();
       await this.loadWorld(req.resort, req.env);
+      this.ui.photo = false;
     } catch (e) {
       console.error(e);
       if (this.world) this.showTitle();
+      else this.photoTitle();
       this.ui.toast(this.ui.settings.language === 'sk' ? 'Stredisko sa nepodarilo načítať. Skús to znova.' : 'The resort could not be loaded. Try again.', 'bad');
       return;
     }
