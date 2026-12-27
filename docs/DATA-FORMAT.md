@@ -15,4 +15,18 @@ One folder per resort: `public/resorts/<id>/`. Types are in `src/core/types.ts`,
 World frame: metres, X east, Z south, Y up, origin at the centre of the core area, local tangent plane at that point.
 Rows go north to south, columns west to east. The far grid must agree with the core grid inside the core area.
 
+## Freeride starts
+
+A freeride entry of `spawns` has `slope`, the slope at the start in degrees, and `line`, a skiable way down as x, z pairs in steps of 6 m. `pnpm data:freeride [resort...]` finds both and moves the start to the nearest suitable place; it is the last step after `build.py` and `install.py`. The line:
+
+- starts on 20 to 38 degrees and is free of rock, trees and ground above 42 degrees for 6 m on both sides, over 300 m or down to gentle ground;
+- runs down the face that the heading of the start points to, at least 28 m from groomed runs;
+- was skied 16 times by the leisure pilot without touching anything.
+
+A line without a fault stays as it is; `force` searches again. The game searches itself when a freeride start has no line, but without the test rides.
+
+`pnpm check:spawns` checks every start of every resort in `index.json`, `pnpm check:walk` sends a skier back to a run from 15 places per resort at three depths of new snow. For one resort: `RESORT=jasna pnpm check:spawns`.
+
+## Surface
+
 The surface the game uses is the uniform cubic B-spline of these samples plus the snow relief from `src/world/relief.ts`.

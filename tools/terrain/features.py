@@ -202,6 +202,17 @@ def detour(xy, zones, trim=80.0):
     return np.array(line.coords), n
 
 
+def shortcut(xy, a, b, most=150.0):
+    """Leave out the part of a line between two points on it, where the map leads it into a dead end."""
+    line = LineString(xy)
+    if max(line.distance(Point(a)), line.distance(Point(b))) > 4:
+        return xy
+    u, v = sorted((line.project(Point(a)), line.project(Point(b))))
+    if v - u > most:
+        return xy
+    return resample(np.vstack([substring(line, 0, u).coords, substring(line, v, line.length).coords]), 5.0, 4.0)
+
+
 def centre(xy, sample, reach=12.0):
     """Shift a line sideways towards the middle of the piste where it was drawn along the edge.
     sample(x, z): distance to the piste edge."""

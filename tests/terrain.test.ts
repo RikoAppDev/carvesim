@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { felled, Ground } from '../src/game/ground';
 import { Terrain } from '../src/world/terrain';
 import { makeSyntheticResort } from '../src/world/synthetic';
 import { unpackHeights } from '../src/world/codec';
@@ -42,6 +43,25 @@ describe('terrain surface', () => {
     expect(s.loose).toBeLessThan(0.04);
     expect(p.snow(200, 0, s).groomed).toBe(0);
     expect(s.loose).toBeGreaterThan(0.15);
+  });
+});
+
+describe('station snow', () => {
+  const t = new Terrain(makeSyntheticResort());
+  const depth = (x: number, z: number) => Math.max(0, 3 - Math.hypot(x, z) / 10);
+  const ground = new Ground(t, { footprints: [{ x: 0, z: 0, r: 30 }], groundAt: (x, z) => t.height(x, z) + depth(x, z) });
+
+  it('lies on the mountain only around the station', () => {
+    expect(ground.height(4, 3)).toBeCloseTo(t.height(4, 3) + 2.5, 6);
+    expect(ground.height(400, 3)).toBe(t.height(400, 3));
+    expect(ground.pisteDistance(4, 3)).toBe(t.pisteDistance(4, 3));
+  });
+
+  it('leaves no tree standing in it', () => {
+    const trees = new Float32Array([0, 0, 12, 0.1, 20, 0, 9, 0.2, 27, 0, 14, 0.3, 200, 50, 18, 0.4]);
+    expect([...felled(trees, ground)]).toEqual([...trees.slice(8)]);
+    const far = trees.slice(12);
+    expect(felled(far, ground)).toBe(far);
   });
 });
 

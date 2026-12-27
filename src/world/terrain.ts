@@ -8,6 +8,7 @@ import type {
   TerrainSampler,
 } from '../core/types';
 import { drift, mogul, noise2, type NoiseSample } from './relief';
+import { ROCK_SLOPE, rockShare } from './rock';
 
 /** Width of the band at the core border in which the horizon grid takes over, metres. */
 export const CORE_BLEND = 120;
@@ -118,6 +119,7 @@ export class Terrain implements TerrainSampler {
   private readonly far: Float32Array;
   private readonly pisteDist: Uint8Array;
   private readonly pisteDir: Uint8Array;
+  private readonly canopy: Uint8Array;
   private readonly maxX: number;
   private readonly maxZ: number;
   private readonly a: Grad = { v: 0, dx: 0, dz: 0 };
@@ -133,6 +135,7 @@ export class Terrain implements TerrainSampler {
     this.far = resort.rasters.far;
     this.pisteDist = resort.rasters.pisteDist;
     this.pisteDir = resort.rasters.pisteDir;
+    this.canopy = resort.rasters.canopy;
     this.conditions = conditions;
     const c = this.meta.core;
     this.maxX = c.x0 + (c.cols - 1) * c.cell;
@@ -202,6 +205,32 @@ export class Terrain implements TerrainSampler {
 
   height(x: number, z: number): number {
     return this.full(x, z).v;
+  }
+
+  /** Share of bare rock that is drawn at a point, 0..1. */
+  rock(x: number, z: number): number {
+    if (this.borderDistance(x, z) <= 0) return 0;
+    const m = this.full(x, z);
+    return this.rockOn(x, z, m.v, m.dx, m.dz);
+  }
+
+  private rockOn(x: number, z: number, y: number, gx: number, gz: number): number {
+    if (gx * gx + gz * gz <= ROCK_SLOPE * ROCK_SLOPE) return 0;
+    const g = this.meta.core;
+    const t = clamp01((this.pisteDistance(x, z) + EDGE_OUT) / (EDGE_OUT + EDGE_IN));
+    if (t >= 0.6) return 0;
+    const h = this.macro(x, z, this.a).v;
+    let ring = 0;
+    let trees = 0;
+    for (let k = 0; k < 8; k++) {
+      const c = RING[k * 2];
+      const s = RING[k * 2 + 1];
+      ring += this.macro(x + c * 7, z + s * 7, this.a).v;
+      const i = Math.round((x + c * 4 - g.x0) / g.cell);
+      const j = Math.round((z + s * 4 - g.z0) / g.cell);
+      if (i >= 0 && j >= 0 && i < g.cols && j < g.rows) trees += Math.min(1, this.canopy[j * g.cols + i] / 24);
+    }
+    return rockShare(x, y, z, gx, gz, (h - ring / 8) / 7, trees / 8, smooth(t));
   }
 
   surface(x: number, z: number, out: SurfaceSample): SurfaceSample {
@@ -281,9 +310,25 @@ export class Terrain implements TerrainSampler {
     const wildShear = 6e3 + 3e4 * bump;
     out.shear = wildShear * Math.pow(groomedShear / wildShear, g);
     out.mu = friction(c.temperature, hard * g) + 0.008 * (1 - g);
+    /* The relief can make the surface a little steeper than the ground below it. */
+    const r = inside && g < 0.6 && slope > ROCK_SLOPE - 0.15 ? this.rock(x, z) : 0;
+    if (r > 0) {
+      out.loose *= 1 - r;
+      out.density += (400 - out.density) * r;
+      out.hardness *= Math.pow(ROCK_HARDNESS / out.hardness, r);
+      out.shear += (ROCK_SHEAR - out.shear) * r;
+      out.mu += (ROCK_MU - out.mu) * r;
+    }
     return out;
   }
 }
+
+/** Skis on bare rock: the base scrapes, the edges find next to no hold. */
+const ROCK_MU = 0.32;
+const ROCK_HARDNESS = 2e7;
+const ROCK_SHEAR = 4e3;
+
+const RING = Array.from({ length: 16 }, (_, k) => (k % 2 === 0 ? Math.cos : Math.sin)(((k >> 1) * Math.PI) / 4));
 
 /** Kinetic friction of a waxed base: lowest a few degrees below zero, rising in the cold and in wet snow. */
 function friction(temp: number, hard: number): number {

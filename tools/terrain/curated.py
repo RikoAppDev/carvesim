@@ -68,6 +68,8 @@ CURATED = {
         attribution=[TIROL, OSM, COPERNICUS],
         # The start house stands on the race line; the game draws its own start gate.
         drop_buildings=[(55, -27)],
+        # Two mapped runs meet in front of a house wall.
+        shortcuts=[((131, -121.5), (131, -152))],
         courses=[
             dict(
                 id="streif-dh", name="Streif", discipline="DH", half=14.0, smooth=7.0,
@@ -145,13 +147,15 @@ CURATED = {
         courses=[
             dict(
                 id="corviglia-dh", name="Corviglia", discipline="DH", half=15.0, smooth=8.0,
-                # Down the Free Fall, then onto the Corviglia Run.
-                path=[(469481005, 0, 15), (158408892, 1, 33)],
+                # Down the Free Fall, round the top stations of two chairlifts, then beside the towers of one of them down
+                # the Corviglia Run. The finish lies above the flat ground where people queue for that lift.
+                path=[(469481005, 0, 13), [-1112, 80], [-1060, 72], (158408892, 0, 2), [-918, 140], [-764, 205], [-519, 309], [-300, 402], (158408892, 5, 29)],
+                to=(925, 934),
                 sections=[("Free Fall", "start"), ("Alp Giop", 406, 1071), ("Finish", "finish")],
             ),
             dict(
                 id="salastrains-gs", name="Salastrains", discipline="GS", half=15.0, smooth=10.0,
-                path=[158408892], **{"from": (-72, 504), "to": (1050, 991)},
+                path=[158408892], **{"from": (-72, 504), "to": (925, 934)},
                 sections=[("Start", "start"), ("Finish", "finish")],
             ),
         ],

@@ -215,6 +215,8 @@ def main(rid, install=True):
         moved += m
         if m:
             r["xy"] = F.resample(r["xy"], 5.0, 3.0)
+        for a, b in cur.get("shortcuts", ()):
+            r["xy"] = F.shortcut(r["xy"], a, b)
         # A stub cut off by the edge of the map is no run.
         if F.length(r["xy"]) < 350 < F.length(whole):
             continue
