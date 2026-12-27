@@ -99,7 +99,16 @@ export interface ResortMeta {
   /** Named peaks and places for the map and signs. */
   places: { name: string; x: number; z: number; altitude?: number; kind: 'peak' | 'village' | 'hut' | 'pass' }[];
   /** Good spots to start: x, z, heading. */
-  spawns: { name: string; x: number; z: number; heading: number; kind: 'piste' | 'freeride' | 'race' | 'school' }[];
+  spawns: {
+    name: string;
+    x: number;
+    z: number;
+    heading: number;
+    kind: 'piste' | 'freeride' | 'race' | 'school';
+    /** Freeride: slope at the start in degrees and a skiable line down from there, x, z pairs. */
+    slope?: number;
+    line?: number[];
+  }[];
   /** Data credits that must be shown. */
   attribution: string[];
 }
@@ -204,6 +213,8 @@ export interface ControlInput {
   jump: boolean;
   /** Pole or skating push on flats. */
   push: boolean;
+  /** Held while standing: steps back or up the slope. */
+  back: boolean;
   /** Airborne body rotation, -1..1 yaw and pitch. */
   airYaw: number;
   airPitch: number;
@@ -237,7 +248,40 @@ export interface SkiState {
   segments: Float32Array;
 }
 
-export type SkierMode = 'ski' | 'air' | 'crash' | 'lift' | 'idle';
+/** Phase of SkierState.stroke at which the poles leave the snow. */
+export const POLE_RELEASE = 0.4;
+
+/** 'walk': on foot, the skis are carried. */
+export type SkierMode = 'ski' | 'air' | 'crash' | 'lift' | 'idle' | 'walk';
+
+/** Steps of a skier who does not glide. */
+export interface Gait {
+  /** side: side steps across the slope, herringbone: up the slope with the tips apart, back: small steps backwards, turn: stepping round on the spot, walk: on foot. */
+  kind: 'none' | 'side' | 'herringbone' | 'back' | 'turn' | 'walk';
+  /** Phase of the cycle, 0..1: the left foot swings in the first half, the right one in the second. */
+  phase: number;
+  /** Direction of side steps and of turning, -1 left .. 1 right. */
+  side: number;
+  /** Speed over ground, m/s; on foot negative when walking backwards. */
+  speed: number;
+}
+
+/** How a skier uses a lift. Written by the lifts for the player and for the people in the queue, read by the pose solver. */
+export interface LiftStance {
+  kind: LiftType;
+  /** queue: in line, board: from the gate to the loading line, ride: on the carrier, exit: getting off. */
+  phase: 'queue' | 'board' | 'ride' | 'exit';
+  /** Seat centre, cabin floor or hip point as in LiftRide.matrix; null while the skis stand on the snow as in `skis`. */
+  seat: Float32Array | null;
+  /** 0 standing .. 1 sitting. */
+  sit: number;
+  /** Safety bar in front of the skier, 0 up .. 1 down. */
+  bar: number;
+  /** Looks back for the coming carrier, -1 over the left .. 1 over the right shoulder. */
+  look: number;
+  /** Stem of a T-bar for two: to the right of the skier, m; 0 or none when it is between the legs. */
+  stem?: number;
+}
 
 export interface SkierState {
   time: number;
@@ -273,25 +317,39 @@ export interface SkierState {
   forces: { gravity: V3; snowNormal: V3; snowLateral: V3; friction: V3; drag: V3 };
   /** Pole plant pulse: 0..1 for left and right. */
   polePlant: [number, number];
-  /** Phase of the double-pole push from one plant to the next, 0..1; -1 while the skier does not push. */
+  /** Phase of the double-pole push from one plant to the next, 0..1; the poles press up to POLE_RELEASE; -1 while the skier does not push. */
   stroke: number;
   /** How deep the skier crouches for a jump, 0..1. */
   spring: number;
+  /** Steps while standing, climbing or walking. */
+  gait: Gait;
+  /** Skis: 0 = on the feet or in the snow, 1 = on the shoulder, in between while changing. */
+  carry: number;
+  /** Where the skis lie on the snow while `carry` is between 0 and 1: left, right. */
+  laid?: [Pick<SkiState, 'pos' | 'fwd' | 'up' | 'right'>, Pick<SkiState, 'pos' | 'fwd' | 'up' | 'right'>];
+  /** Set while the skier queues for, rides on or leaves a lift. */
+  lift?: LiftStance | null;
   /** Crash ragdoll: 15 points as x, y, z, valid in 'crash' mode. Order in docs/ARCHITECTURE.md. */
   ragdoll: Float32Array;
   /** Bases of the falling body, laid out as BodyShape.frames; valid in 'crash' mode. */
   ragdollFrames?: Float32Array;
+  /** Poles of the falling skier, laid out as BodyShape.poles; valid in 'crash' mode. */
+  ragdollPoles?: Float32Array;
   crashReason: string;
 }
 
 /** The body as it is drawn. The pose solver fills it every frame, so that a fall starts from the pose the player sees. */
 export interface BodyShape {
-  /** False while the skier is not on the skis (lift, fall, before the first frame). */
+  /** False on a lift, in a fall and before the first frame. */
   live: boolean;
   /** The 15 ragdoll points relative to the centre of mass: x, y, z. */
   points: Float64Array;
   /** Pelvis, chest, head, left boot, right boot: right, up, back axes, 9 numbers each. */
   frames: Float64Array;
+  /** Left and right pole: unit vectors from the grip to the tip. */
+  poles?: Float64Array;
+  /** Skis of somebody on foot: middle of the binding relative to the centre of mass, then right, up, back axes, 12 numbers each. */
+  skis?: Float64Array;
 }
 
 /** What a skier ran into. The normal points from the obstacle to the skier, in the ground plane. */
@@ -303,6 +361,10 @@ export interface Impact {
   /** Velocity of a person who was hit, m/s. */
   vx?: number;
   vz?: number;
+  /** Axis of the obstacle and its radius, m, where they are known: the body then meets it exactly there. */
+  x?: number;
+  z?: number;
+  r?: number;
 }
 
 /* ------------------------------------------------------------ environment */

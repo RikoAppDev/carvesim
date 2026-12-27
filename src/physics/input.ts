@@ -8,6 +8,7 @@ export function neutralInput(): ControlInput {
     tuck: 0,
     jump: false,
     push: false,
+    back: false,
     airYaw: 0,
     airPitch: 0,
     assist: 0.7,

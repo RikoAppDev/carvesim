@@ -28,6 +28,30 @@ export function plane(o: SlopeOpts = {}): Terrain {
   return t;
 }
 
+/** Three kinds of snow off the piste: density kg/m3, friction, and the pressure scale of the layer in kPa. */
+export const SNOW = {
+  powder: { rho: 100, mu: 0.042, press: 0.8 },
+  settled: { rho: 225, mu: 0.042, press: 3.7 },
+  heavy: { rho: 400, mu: 0.07, press: 5.1 },
+};
+
+/** An even slope under such snow, everywhere or from z = `from` on behind 1.5 m of transition from the piste. */
+export function softPlane(slope: number, kind: keyof typeof SNOW, depth = 0.3, from = -Infinity, hard = 0.35): Terrain {
+  const base = plane({ slope, hard }), t = Object.create(base) as Terrain, q = SNOW[kind];
+  t.snow = (x, z, out) => {
+    base.snow(x, z, out, 1);
+    const w = from === -Infinity ? 1 : Math.max(0, Math.min(1, (z - from) / 1.5)), mix = (a: number, b: number) => a + (b - a) * w;
+    out.groomed = 1 - w;
+    out.loose = mix(out.loose, depth);
+    out.density = mix(out.density, q.rho);
+    out.hardness *= (4e6 / out.hardness) ** w;
+    out.shear *= (6e3 / out.shear) ** w;
+    out.mu = mix(out.mu, q.mu);
+    return out;
+  };
+  return t;
+}
+
 export function run(
   sim: SkierSim, seconds: number, input: ControlInput,
   each?: (t: number, s: SkierState, input: ControlInput) => void | boolean,

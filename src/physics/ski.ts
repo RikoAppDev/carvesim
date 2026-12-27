@@ -14,7 +14,7 @@ import type { SkiPreset } from './params';
 
 const MAX_SLOPE = 0.35;
 /** Density to which loose snow is compacted under a ski, kg/m3 (groomed pistes: 420-620, Mössner et al. 2013). */
-const COMPACT_DENSITY = 550;
+export const COMPACT_DENSITY = 550;
 
 /** Friction angle of the base on the platform it cuts, rad. */
 export const BASE_FRICTION = 0.025;
@@ -135,6 +135,34 @@ function beamStiffness(ei0: number, L: number): [number, number, number] {
   return [k11, k12, k22];
 }
 
+/**
+ * Pressure scale of the loose layer, Pa: about 3 kPa after one half compression of 130 kg/m3 snow. Off the piste such
+ * snow gets heavier than 200 kg/m3 by water, which softens the bonds.
+ */
+export function softness(snow: SnowSample): number {
+  const wet = Math.min(1, Math.max(0, (snow.density - 200) / 170)) * (1 - snow.groomed);
+  return 1350 * (snow.density / 130) ** 2 * (1 - 0.6 * wet);
+}
+
+/** Pressure on a blunt body that is pushed through the loose layer at the speed v, Pa: strength and inertia of the snow. */
+export function snowPush(snow: SnowSample, v: number): number {
+  return 2.5 * softness(snow) + snow.density * v * v;
+}
+
+/** Area with which a ski that has sunk `deep` pushes the loose snow aside, m2: the shovel, and boots and shins, which are wider than the trench. */
+export function frontArea(deep: number, snow: SnowSample): number {
+  return deep > 0 ? (1 - snow.groomed) * (0.0012 * Math.min(1, deep / 0.03) + 0.035 * Math.max(0, deep - 0.045)) : 0;
+}
+
+/** Depth to which a ski that stands still sinks under the load `N` before its base reaches the consolidated layer, m. */
+export function staticSink(p: SkiProfile, N: number, snow: SnowSample): number {
+  const D = Math.max(0.002, snow.loose);
+  const xm = 1 - snow.density / COMPACT_DENSITY;
+  const pc = softness(snow);
+  const q = N / (2 * p.half * p.n * p.ds);
+  return D * Math.min(q / (pc + q / xm), 0.86 * xm);
+}
+
 export class SkiContact {
   readonly n: number;
   /** Rigid and elastic coordinates. */
@@ -161,7 +189,8 @@ export class SkiContact {
   private readonly cut: Float64Array;
   private readonly gt: Float64Array;
   private readonly dA: Float64Array;
-  private readonly lift: Float64Array;
+  /** Depth at the last step. */
+  private readonly was: Float64Array;
   /** Lateral force over load, smoothed over a few steps. */
   private readonly ratio: Float64Array;
   /** Results of the last step. */
@@ -198,7 +227,7 @@ export class SkiContact {
     this.cut = mk();
     this.gt = mk();
     this.dA = mk();
-    this.lift = mk();
+    this.was = mk();
     this.ratio = mk();
   }
 
@@ -206,7 +235,7 @@ export class SkiContact {
     this.z = this.al = this.alVel = this.f1 = this.f2 = this.r1 = this.r2 = 0;
     this.normal = this.lateral = this.along = this.compaction = this.yawMoment = 0;
     this.slipMean = this.use = this.grip = 0;
-    for (const a of [this.depth, this.groove, this.delta, this.load, this.loadLoose, this.lat, this.slip, this.lift, this.ratio]) a.fill(0);
+    for (const a of [this.depth, this.groove, this.delta, this.load, this.loadLoose, this.lat, this.slip, this.was, this.ratio]) a.fill(0);
   }
 
   /**
@@ -227,7 +256,7 @@ export class SkiContact {
     const cot = ct / st;
     const ds = p.ds;
     const { s, hw, c, p1, p2, mid } = p;
-    const { depth, groove, load, loadLoose, kn, gt, ratio, lift } = this;
+    const { depth, was, groove, load, loadLoose, kn, gt, ratio } = this;
 
     /* Snow moves backwards under the ski: transport the groove depth, and forget it when slipping onto fresh snow. */
     const av = Math.abs(vf);
@@ -256,15 +285,23 @@ export class SkiContact {
     const invD = 1 / D;
     const xm = 1 - snow.density / COMPACT_DENSITY;
     const xl = 0.86 * xm;
-    /* Compaction pressure of the loose layer, Pa: about 3 kPa after one half compression of 130 kg/m3 snow. */
-    const pc = 1350 * (snow.density / 130) ** 2;
+    const pc = softness(snow);
     const base = xl * D;
     const ql = (pc * xl) / (1 - xl / xm);
     const dql = pc / (1 - xl / xm) ** 2;
     const H = snow.hardness * ds;
 
-    /* Planing pressure of a plate at a small attack angle, 0.5 rho v^2 * (pi/2) * angle. */
-    const dyn = 0.25 * Math.PI * snow.density * (vf * vf + vl * vl) * Math.min(1, D / 0.08);
+    /*
+     * Planing pressure of a plate at a small angle of attack, 0.5 rho v^2 * (pi/2) * angle. The angle is the speed at which
+     * the base presses into the snow over the speed of the ski: slope of the base, heave and pitch, sideways slip of a
+     * tilted base. The share of the heave damps the ski, so that it floats up without porpoising.
+     */
+    const flow = Math.sqrt(vf * vf + vl * vl + vn * vn);
+    const dyn = 0.25 * Math.PI * snow.density * flow * Math.min(1, D / 0.08) * ds;
+    const rate = av / ds + 1 / dt;
+    const across = Math.max(0, -vl * sth);
+    const next = vf >= 0 ? 1 : -1;
+    was.set(depth);
 
     const A = mass / (dt * dt);
     const zh = z + dt * vn;
@@ -321,6 +358,14 @@ export class SkiContact {
           }
           Nl = ds * width * q;
           k = ds * (width * dq * invD * (full ? 1 : 0.5) + (full ? 0 : q * cot));
+          const j = i + next;
+          const ahead = j >= 0 && j < n && was[j] > 0 ? was[j] : 0;
+          const press = (av * (d - ahead)) / ds + (d - was[i]) / dt + across;
+          if (press > 0) {
+            const plane = dyn * width * (d < 0.03 ? d / 0.03 : 1);
+            Nl += plane * press;
+            k += plane * rate;
+          }
           const e = d - base;
           let Nb = 0;
           if (e > 0) {
@@ -349,9 +394,8 @@ export class SkiContact {
             }
           }
         }
-        N += lift[i];
         load[i] = N;
-        loadLoose[i] = Nl + lift[i];
+        loadLoose[i] = Nl;
         kn[i] = k;
         /* Load that bends the ski: share of normal and lateral force across its base, both proportional to N. */
         const qb = Math.max(0.1, ct + ratio[i] * sth);
@@ -453,29 +497,19 @@ export class SkiContact {
     this.normal = Math.max(0, (mass * (this.velNormal - vn)) / dt);
 
     /*
-     * Work done on compaction, as a force along the ski, and the attack angle for the planing lift. Snow displaced
-     * by sideways slip is already paid for by the lateral force.
+     * Work done on compaction, as a force along the ski: only the depth that the ski finds by moving on. What the weight
+     * presses down in the same step is paid for by the heave, and snow displaced by sideways slip by the lateral force.
      */
     const path = Math.sqrt(vf * vf + vl * vl);
     const travel = path * dt + 1e-4;
     const share = av / (path + 0.05);
     let R = 0;
-    const kLift = Math.min(1, dt * 60);
-    const front = vf >= 0 ? 1 : -1;
     for (let i = 0; i < n; i++) {
       const d = depth[i];
       const g = gt[i];
-      if (d > cut[i]) R += (load[i] - lift[i]) * Math.min(MAX_SLOPE, (d - cut[i]) / travel);
+      const found = (d < was[i] ? d : was[i]) - cut[i];
+      if (found > 0) R += load[i] * Math.min(MAX_SLOPE, found / travel);
       groove[i] = d > g ? d : g;
-      let target = 0;
-      if (dyn > 1 && d > 0) {
-        const j = i + front;
-        const ahead = j >= 0 && j < n ? Math.max(0, depth[j]) : 0;
-        const attack = Math.min(MAX_SLOPE, Math.max(0, (d - ahead) / ds));
-        target = dyn * attack * 2 * hw[i] * ct * ds * Math.min(1, d / 0.03);
-        R += lift[i] * attack;
-      }
-      lift[i] += (target - lift[i]) * kLift;
     }
     this.compaction = R * share;
   }
@@ -518,6 +552,10 @@ export class SkiContact {
      */
     const back = 1 / Math.tan(Math.max(0.1, ath - BASE_FRICTION));
     const shear2 = 2 * snow.shear * ds;
+    /* Off the piste the side of the ski and the boot push the snow away, unless a tilted base glides over it. */
+    const wild = 1 - snow.groomed;
+    const facing = 1 - Math.min(1, Math.abs(sth) / 0.22);
+    const wall = wild > 0.01 ? wild * ds * snowPush(snow, vl) : 0;
     const vsk = 0.35;
 
     let sumCap = 0;
@@ -550,6 +588,11 @@ export class SkiContact {
       const cp = cl + cb + (Math.min(ck, cb) - cb) * kin;
       cap[i] = cp;
       capB[i] = Math.min(cp, N * back);
+      if (wall > 0) {
+        const high = Math.min(0.02, depth[i]) + (s[i] < 0.16 && s[i] > -0.16 ? Math.max(0, depth[i] - 0.045) : 0);
+        cap[i] += wall * high * facing;
+        capB[i] += wall * high;
+      }
       sumCap += cb + cl;
       sumN += N;
     }

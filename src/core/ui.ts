@@ -30,11 +30,23 @@ export interface Settings {
   /** 0 = pure physics, 1 = strong help. */
   assist: number;
   control: 'keys' | 'gamepad' | 'camera';
+  /** What the camera window shows: the camera picture, or only a drawn skier that copies the movement. */
+  cameraPicture: 'video' | 'figure';
   camera: CameraMode;
   units: 'metric' | 'imperial';
   /** Force vectors and technique numbers on screen. */
   telemetry: boolean;
   reducedMotion: boolean;
+  /** Free skiing: incidents with others are judged and have consequences. */
+  rules: boolean;
+  /** Queueing, getting on and off a lift: by the player or without him. */
+  lifts: 'hand' | 'auto';
+}
+
+/** A hard hit of the player: against what, and the speed across the surface, m/s. */
+export interface HurtReport {
+  kind: 'tree' | 'pylon' | 'building' | 'person';
+  speed: number;
 }
 
 export interface TrackerView {
@@ -61,6 +73,8 @@ export interface UIHandlers {
   /** Free skiing: jump to a spawn, a lift bottom or a lift top picked on the map. */
   onTeleport(x: number, z: number): void;
   onSkipLift(): void;
+  /** After a hard hit: the patrol brings the player to the bottom station of a lift. */
+  onTakenDown(): void;
   onSound(name: 'click' | 'beep'): void;
 }
 
@@ -110,9 +124,11 @@ export interface HudData {
   topSpeed: number;
   race: RaceView | null;
   lesson: LessonView | null;
-  lift: { name: string; progress: number; remaining: number } | null;
+  lift: { name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | null; /** The player has to act at once. */ urgent: boolean } | null;
   /** Key hint shown while something can be done here, already translated. */
   prompt: string | null;
+  /** Way or line to follow, x, z pairs, drawn thin on the small map. */
+  guide: number[] | null;
   tracker: TrackerView | null;
   fps: number;
   /** Other skiers as x, z pairs for the map. */
