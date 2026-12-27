@@ -190,3 +190,43 @@ export class Spring {
     return x;
   }
 }
+
+/** Smooth curve through (xs, ys) with x rising; `loop` = the last key is the first one of the next round. */
+export function curve(xs: readonly number[], ys: readonly number[], x: number, loop = false): number {
+  const n = xs.length;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[n - 1]) return ys[n - 1];
+  let i = 0;
+  while (x > xs[i + 1]) i++;
+  const h = xs[i + 1] - xs[i], t = (x - xs[i]) / h, d = (ys[i + 1] - ys[i]) / h;
+  const m0 = i > 0 ? slope(xs, ys, i - 1, h, d) : loop ? join(xs[n - 1] - xs[n - 2], (ys[n - 1] - ys[n - 2]) / (xs[n - 1] - xs[n - 2]), h, d) : d;
+  const m1 = i + 2 < n ? join(h, d, xs[i + 2] - xs[i + 1], (ys[i + 2] - ys[i + 1]) / (xs[i + 2] - xs[i + 1])) : loop ? join(h, d, xs[1] - xs[0], (ys[1] - ys[0]) / (xs[1] - xs[0])) : d;
+  const t2 = t * t, t3 = t2 * t;
+  return ys[i] * (2 * t3 - 3 * t2 + 1) + ys[i + 1] * (3 * t2 - 2 * t3) + h * (m0 * (t3 - 2 * t2 + t) + m1 * (t3 - t2));
+}
+/** Slope at a key between spans of length h0 and h1 with the mean slopes d0 and d1. */
+const join = (h0: number, d0: number, h1: number, d1: number): number => (d0 * h1 + d1 * h0) / (h0 + h1);
+const slope = (xs: readonly number[], ys: readonly number[], i: number, h: number, d: number): number => {
+  const h0 = xs[i + 1] - xs[i];
+  return join(h0, (ys[i + 1] - ys[i]) / h0, h, d);
+};
+
+/** What is left of a jump in position and speed when one movement takes over from another; dies out critically damped. */
+export class Fade {
+  x = 0;
+  private v = 0;
+  constructor(private readonly w: number) {}
+  start(x: number, v: number): void {
+    this.x = x;
+    this.v = v;
+  }
+  clear(): void {
+    this.x = this.v = 0;
+  }
+  step(dt: number): number {
+    const { w } = this, b = this.v + w * this.x, e = Math.exp(-w * dt);
+    this.x = (this.x + b * dt) * e;
+    this.v = b * e - w * this.x;
+    return this.x;
+  }
+}

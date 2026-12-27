@@ -6,7 +6,7 @@ import type { SkierState } from '../core/types';
 import { SHADOW_LAYER, patchMaterial } from '../render';
 import { crowdMaterial, crowdPalette, crowdVertex } from './materials';
 import { getModel, type MeshName } from './model';
-import { OUTFITS } from './outfits';
+import { crowdOutfit, OUTFITS } from './outfits';
 import { Bind, MATRIX_BONES, skinRows } from './skinning';
 import { PoseSolver } from './solver';
 
@@ -23,6 +23,10 @@ interface Slot {
   wait: number;
   seen: number;
   fresh: boolean;
+  /** Centre of mass at the last solve. */
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface CrowdOptions {
@@ -48,6 +52,8 @@ export class Crowd {
   private readonly vp = new Matrix4();
   private readonly ball = new Sphere(undefined, 1.7);
   private frame = 0;
+  /** Skiers with clothes of their own choice, by index into OUTFITS. */
+  private readonly wear = new Map<SkierState, number>();
 
   constructor(scene: Object3D, private readonly max: number, opts: CrowdOptions = {}) {
     this.data = new Float32Array(WIDTH * max * 4);
@@ -123,20 +129,30 @@ export class Crowd {
       const seen = this.frustum.intersectsSphere(this.ball);
       const casts = d < SHADOW_END;
       if (!seen && !casts) continue;
-      const every = !seen ? 0.12 : d < 18 ? 0 : d < 45 ? 1 / 45 : d < 110 ? 1 / 24 : d < 250 ? 1 / 12 : 1 / 7;
+      // Who stands in a queue or sits on a lift hardly moves.
+      const still = s.lift && s.speed < 0.02;
+      const every = still ? 1 / 12 : !seen ? 0.12 : d < 18 ? 0 : d < 45 ? 1 / 45 : d < 110 ? 1 / 24 : d < 250 ? 1 / 12 : 1 / 7;
       // the phase offset spreads the solves over the frames
       if (slot.fresh || slot.wait >= every - dt * 0.5 * ((row % 4) / 4)) {
+        // The row may have belonged to somebody on a lift before.
+        if (s.lift) slot.solver.follow(s.lift);
+        else slot.solver.setSeat(null);
         slot.solver.update(s, Math.min(slot.wait, 0.25), null, d < 30);
         skinRows(slot.solver, this.bind, this.data, row * WIDTH * 4);
         slot.wait = 0;
         slot.fresh = false;
+        slot.x = s.com.x;
+        slot.y = s.com.y;
+        slot.z = s.com.z;
         this.solved++;
       }
       const o = (row + 1) * WIDTH * 4 - 4;
-      this.data[o] = s.com.x - root.x;
-      this.data[o + 1] = s.com.y - root.y;
-      this.data[o + 2] = s.com.z - root.z;
-      this.data[o + 3] = slot.outfit;
+      // The feet of somebody who stands stay where they are while the weight shifts between two solves.
+      const at = still && !s.lift!.seat ? slot : s.com;
+      this.data[o] = at.x - root.x;
+      this.data[o + 1] = at.y - root.y;
+      this.data[o + 2] = at.z - root.z;
+      this.data[o + 3] = this.wear.get(s) ?? slot.outfit;
       if (seen) {
         this.push(d < LOD_END[0] ? 0 : d < LOD_END[1] ? 1 : 2, row);
         this.visible++;
@@ -150,6 +166,12 @@ export class Crowd {
     }
     if (count > 0) this.tex.needsUpdate = true;
     if (this.frame % 240 === 0) this.release();
+  }
+
+  /** Gives somebody certain clothes; null returns their own. */
+  dress(s: SkierState, outfit: number | null): void {
+    if (outfit === null) this.wear.delete(s);
+    else this.wear.set(s, outfit);
   }
 
   private push(k: number, row: number): void {
@@ -168,7 +190,7 @@ export class Crowd {
       q.fresh = true;
       q.wait = 0;
     } else {
-      this.slots.push({ solver: new PoseSolver(row * 3 + 11), outfit: (row * 7 + 3) % OUTFITS.length, wait: 0, seen: 0, fresh: true });
+      this.slots.push({ solver: new PoseSolver(row * 3 + 11), outfit: crowdOutfit(row), wait: 0, seen: 0, fresh: true, x: 0, y: 0, z: 0 });
     }
     this.map.set(s, row);
     return row;

@@ -67,6 +67,13 @@ export const OUTFITS: readonly Outfit[] = [
     ski: ['#a01c25', '#1e2023', '#f0f0ee'], graphic: 'bands' },
 ];
 
+/** Clothes of the player and of the piste patrol; nobody else on the slope wears them. */
+export const PLAYER_OUTFIT = 0;
+export const PATROL_OUTFIT = OUTFITS.findIndex((o) => o.name === 'patrol red');
+const LEISURE = OUTFITS.map((_, i) => i).filter((i) => i !== PLAYER_OUTFIT && i !== PATROL_OUTFIT);
+/** Clothes of leisure skier number i. */
+export const crowdOutfit = (i: number): number => LEISURE[(i * 3 + 2) % LEISURE.length];
+
 /** Race suits: jacket/yoke = body, side = sleeves and legs, stripe and print as accents. */
 const SUITS: readonly { body: string; yoke: string; side: string; stripe: string; bib: string; ink: string }[] = [
   { body: '#1b3f8c', yoke: '#0f2350', side: '#c9d2dc', stripe: '#d63a2e', bib: '#f2f2ee', ink: '#16181c' },
