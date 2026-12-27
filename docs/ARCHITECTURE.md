@@ -13,7 +13,7 @@ Look: realistic alpine winter. Never stylised, cartoon or low-poly toy-like.
 | `src/world` | terrain sampling, decoding, synthetic test slope | core |
 | `src/physics` | skier, ski and snow mechanics, ragdoll, AI pilot | core, world (no Three.js, no DOM) |
 | `src/render` | renderer, terrain, snow, sky, trees, trails, particles, post | core, world, three |
-| `src/character` | skier mesh, rig, pose solver, crowd | core, three |
+| `src/character` | skier mesh, rig, crowd; pose solver with its movements: `poling`, `posture` (standing, steps, queue), `support` (hands on standing poles), `walking`, `riding` | core, three |
 | `src/lifts`, `src/props` | lifts, stations, buildings, gates, nets, signs | core, world, three |
 | `src/motion` | webcam body tracking | core, MediaPipe |
 | `src/audio` | synthesised sound | core |
@@ -21,6 +21,7 @@ Look: realistic alpine winter. Never stylised, cartoon or low-poly toy-like.
 | `src/game` | main loop, modes, input, integration | everything |
 | `tools/terrain` | data pipeline (Python through `uv`) | - |
 | `tools/check`, `tools/physics` | checks of the resort data, measurements of the skiing | - |
+| `tools/character` | movements of the skier as contact sheets, and measures of joints, hands, feet and cost | - |
 | `tools/textures`, `tools/fonts` | scripts behind the tree and rock textures and the interface font | - |
 
 ## Module entry points
@@ -87,13 +88,58 @@ export class BodyTracker {
 export class AudioEngine {
   resume(): Promise<void>; setVolume(master: number): void;
   update(state: SkierState, env: Environment, dt: number, near?: { lift: number }): void;
-  play(name: 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss'): void;
+  play(name: 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step'): void;
 }
 ```
+
+## On foot and back to the run
+
+| File | Content |
+|---|---|
+| `src/world/rock.ts` | bare rock at a point, the same rule as the snow shader; `Terrain.snow` turns it into high friction |
+| `src/physics/walk.ts` | `Walker`: planted feet, speed from slope and snow, taking the skis off and putting them on |
+| `src/game/spawns.ts` | places to stand: starts, jumps on the map, getting up between trees, search for a freeride line |
+| `src/game/way.ts` | `WayFinder`: A* on a 2 m raster within 400 m, 3 ms per frame; `Guide` follows the way |
+| `src/game/onfoot.ts` | the key for the skis, the way to the run with its time lapse, the mountain rescue |
+
+Lifts: one clock per lift moves all its carriers, so slowing down can never make one of them jump.
+
+| file | purpose |
+|---|---|
+| `src/lifts/loop.ts`, `drive.ts` | table of positions on the loop; stopping (1 m/s² at the rope) and starting again |
+| `src/lifts/corral.ts`, `gates.ts` | lanes, gates and loading line from type, seats and capacity; what is drawn and what is solid |
+| `src/lifts/queue.ts`, `people.ts` | who stands where, who goes to which carrier; reused figures for the crowd renderer |
+| `src/lifts/ride.ts` | the player from the queue to the snow at the top: board, ride, get off in the window of ±0.9 s, or miss it |
+| `src/lifts/unload.ts` | way off the ramp that ends at rest on nearly level snow |
+
+In mode `lift` `state.lift` tells the pose solver the phase, the seat and how far sitting down and the bar have moved (0 to 1); limbs are not animated in `src/lifts`.
+
+In mode `walk` `state.skis[k]` is the pose of a boot (sole centre), `lifted` marks the swinging foot. `gait.phase` runs over two steps, the left foot swings in the first half; `gait.speed` is negative when walking backwards.
+
+`state.carry` runs from 0 to 1 while the skis come off (2.6 s) and back to 0 while they go on (2.8 s); in between `state.laid` holds the skis on the snow. Share of that time at which the feet move:
+
+| | first foot | second foot | bending down to the skis |
+|---|---|---|---|
+| off | 0.18 | 0.38 | 0.56 to 0.96, picks them up |
+| on | 0.46 | 0.66 | 0 to 0.44, lays them down |
+
+A skier who was put somewhere (start, restart, jump on the map, skis just put on, back up after a fall) is held at rest until the player steers, pushes, brakes or jumps, or until he has speed. A script that wants him to slide off without a key has to give him a speed.
+
+While the skier is slow, branches between him and the camera thin out (`WorldRenderer.reveal`, `uFocus` in the tree shader); trunks stay.
 
 ## Ragdoll points
 
 0 head, 1 neck, 2 pelvis, 3 L shoulder, 4 L elbow, 5 L hand, 6 R shoulder, 7 R elbow, 8 R hand, 9 L hip, 10 L knee, 11 L ankle, 12 R hip, 13 R knee, 14 R ankle.
+
+## Falls
+
+The falling body is an articulated tree of 16 rigid segments (`articulated.ts`), shaped, jointed and put on the snow in `fallbody.ts`. `reflexes.ts` moves it only by joint torques within human limits; `getup.ts` plans the way back onto the skis. `ragdoll.ts` is the door for everybody else:
+
+- `meet(state, kind, hit)` puts a trunk, pole, marker or person in the way, in any step; `clear()` takes it away; `mesh` is the safety net the body lies in.
+- `rest` tells when the body has come to rest, which skis are still on and where the others lie. With `SkierSim.getsUp = false` the skier stays down until `standUp()`.
+- `lite` halves the rate of the steps for the crowd.
+
+`node tools/physics/run.mjs falls 200` checks 200 random falls against the limits of joints, snow, time and head contact.
 
 ## Budgets (2560 x 1440, quality high)
 

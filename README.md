@@ -33,11 +33,14 @@ Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Ross
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | Turn | ← → or A D | left stick |
-| Push off and skate, then tuck | ↑ or W | right trigger |
-| Skid to brake | ↓ or S | left trigger |
-| Snowplough | Shift or Q | left bumper |
+| Push off and skate, then tuck; uphill: herringbone steps | ↑ or W | right trigger |
+| Skid to brake, with a turn key to that side; standing: side steps up the hill | ↓ or S | left trigger |
+| Snowplough; standing across the hill: sideslip | Shift or Q | left bumper |
 | Jump (hold and release) | Space | A |
-| Board a lift | E | X |
+| Join the queue of a lift; again: skip the waiting or the ride | E | X |
+| Move up in the queue, get off at the red line | ↑ or W | right trigger |
+| Take the skis off or put them on | F | B |
+| Walk back to the run | hold F | hold B |
 | Map, view, restart, pause | M, C, R, Esc | back, Y, –, start |
 
 ### Skiing with a webcam
@@ -51,7 +54,7 @@ Turn on camera control in the settings, stand about two metres away and hold sti
 - **Mountains.** Terrain comes from national elevation surveys, prepared by the scripts in `tools/terrain`.
 - **Graphics.** Three.js with own shaders for snow, tracks, spray, forest and sky.
 
-More in `docs/ARCHITECTURE.md` and `docs/DATA-FORMAT.md`. Checks: `pnpm test`, `pnpm typecheck`.
+More in `docs/ARCHITECTURE.md` and `docs/DATA-FORMAT.md`. Checks: `pnpm test`, `pnpm typecheck`, `pnpm check:spawns`, `pnpm check:walk`.
 
 ## How it was made
 

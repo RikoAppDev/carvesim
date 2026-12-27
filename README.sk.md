@@ -31,11 +31,14 @@ Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des R
 | Akcia | Klávesnica | Gamepad |
 |---|---|---|
 | Zatáčanie | ← → alebo A D | ľavá páčka |
-| Odrážanie a korčuľovanie, potom zjazdový postoj | ↑ alebo W | pravá spúšť |
-| Brzdenie šmykom | ↓ alebo S | ľavá spúšť |
-| Pluh | Shift alebo Q | ľavé tlačidlo |
+| Odrážanie a korčuľovanie, potom zjazdový postoj; do kopca výstup stromčekom | ↑ alebo W | pravá spúšť |
+| Brzdenie šmykom, s klávesom zatáčania na tú stranu; v stoji úkroky do svahu | ↓ alebo S | ľavá spúšť |
+| Pluh; v stoji naprieč svahom zošuchnutie | Shift alebo Q | ľavé tlačidlo |
 | Skok (podrž a pusti) | medzerník | A |
-| Nastúpiť na lanovku | E | X |
+| Postaviť sa do radu na lanovku; znova: preskočiť čakanie alebo jazdu | E | X |
+| Posun v rade, výstup pri červenej čiare | ↑ alebo W | pravá spúšť |
+| Zložiť alebo nasadiť lyže | F | B |
+| Dôjsť pešo na zjazdovku | podržať F | podržať B |
 | Mapa, pohľad, reštart, pauza | M, C, R, Esc | späť, Y, –, štart |
 
 ### Jazda s webkamerou
