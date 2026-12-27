@@ -11,7 +11,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check:data": "vitest run --config tools/check/vitest.config.ts data",
-    "check:race": "vitest run --config tools/check/vitest.config.ts race"
+    "check:race": "vitest run --config tools/check/vitest.config.ts race",
+    "check:spawns": "vitest run --config tools/check/vitest.config.ts spawns",
+    "check:walk": "vitest run --config tools/check/vitest.config.ts walk",
+    "data:freeride": "node tools/physics/run.mjs ../terrain/freeride",
+    "check:bodies": "vitest run --config tools/check/vitest.config.ts bodies"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",

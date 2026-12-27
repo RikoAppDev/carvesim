@@ -6,7 +6,7 @@ const DIR = new URL('../../public/resorts/', import.meta.url);
 
 export function resortIds(): ResortId[] {
   const only = process.env.RESORT;
-  return (['jasna', 'wengen', 'kitzbuhel', 'verbier', 'stmoritz'] as ResortId[]).filter(
+  return (JSON.parse(readFileSync(new URL('index.json', DIR), 'utf8')) as ResortId[]).filter(
     (id) => (!only || only === id) && existsSync(new URL(`${id}/meta.json`, DIR)) && existsSync(new URL(`${id}/core.bin`, DIR)),
   );
 }

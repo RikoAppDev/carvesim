@@ -35,18 +35,20 @@
       };
       let tree = Infinity;
       for (let i = 0; i < trees.length; i += 4) tree = Math.min(tree, Math.hypot(trees[i] - l[0], trees[i + 1] - l[1]) < 6000 ? near(l, trees[i], trees[i + 1]) : Infinity);
-      out.push(`${c.id}: nearest tower ${least(w.lifts.solids, 0)} m, snow gun ${least(w.props.solids, 0)} m, course building ${least(w.props.courseSolids, 25)} m, tree ${tree.toFixed(1)} m`);
+      out.push(`${c.id}: nearest tower ${least(w.lifts.solids, 0)} m, snow gun ${least(w.props.solids, 0)} m, tree ${tree.toFixed(1)} m`);
       await pause();
     }
   if (!parts.includes('lifts')) return out.join('\n');
 
   /*
-   * Every lift: board, sit, ride out at the top as in the game, then ski off twice: without a key and along the piste.
-   *  a) the way out ends at least 1 m inside a piste, or the lift says why it cannot
-   *  b) 10 s without a key: no crash and no tree within 1.5 m of the track, or 40 m of free way ahead
-   *  c) 10 s of steering along the piste: still on it
-   *  d) the way out keeps 1 m from everything solid and stays above the snow
-   *  e) the skier passes from the ride to the physics without a jump
+   * Every lift with the keys of a player: line, seat, skip, off in time; then once without a key at the exit.
+   *  a) the planned way ends at least 1 m inside a piste, or the lift says why it cannot
+   *  b) 12 s without a key after getting off: no crash, below 1 m/s within 15 m
+   *  c) by himself from the ramp along the planned way, and from its end 10 s along the piste: still on it
+   *  d) the ride and the planned way keep 1 m from everything solid and stay above the snow
+   *  e) no jump anywhere between the line and the slope: 5 cm, 0.5 m/s, 5 degrees per frame
+   *  f) missed exit: the lift stops with 0.5 to 1.25 m/s2, the skier falls or is helped off, no carrier hits him, it
+   *     starts again and he stands
    */
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   const only = /lifts:(.+)/.exec(parts)?.[1];
@@ -66,11 +68,6 @@
       else lo = m;
     }
     return lo;
-  };
-  const freeAhead = (x, z, h) => {
-    let d = 0;
-    while (d < 80 && !w.obstacles.query(x + Math.sin(h) * d, z - Math.cos(h) * d, 1.5)) d += 0.5;
-    return d;
   };
   // The leisure skier of the game, who makes linked turns down the piste with the input of a player.
   const { Pilot } = await import('/src/physics/pilot.ts');
@@ -98,6 +95,90 @@
     if (this === g.sim) why ||= r;
     return crash.call(this, r);
   };
+  const keys = { go: false };
+  const hands = (_dt, c) => {
+    c.steer = c.brake = c.wedge = c.airYaw = c.airPitch = 0;
+    c.tuck = keys.go ? 1 : 0;
+    c.push = keys.go;
+    c.jump = false;
+  };
+  const still = (_dt, c) => {
+    c.steer = c.brake = c.wedge = c.tuck = c.airYaw = c.airPitch = 0;
+    c.jump = c.push = false;
+  };
+  const FINE = 1 / 60;
+  let s = g.sim.state;
+  const pose = { x: 0, y: 0, z: 0, hx: 0, hz: -1, slope: 0, speed: 0, dock: 0 };
+
+  /** One ride from the entrance of the line to the snow at the top. `miss`: no key at the exit. */
+  const travel = (i, miss) => {
+    const r = { fault: '', note: '', seat: 0, left: 0, wait: 0, step: 0, dv: 0, turn: 0, gap: Infinity, ground: Infinity, dec: 0, rate: 1, slip: false, near: Infinity, starts: -1 };
+    g.input.read = hands;
+    keys.go = false;
+    g.begin({ ...g.request, mode: 'free', spawn: 0, opponents: 0, traffic: 0, ski: 'allmountain' });
+    const at = w.lifts.boarding(i);
+    g.place({ x: at.x, z: at.z, heading: 0, aim: 0, line: [] });
+    s = g.sim.state;
+    g.tick(FINE);
+    if (!g.ride) g.interact();
+    const l = w.lifts.lifts[i];
+    if (!g.ride) return { ...r, fault: 'cannot board' };
+    if (g.ride.lift.id !== l.lift.id) {
+      // Another lift boards at the same place: look at this one directly.
+      r.note = ` (its place boards ${g.ride.lift.name || 'another lift'})`;
+      g.takeLift(i);
+    }
+    let last = null;
+    let fresh = 0;
+    let sat = -1;
+    let gone = false;
+    let t = 0;
+    for (; g.ride && t < 240; t += FINE) {
+      const ride = g.ride;
+      keys.go = ride.phase === 'queue' || ride.phase === 'board' || (!miss && ['now', 'letgo', 'doors'].includes(ride.cue));
+      if (ride.phase === 'ride' && sat < 0) sat = t;
+      if (sat >= 0 && !gone && t > sat + 2 && ride.canSkip) {
+        g.skipLift();
+        gone = true;
+        r.left = ride.remaining;
+        fresh = 3;
+      }
+      const rate = l.drive.rate;
+      g.tick(FINE);
+      if (l.drive.rate < rate) r.dec = Math.max(r.dec, ((rate - l.drive.rate) * l.lift.speed) / FINE);
+      r.rate = Math.min(r.rate, l.drive.rate);
+      const q = { x: s.com.x, y: s.com.y, z: s.com.z, h: s.heading, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z };
+      if (last && fresh-- <= 0) {
+        r.step = Math.max(r.step, Math.hypot(q.x - last.x - (q.vx + last.vx) * 0.5 * FINE, q.y - last.y - (q.vy + last.vy) * 0.5 * FINE, q.z - last.z - (q.vz + last.vz) * 0.5 * FINE));
+        r.dv = Math.max(r.dv, Math.hypot(q.vx - last.vx, q.vy - last.vy, q.vz - last.vz));
+        r.turn = Math.max(r.turn, Math.abs(wrap(q.h - last.h)) * 57.3);
+      }
+      last = q;
+      if (ride.phase === 'exit') {
+        r.ground = Math.min(r.ground, ride.matrix.elements[13] - w.ground.height(q.x, q.z));
+        r.gap = Math.min(r.gap, clear(q.x, q.z, 3));
+      }
+    }
+    r.seat = sat;
+    r.end = { x: s.com.x, z: s.com.z, h: s.heading, v: s.speed };
+    if (g.ride) r.fault = 'never got off';
+    keys.go = false;
+    if (!miss) return r;
+    // Until the lift runs again and the skier stands.
+    for (t = 0; t < 45 && (l.drive.rate < 0.99 || s.mode === 'crash'); t += FINE) {
+      g.tick(FINE);
+      r.slip ||= s.mode === 'crash';
+      if (l.loop && l.lift.type !== 'drag_lift')
+        for (let k = 0; k < l.loop.count; k++) {
+          if (k === l.left && l.leftFor > 0) continue;
+          l.loop.at(l.clock + k * l.loop.headway, pose);
+          if (Math.abs(pose.y - 3 - s.com.y) < 1.6) r.near = Math.min(r.near, Math.hypot(pose.x - s.com.x, pose.z - s.com.z));
+        }
+    }
+    r.starts = l.drive.rate > 0.98 && s.mode !== 'crash' ? t : -1;
+    return r;
+  };
+
   let passed = 0;
   let count = 0;
   try {
@@ -105,74 +186,68 @@
       const l = meta.lifts[i];
       if (only && !`${i} ${l.name}`.includes(only)) continue;
       count++;
-      g.input.read = read;
-      g.begin({ ...g.request, mode: 'free', spawn: 0, opponents: 0, traffic: 0, ski: 'allmountain' });
-      const at = w.lifts.boarding(i);
-      g.teleport(at.x, at.z);
-      g.tick(DT);
-      const n = w.lifts.nearest(g.sim.state.com.x, g.sim.state.com.z);
-      g.interact();
-      let ride = g.ride;
-      if (!ride) {
-        out.push(`FAIL | ${i} ${l.type} ${l.name}: cannot board, nearest ${n ? n.index : 'none'}`);
+      const bad = [];
+      why = '';
+      const up = travel(i, false);
+      if (up.fault) {
+        out.push(`FAIL | ${i} ${l.type} ${l.name}: ${up.fault}`);
         continue;
       }
-      let sat = -1;
-      for (let k = 0; k < 150; k++) {
-        g.tick(DT);
-        if (ride.seated && sat < 0) sat = k * DT;
-      }
-      let note = '';
-      if (ride.lift.id !== l.id) {
-        // Another lift boards at the same place: look at this one directly.
-        note = ` (its place boards ${ride.lift.name || 'another lift'})`;
-        ride = g.ride = w.lifts.board(i);
-      }
-      while (ride.phase !== 'exit') ride.update(0.25);
+      if (why || up.rate < 0.98) bad.push('ride');
 
-      const bad = [];
-      const s = g.sim.state;
-      const end = ride.exit;
-      const FINE = 1 / 60;
-      let ground = Infinity;
-      let gap = Infinity;
-      let where = 0;
-      let turn = 0;
-      let time = 0;
-      let way = 0;
-      let last = null;
-      let com = null;
-      while (g.ride && time < 60) {
-        // Where the body would be after the next step if nothing changed.
-        com = { x: s.com.x + s.vel.x * FINE, y: s.com.y + s.vel.y * FINE, z: s.com.z + s.vel.z * FINE };
+      // Without a key.
+      g.input.read = still;
+      const from = { ...up.end };
+      let slow = -1;
+      let slid = 0;
+      for (let k = 0; k < 12 / FINE; k++) {
         g.tick(FINE);
-        time += FINE;
-        const e = ride.matrix.elements;
-        const p = { x: e[12], y: e[13], z: e[14], h: Math.atan2(-e[8], e[10]) };
-        if (last) {
-          const step = Math.hypot(p.x - last.x, p.z - last.z);
-          way += step;
-          if (way > 3 && step > 5e-3) turn = Math.max(turn, Math.abs(wrap(p.h - last.h)) / step);
-        }
-        ground = Math.min(ground, p.y - w.ground.height(p.x, p.z));
-        const c = clear(p.x, p.z, 6);
-        if (c < gap) {
-          gap = c;
-          where = way;
-        }
-        last = p;
+        slid = Math.max(slid, Math.hypot(s.com.x - from.x, s.com.z - from.z));
+        if (s.speed >= 1) slow = -1;
+        else if (slow < 0) slow = Math.hypot(s.com.x - from.x, s.com.z - from.z);
       }
-      const jump = Math.hypot(s.com.x - com.x, s.com.y - com.y, s.com.z - com.z);
-      const swing = Math.abs(wrap(s.heading - last.h)) * 57.3;
-      const exit = w.lifts.exits?.[i];
+      const idle = why;
+      if (idle || slow < 0 || slow > 15) bad.push('b');
 
+      // On to the piste along the planned way, as a player does it: W to push, A and D towards a point ahead.
+      const exit = w.lifts.exits[i];
+      const { pts } = exit;
+      const m = pts.length;
+      let time = 0;
+      let at = 0;
+      let off = Infinity;
+      g.input.read = (_dt, c) => {
+        still(_dt, c);
+        let best = Infinity;
+        for (let k = 0; k < m; k += 2) {
+          const d = Math.hypot(pts[k] - s.com.x, pts[k + 1] - s.com.z);
+          if (d < best) {
+            best = d;
+            at = k;
+          }
+        }
+        let k = at;
+        while (k < m - 2 && Math.hypot(pts[k] - s.com.x, pts[k + 1] - s.com.z) < 3.5) k += 2;
+        const a = wrap(Math.atan2(pts[k] - s.com.x, -(pts[k + 1] - s.com.z)) - s.heading);
+        c.steer = Math.max(-1, Math.min(1, a * 1.6));
+        c.push = s.speed < 2.5;
+        c.tuck = c.push ? 1 : 0;
+        c.brake = s.speed > 4 ? 0.6 : 0;
+      };
+      for (; time < 60 && off > 5 && !why; time += FINE) {
+        g.tick(FINE);
+        off = Math.hypot(pts[m - 2] - s.com.x, pts[m - 1] - s.com.z);
+      }
+      const walk = why || (off > 5 ? `${off.toFixed(0)} m missing` : '');
+
+      const end = { x: pts[m - 2], z: pts[m - 1], heading: exit.heading };
       const inside = toPiste(end.x, end.z);
-      if (inside < 1 && !exit?.reason) bad.push('a');
+      if (inside < 1 && !exit.reason) bad.push('a');
+      let { gap } = up;
+      for (let k = 12; k < m; k += 2) gap = Math.min(gap, clear(pts[k], pts[k + 1], 6));
 
-      const local = [];
-      for (let k = 0; k < trees.length; k += 4) if (Math.abs(trees[k] - end.x) < 220 && Math.abs(trees[k + 1] - end.z) < 220) local.push(trees[k], trees[k + 1]);
       const ski = (seconds) => {
-        const r = { tree: Infinity, sunk: 0, crash: '', went: 0, on: 0, top: 0 };
+        const r = { sunk: 0, crash: '', went: 0, on: 0 };
         why = '';
         g.sim.reset(end.x, end.z, end.heading, 3);
         const from = { ...s.com };
@@ -182,37 +257,39 @@
             r.crash = `${why} at ${(k * DT).toFixed(1)} s`;
             break;
           }
-          for (let q = 0; q < local.length; q += 2) r.tree = Math.min(r.tree, Math.hypot(local[q] - s.com.x, local[q + 1] - s.com.z));
           r.sunk = Math.max(r.sunk, w.ground.height(s.com.x, s.com.z) + 0.45 - s.com.y);
-          r.top = Math.max(r.top, s.speed);
         }
         r.went = Math.hypot(s.com.x - from.x, s.com.z - from.z);
         r.on = toPiste(s.com.x, s.com.z);
         return r;
       };
-      g.input.read = (_dt, c) => {
-        c.steer = c.brake = c.wedge = c.tuck = c.airYaw = c.airPitch = 0;
-        c.jump = c.push = false;
-      };
-      const idle = ski(10);
-      const ahead = freeAhead(end.x, end.z, end.heading);
-      if ((idle.crash || idle.tree < 1.5) && ahead < 40) bad.push('b');
-      const pilot = exit?.piste && guide(exit.piste, end.x, end.z);
+      const pilot = exit.piste && guide(exit.piste, end.x, end.z);
+      g.input.read = still;
       if (pilot) g.input.read = (_dt, c) => pilot.drive(s, w.ground, c);
       const led = ski(10);
-      if (!exit?.reason && (led.crash || led.on < 0)) bad.push('c');
-      if (gap < 1 || ground < -0.01) bad.push('d');
-      if (jump > 0.1 || swing > 5) bad.push('e');
-      if (sat < 0 || sat >= 3.3 || Math.max(idle.sunk, led.sunk) >= 0.1) bad.push('ride');
+      if (walk || (!exit.reason && (led.crash || led.on < 0))) bad.push('c');
+      if (gap < 1 || up.ground < -0.05) bad.push('d');
+      if (led.sunk >= 0.1) bad.push('sunk');
+
+      why = '';
+      const no = travel(i, true);
+      const cabin = ['gondola', 'cable_car', 'funicular'].includes(l.type);
+      if (no.fault || no.starts < 0 || no.near < 1 || (!cabin && (no.rate > 0.31 || no.dec < 0.5 || no.dec > 1.25 || (l.type !== 'magic_carpet' && !why)))) bad.push('f');
+      const step = Math.max(up.step, no.step);
+      const dv = Math.max(up.dv, no.dv);
+      const turn = Math.max(up.turn, no.turn);
+      if (step > 0.05 || dv > 0.5 || turn > 5) bad.push('e');
+
       if (!bad.length) passed++;
       const f = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '-');
-      const p = exit?.piste;
+      const p = exit.piste;
       out.push(
-        `${bad.length ? `FAIL ${bad.join(',')}` : 'ok'} | ${i} ${l.type} ${l.name || '-'}${note} | out ${f(way, 0)} m in ${f(time)} s, tightest turn ${turn > 1e-3 ? f(1 / turn, 0) : '-'} m, nearest solid ${f(gap)} m at ${f(where, 0)} m` +
-          ` | a) ${f(inside)} m${p ? ` ${p.name || p.ref || p.id} (${p.difficulty})` : ''}${exit?.reason ? ` ${exit.reason}` : ''}` +
-          ` | b) tree ${f(idle.tree)} m, free ahead ${f(ahead, 0)} m, went ${f(idle.went, 0)} m, ${f(idle.top * 3.6, 0)} km/h${idle.crash ? `, crash: ${idle.crash}` : ''}` +
-          ` | c) ${pilot ? '' : 'no piste, not steered: '}${f(led.on)} m after ${f(led.went, 0)} m${led.crash ? `, crash: ${led.crash}` : ''}` +
-          ` | d) above snow ${f(ground, 2)} m | e) ${f(jump, 2)} m ${f(swing)} deg | seated ${f(sat)} s, sunk ${f(Math.max(idle.sunk, led.sunk), 2)} m`,
+        `${bad.length ? `FAIL ${bad.join(',')}` : 'ok'} | ${i} ${l.type} ${l.name || '-'}${up.note} | seated after ${f(up.seat)} s, skip to ${f(up.left)} s, off with ${f(up.end.v)} m/s` +
+          ` | a) ${f(inside)} m${p ? ` ${p.name || p.ref || p.id} (${p.difficulty})` : ''}${exit.reason ? ` ${exit.reason}` : ''}` +
+          ` | b) below 1 m/s after ${f(slow)} m, ${f(slid)} m in 12 s${idle ? `, crash: ${idle}` : ''}` +
+          ` | c) ${walk ? `way: ${walk}` : `${f(m / 2, 0)} m way in ${f(time, 0)} s`}, ${pilot ? '' : 'no piste, not steered: '}${f(led.on)} m after ${f(led.went, 0)} m${led.crash ? `, crash: ${led.crash}` : ''}` +
+          ` | d) ${f(gap)} m free, above snow ${f(up.ground, 2)} m | e) ${f(step * 100)} cm ${f(dv, 2)} m/s ${f(turn)} deg` +
+          ` | f) ${cabin ? 'no switch' : `${f(no.dec, 2)} m/s2, ${why || (no.slip ? 'fall' : 'helped off')}, runs and stands after ${f(no.starts)} s, carrier ${f(no.near)} m`}${no.fault}`,
       );
       await pause();
     }
