@@ -18,6 +18,8 @@ export interface PlanOptions {
   cut: number;
   /** Braking on a straight without a full skid, multiples of g: glide friction and small direction changes. */
   scrub: number;
+  /** Braking of a skid on a straight over the load on the skis, on top of `scrub`; 0 for a racer who does not do it. */
+  check: number;
   /** Braking force of drifting skis over the lateral force of the turn. */
   braking: number;
   /** Speed never planned above this, m/s. */
@@ -29,6 +31,13 @@ export interface PlanOptions {
   /** Speed at the first point, m/s. */
   start: number;
 }
+
+/** Change of the load by the shape of the slope at which nobody skids any more, multiples of g. */
+const WAVE = 0.6;
+/** Speed above which nobody puts the skis across, m/s. */
+const FAST = 30;
+/** Time a racer takes to let the skis run again before a dip or a crest, s. */
+const RELEASE = 0.7;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
@@ -77,6 +86,8 @@ export class LinePlan {
   /** Pointwise limit and planned speed, m/s. */
   readonly limit: Float32Array;
   readonly v: Float32Array;
+  /** Where a racer can check the speed with a skid on a straight, 0..1. */
+  readonly even: Float32Array;
 
   constructor(line: ArrayLike<number>, terrain: TerrainSampler, readonly opts: PlanOptions) {
     const fine = resample(line, 1.5);
@@ -95,6 +106,7 @@ export class LinePlan {
     this.side = f();
     this.limit = f();
     this.v = f();
+    this.even = f();
     const { tx, tz, k, grade, bend, ny, side } = this;
     const ds = this.ds;
     for (let i = 0; i < n; i++) {
@@ -179,7 +191,7 @@ export class LinePlan {
   }
 
   private speeds(terrain: TerrainSampler): void {
-    const { n, ds, k, ny, side, bend, grade, limit, v, opts } = this;
+    const { n, ds, k, ny, side, bend, grade, limit, v, even, opts } = this;
     const A = opts.platform;
     for (let i = 0; i < n; i++) {
       const kk = Math.abs(k[i]);
@@ -204,7 +216,11 @@ export class LinePlan {
       const sin = -grade[i] * ny[i];
       /* On a straight the racer stands up into the wind; in a turn the skis can also drift. */
       const used = Math.min(A * G, Math.abs(k[i]) * u * u);
-      const dec = opts.scrub * G * ny[i] + opts.braking * used + opts.wind * u * u - G * sin;
+      /* Skis across the path need an even slope: over a crest they carry nothing, in a dip they catch. */
+      const wave = (Math.abs(bend[i]) * u * u) / G;
+      const calm = clamp((WAVE - wave) / (0.5 * WAVE), 0, 1) * (1 - clamp(used / 6, 0, 1)) * (1 - clamp((u - FAST) / 6, 0, 1));
+      even[i] = Math.min(calm, even[i + 1] + ds / (RELEASE * u));
+      const dec = opts.scrub * G * ny[i] + opts.braking * used + opts.check * G * even[i] + opts.wind * u * u - G * sin;
       /* Where the slope is too steep to brake, the turns themselves have to hold the speed. */
       v[i] = Math.min(limit[i], Math.sqrt(Math.max(1, u * u + 2 * ds * Math.max(0.3, dec))));
     }

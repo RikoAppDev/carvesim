@@ -121,6 +121,40 @@ export function smoothLine(pts: number[], step: number): number[] {
   return out;
 }
 
+/** Largest distance of the path from the straight between two of its points, metres. */
+function sagitta(path: Path, from: number, to: number): number {
+  const a = path.at(from, { x: 0, z: 0, dx: 0, dz: 0 }), b = path.at(to, { x: 0, z: 0, dx: 0, dz: 0 }), q = { x: 0, z: 0, dx: 0, dz: 0 };
+  const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  let most = 0;
+  for (let s = from + 5; s < to; s += 5) {
+    path.at(s, q);
+    most = Math.max(most, Math.abs((q.x - a.x) * (b.z - a.z) - (q.z - a.z) * (b.x - a.x)) / l);
+  }
+  return most;
+}
+
+/** Speed at which a racer reaches the jumps of a downhill, m/s, and the way he needs after the landing to steer again. */
+const JUMP_SPEED = 24;
+const SETTLE = 90;
+
+/** Where a racer who flies over the place `s` of the path has the skis under control again; `s` itself without a flight. */
+function pastLanding(path: Path, terrain: TerrainSampler, s: number): number {
+  const p = { x: 0, z: 0, dx: 0, dz: 0 };
+  const ground = (q: number) => {
+    path.at(q, p);
+    return terrain.height(p.x, p.z);
+  };
+  let past = s;
+  for (let q = Math.max(4, s - SETTLE - 45); q < s; q += 3) {
+    const h = ground(q), rise = (h - ground(q - 4)) / 4;
+    const run = JUMP_SPEED / Math.hypot(1, rise);
+    let t = 0.1;
+    while (t < 2.5 && h + run * rise * t - 4.9 * t * t > ground(q + run * t)) t += 0.1;
+    if (t > 0.7) past = Math.max(past, q + run * t + SETTLE);
+  }
+  return past;
+}
+
 export function setCourse(course: RaceCourse, terrain: TerrainSampler): CourseSetup {
   const rule = SETTING[course.discipline];
   const path = new Path(course.line);
@@ -169,12 +203,26 @@ export function setCourse(course: RaceCourse, terrain: TerrainSampler): CourseSe
     line.push(hx, hz);
     const delay = rule.delayEvery > 0 && gates.length % rule.delayEvery === 0;
     if (!delay) turn = turn === 1 ? -1 : 1;
-    s += rule.spacing * (delay ? 1.6 : 1) * (1.06 - 0.12 * Math.min(1, slope / 0.6));
+    let step = rule.spacing * (delay ? 1.6 : 1) * (1.06 - 0.12 * Math.min(1, slope / 0.6));
+    /* A downhill has its gates closer together in a bend, so that the way from one to the next stays on the course. */
+    if (rule.offset === 0) while (step > 35 && sagitta(path, s, Math.min(s + step, path.length)) > 8) step -= 5;
+    s += step;
+    /* Course setters leave the landing of a jump free. */
+    if (rule.offset === 0) s = pastLanding(path, terrain, s);
   }
   path.at(path.length, p);
   line.push(p.x, p.z);
   const finish = { x: p.x, z: p.z, dx: p.dx, dz: p.dz, width: 14 };
   const splits = [0.25, 0.5, 0.75].map((f) => f * path.length);
+  if (rule.offset === 0) {
+    /* No poles to go around: the line follows the course itself, not a curve through gates that stand far apart. */
+    line.length = 0;
+    const n = Math.max(1, Math.round(path.length / 12));
+    for (let i = 0; i <= n; i++) {
+      path.at((path.length * i) / n, p);
+      line.push(p.x, p.z);
+    }
+  }
   return { course, gates, start, finish, raceLine: smoothLine(line, 4), splits };
 }
 

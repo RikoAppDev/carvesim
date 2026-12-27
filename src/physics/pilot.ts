@@ -12,11 +12,26 @@ export interface PilotOptions {
   /** Corridor width, m. */
   width: number;
   seed: number;
+  /** Distance to the right of the line at which a racer comes to its end, m. */
+  lane?: number;
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const sat = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const wrap = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
+/** Hardest braking on a straight, m/s2, and the time from the command to the bite of the skis, s. */
+const CHECK = 6, CHECK_LEAD = 0.8;
+/** Brake command for a deceleration on a straight, m/s2: skis at speed run on until they are well across, then each bit brakes a lot. */
+const checkFor = (a: number) => (a <= 0 ? 0 : a < 1 ? 0.45 * a : 0.41 + 0.038 * a);
+
+/** How fast a racer lets a loaded turn go in a compression, m/s3: whoever eases it at once is thrown over the skis. */
+const EASE = 8;
+
+/** Distance at which a racer passes somebody, m, and how fast the line moves over for it, m/s. */
+const ROOM = 2.4, ASIDE = 2;
+/** Length of the way to the finish on which every racer takes an own lane, m. */
+const HOME = 220;
 
 /** Skiers on the same line share its plan. */
 const plans = new WeakMap<TerrainSampler, WeakMap<number[], Map<string, LinePlan>>>();
@@ -25,7 +40,7 @@ function planFor(terrain: TerrainSampler, line: number[], o: PlanOptions): LineP
   if (!byLine) plans.set(terrain, (byLine = new WeakMap()));
   let byKey = byLine.get(line);
   if (!byKey) byLine.set(line, (byKey = new Map()));
-  const key = `${o.platform.toFixed(2)}:${o.jerk.toFixed(0)}:${o.slack.toFixed(1)}:${o.braking.toFixed(2)}:${o.top.toFixed(0)}`;
+  const key = `${o.platform.toFixed(2)}:${o.jerk.toFixed(0)}:${o.slack.toFixed(1)}:${o.braking.toFixed(2)}:${o.check.toFixed(2)}:${o.top.toFixed(0)}`;
   let p = byKey.get(key);
   if (!p) byKey.set(key, (p = new LinePlan(line, terrain, o)));
   return p;
@@ -54,10 +69,20 @@ export class Pilot {
   /* linked turns */
   private side = 1;
   private hold = 0;
+  private still = 0;
   private turnTime = 0;
   private lastTime = 0;
   private brake = 0;
   private wedge = 0;
+
+  /* going round somebody: distance to the right of the line, wanted and present, m, and the plan point of the other */
+  private wish = 0;
+  private aside = 0;
+  /** What is steered beyond that because the skis do not get there, m. */
+  private more = 0;
+  private wishAt = -1;
+  /** Correction towards the line, m/s2. */
+  private back = 0;
   private readonly vary: number;
 
   constructor(readonly line: number[], readonly opts: PilotOptions) {
@@ -86,7 +111,7 @@ export class Pilot {
     this.locate(p, state);
     const dt = clamp(state.time - this.lastTime, 0, 0.1);
     this.lastTime = state.time;
-    if (this.opts.style === 'race') this.race(p, state, out);
+    if (this.opts.style === 'race') this.race(p, state, out, dt);
     else this.free(p, state, out, dt);
   }
 
@@ -99,11 +124,11 @@ export class Pilot {
     if (style === 'race')
       return {
         platform: Math.tan(tech.maxLean) * (0.62 + 0.3 * q), jerk: 14 + 34 * q, slack: width / 2, cut: 0.25,
-        braking: 0.1 + 0.2 * q, scrub: 0.06, top: 45, drag, wind, mu: 0.03, start: 45,
+        braking: 0.1 + 0.2 * q, scrub: 0.06, check: tech.ski === 'downhill' ? 0.3 : 0, top: 45, drag, wind, mu: 0.03, start: 45,
       };
     return {
       platform: 0.25 + 0.35 * q, jerk: 5 + 8 * q, slack: Math.min(6, width * 0.3), cut: 6,
-      braking: 0.2, scrub: 0.12, top: 30, drag, wind, mu: 0.04, start: 30,
+      braking: 0.2, scrub: 0.12, check: 0, top: 30, drag, wind, mu: 0.04, start: 30,
     };
   }
 
@@ -154,7 +179,34 @@ export class Pilot {
     return clamp(acc / steerAccel(state.speed, G * s.ny, techniqueOf(state)), -1, 1);
   }
 
-  private race(p: LinePlan, state: SkierState, out: ControlInput): void {
+  /** Takes a racer round a slower skier on the line ahead. Called before `drive` for everybody who may be in the way. */
+  around(state: SkierState, o: SkierState): void {
+    const p = this.plan;
+    if (!p || !this.known || o.mode === 'lift') return;
+    const v = Math.max(1, state.speed);
+    const closing = v - Math.max(0, (o.vel.x * state.vel.x + o.vel.y * state.vel.y + o.vel.z * state.vel.z) / v);
+    const reach = Math.min(130, closing * 3.5);
+    const dx = o.com.x - state.com.x, dz = o.com.z - state.com.z;
+    if (closing < 3 || dx * dx + dz * dz > reach * reach) return;
+    let best = -1, near = Infinity;
+    for (let i = Math.max(0, this.at - 2), end = Math.min(p.n - 1, this.at + Math.ceil(reach / p.ds)); i <= end; i++) {
+      const d = (p.x[i] - o.com.x) * (p.x[i] - o.com.x) + (p.z[i] - o.com.z) * (p.z[i] - o.com.z);
+      if (d < near) {
+        near = d;
+        best = i;
+      }
+    }
+    if (best < this.at - 1 || (this.wishAt >= 0 && this.wishAt < best)) return;
+    /* Somebody who only brakes earlier for the same bend is not slower. */
+    if (Math.min(v, p.v[best]) - v + closing < 3) return;
+    const e = -(o.com.x - p.x[best]) * p.tz[best] + (o.com.z - p.z[best]) * p.tx[best];
+    if (Math.abs(e) > ROOM) return;
+    const left = Math.abs(e) < 0.6 && this.aside !== 0 ? this.aside < 0 : e > 0;
+    this.wish = left ? e - ROOM : e + ROOM;
+    this.wishAt = best;
+  }
+
+  private race(p: LinePlan, state: SkierState, out: ControlInput, dt: number): void {
     const q = sat(this.opts.skill);
     const terrain = this.terrain!;
     const v = Math.max(0.5, state.speed);
@@ -192,7 +244,33 @@ export class Pilot {
     const psi = Math.atan2(sinE, cosE);
     const k = this.sample(p.k, fi);
     const om = (1.3 + 0.7 * q) * Math.sqrt(clamp(13 / v, 0.4, 1.4));
-    const acc = k * v * v - 1.7 * om * v * Math.sin(clamp(psi, -1.2, 1.2)) - om * om * clamp(e, -4, 4);
+    /* Back to the line at a flat angle: a slow racer who turned across the hill for it would stand still. */
+    const far = p.opts.check > 0 ? Math.min(4, (0.7 * v) / om) : 4;
+    const soon = Math.min(p.n - 1, this.at + Math.round((flat * 0.5) / p.ds));
+    const dip = (Math.max(p.bend[this.at], p.bend[soon]) * v * v) / G;
+    const pressed = p.opts.check > 0 ? sat((dip - 0.1) / 0.15) : 0;
+    /* A turn through a compression leaves no room to change the line, so the way back waits, but not somebody ahead. */
+    const turned = Math.max(Math.abs(k), Math.abs(p.k[soon])) * v * v;
+    const slide = ASIDE * dt * (this.wishAt >= 0 ? 1 : 1 - pressed * sat((turned - 2) / 4));
+    this.aside += clamp(this.wish - this.aside, -slide, slide);
+    /* What a side slope or a light spot leaves over is steered out while somebody is in the way. */
+    const off = -(state.com.x - p.x[this.at]) * p.tz[this.at] + (state.com.z - p.z[this.at]) * p.tx[this.at];
+    this.more = clamp(this.more + (this.wishAt >= 0 ? 0.4 * clamp(this.aside - off, -2, 2) : -this.more) * dt, -1.5, 1.5);
+    this.wish = p.n - this.at < HOME / p.ds ? (this.opts.lane ?? 0) : 0;
+    this.wishAt = -1;
+    let acc = k * v * v - 1.7 * om * v * Math.sin(clamp(psi, -1.2, 1.2)) - om * om * clamp(e - this.aside - this.more, -far, far);
+    if (p.opts.check > 0) {
+      const bend = k * v * v;
+      let back = acc - bend;
+      if (bend * back < 0 && Math.abs(bend) > 4) {
+        /* Off the line or on even ground the turn is let go as fast as needed. */
+        const free = sat((Math.abs(e - this.aside) - 1.2) / 0.8) + sat((Math.abs(psi) - 0.14) / 0.1) + 1 - pressed;
+        const most = Math.max(0, -Math.sign(bend) * this.back) + EASE * (1 + 12 * free) * dt;
+        back = -Math.sign(bend) * Math.min(Math.abs(back), most);
+        acc = bend + back;
+      }
+      this.back = back;
+    }
 
     out.steer = this.steerFor(state, acc, terrain);
 
@@ -210,7 +288,19 @@ export class Pilot {
     const surplus = -G * p.grade[j1] * p.ny[j1] - 0.03 * (G + load) - 0.0029 * v * v - planned + 1.2 * (v - p.v[j0]);
     const lateral = Math.max(5, Math.abs(state.curvature) * v * v, load);
     const turning = sat((Math.abs(acc) - 2) / 3) * (acc * k > 0 ? 1 : 0);
-    const drift = over > -0.5 ? sat(over + 0.5) * Math.min(0.35, Math.max(0, surplus) / lateral) * turning : 0;
+    /* Far too fast for what comes, a racer checks the speed with a harder drift, on a straight as well. */
+    const hard = p.opts.check > 0 ? sat((over - 2) / 3) : sat((over - 3) / 6);
+    let drift = over > -0.5 ? sat(over + 0.5) * Math.min(0.35 + 0.3 * hard, Math.max(0, surplus) / lateral) * Math.max(turning, 0.6 * hard) : 0;
+    if (p.opts.check > 0) {
+      /* Out of a straight run the skis need most of a second to come across, so a check begins that much earlier. */
+      const j2 = Math.min(p.n - 4, j0 + Math.round((flat * CHECK_LEAD) / p.ds));
+      const slowing = (p.v[j2] * p.v[j2] - p.v[j2 + 3] * p.v[j2 + 3]) / (6 * p.ds);
+      const wanted = slowing - G * p.grade[j2] * p.ny[j2] - 0.03 * G - 0.0029 * v * v + 1.2 * (v - p.v[j0]);
+      const free = p.even[Math.min(p.n - 1, j0 + 3)] * (1 - sat((Math.abs(acc) - 2) / 4));
+      if (slowing > 0 && v > p.v[j2]) drift = Math.max(drift, checkFor(Math.min(wanted, CHECK * free)));
+      /* From one side to the other the skis have to come under the body first. */
+      if (acc * state.lean < 0) drift *= 1 - sat((Math.abs(state.lean) - 0.1) / 0.2);
+    }
     this.brake += (drift - this.brake) * 0.2;
     out.brake = airborne || this.brake < 0.04 ? 0 : this.brake;
     out.tuck = over < 0.3 ? sat((7 - load) / 3) : 0;
@@ -274,13 +364,18 @@ export class Pilot {
     const out0 = Math.abs(e) - half;
     if (out0 > 0) want = lineH - Math.sign(e) * clamp(0.15 + out0 * 0.12, 0, 0.9);
     /* Never turn uphill unless there is speed to lose. */
+    /* Skis that stand across the hill hold: whoever wants to go on points them down again. */
+    const rest = sat((1.1 - state.speed) / 0.5);
+    this.still = state.speed < 0.4 || state.gait.kind !== 'none' ? this.still + dt : 0;
+    const stuck = sat((this.still - 0.8) / 1.5);
     if (steep > 0.05) {
-      const lim = 1.35 + 0.35 * sat(fast);
+      const lim = 1.35 + 0.35 * sat(fast) - 0.45 * rest - 0.6 * stuck;
       want = fall + clamp(wrap(want - fall), -lim, lim);
     }
     const err = wrap(want - heading);
     const acc = clamp(v * (carve ? 2.4 : 2) * err, -aC, aC) + p.k[look] * v * v;
     out.steer = this.steerFor(state, acc, terrain);
+    if (rest > 0) out.steer += (clamp(err / 0.25, -1, 1) - out.steer) * rest;
 
     /* Turn shape alone cannot always hold the speed: skid or plough for the rest. */
     if (school) {
@@ -294,7 +389,8 @@ export class Pilot {
       out.brake = this.brake > 0.06 ? this.brake : 0;
       out.tuck = carve && fast < -0.3 && theta < 0.3 ? 0.5 : 0;
     }
-    out.push = v < Math.min(2.5, vT * 0.6) && steep < 0.12;
+    /* Deep snow holds even skis that point down: the poles help to get them going. */
+    out.push = (v < Math.min(2.5, vT * 0.6) && steep < 0.12) || (stuck > 0.9 && Math.abs(wrap(state.heading - fall)) < 0.7);
     if (state.mode === 'air') out.steer = out.brake = out.wedge = 0;
 
     const D = this.debug;

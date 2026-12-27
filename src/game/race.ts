@@ -18,15 +18,42 @@ interface Runner {
   time: number | null;
   out: boolean;
   topSpeed: number;
+  /** Start on the clock of the race, s; the times of a runner count from there. */
+  start: number;
+  /** Time at every `MARK` metres of the course, and how many of them are passed. */
+  marks: Float32Array;
+  passed: number;
 }
 
 const COUNTDOWN = 5;
+const MARK = 25;
+/** Time between two starters, s: the first leaves while the player is still counted down. */
+const INTERVAL = 0.95;
+
+/** Start of opponent `i` out of `n` on the clock of the race: one after the other, the player follows the last one. */
+export const startOf = (i: number, n: number): number => -INTERVAL * (n - i);
+
+/**
+ * The point that passes the gates. ICR 661.4.1 asks for the ski tips and both feet: in a turn the body leans over the
+ * turning pole and may pass on its other side.
+ */
+function feet(s: SkierState, out: { x: number; z: number }): { x: number; z: number } {
+  if (s.mode === 'crash' || s.mode === 'walk') {
+    out.x = s.com.x;
+    out.z = s.com.z;
+  } else {
+    out.x = (s.skis[0].pos.x + s.skis[1].pos.x) / 2;
+    out.z = (s.skis[0].pos.z + s.skis[1].pos.z) / 2;
+  }
+  return out;
+}
 
 /** Timing, gate judging and ranking of one run. Times are interpolated inside the frame, so they do not depend on fps. */
 export class Race {
   phase: RaceView['phase'] = 'countdown';
   time = 0;
   readonly path: Path;
+  private readonly at = { x: 0, z: 0 };
   private countdown = COUNTDOWN;
   private readonly runners: Runner[] = [];
   private lastBeep = COUNTDOWN + 1;
@@ -56,13 +83,14 @@ export class Race {
     };
   }
 
-  add(name: string, state: SkierState, player: boolean): void {
+  add(name: string, state: SkierState, player: boolean, start = 0): void {
+    const { x, z } = feet(state, this.at);
     this.runners.push({
       name,
       player,
       state,
-      px: state.com.x,
-      pz: state.com.z,
+      px: x,
+      pz: z,
       gate: 0,
       s: 0,
       missed: 0,
@@ -70,6 +98,9 @@ export class Race {
       time: null,
       out: false,
       topSpeed: 0,
+      start,
+      marks: new Float32Array(Math.ceil(this.path.length / MARK) + 2),
+      passed: 0,
     });
     this.view.racers = this.runners.length;
   }
@@ -78,8 +109,14 @@ export class Race {
     return this.phase !== 'countdown';
   }
 
+  /** Clock of the race, s: negative while the player is counted down. */
+  get clock(): number {
+    return this.phase === 'countdown' ? -this.countdown : this.time;
+  }
+
   update(dt: number): void {
     if (this.phase === 'countdown') {
+      const t0 = this.clock;
       this.countdown -= dt;
       const c = Math.ceil(this.countdown);
       if (c < this.lastBeep && c > 0 && c <= 3) this.emit('beep', c);
@@ -90,8 +127,13 @@ export class Race {
         this.emit('start');
       }
       for (const r of this.runners) {
-        r.px = r.state.com.x;
-        r.pz = r.state.com.z;
+        if (t0 >= r.start) {
+          this.track(r, t0, dt);
+          continue;
+        }
+        const { x, z } = feet(r.state, this.at);
+        r.px = x;
+        r.pz = z;
       }
     } else {
       const t0 = this.time;
@@ -102,12 +144,14 @@ export class Race {
     this.fillView();
   }
 
-  private track(r: Runner, t0: number, dt: number): void {
-    const x = r.state.com.x;
-    const z = r.state.com.z;
+  private track(r: Runner, clock: number, dt: number): void {
+    const { x, z } = feet(r.state, this.at);
+    const t0 = clock - r.start;
+    const now = t0 + dt;
     if (r.time === null && !r.out) {
       if (r.state.speed > r.topSpeed) r.topSpeed = r.state.speed;
       r.s = Math.max(r.s, this.path.project(x, z, r.s).s);
+      while (r.passed * MARK <= r.s && r.passed < r.marks.length) r.marks[r.passed++] = now;
       // A skipped gate must not block the following ones, so a few gates ahead are watched too.
       for (let k = r.gate; k < Math.min(r.gate + 3, this.setup.gates.length); k++) {
         const g = this.setup.gates[k];
@@ -128,11 +172,11 @@ export class Race {
       }
       const splits = this.setup.splits;
       if (r.splits.length < splits.length && r.s >= splits[r.splits.length]) {
-        r.splits.push(this.time);
+        r.splits.push(now);
         if (r.player) {
           const i = r.splits.length - 1;
           const ref = this.best?.[i] ?? this.leaderSplit(i, r);
-          this.splitView = { index: i, delta: ref === null ? 0 : this.time - ref };
+          this.splitView = { index: i, delta: ref === null ? 0 : now - ref };
           this.splitAge = 0;
           this.emit('split', i);
         }
@@ -176,6 +220,24 @@ export class Race {
     return t;
   }
 
+  /** Time of a runner at a distance already reached, s. */
+  private timeAt(r: Runner, s: number): number {
+    const k = Math.min(r.passed - 1, Math.floor(s / MARK));
+    if (k < 0) return 0;
+    const a = r.marks[k];
+    const known = k + 1 < r.passed;
+    const b = known ? r.marks[k + 1] : (r.time ?? Math.max(a, this.clock - r.start));
+    const length = known ? MARK : r.s - k * MARK;
+    return length > 0.01 ? a + (b - a) * Math.min(1, (s - k * MARK) / length) : a;
+  }
+
+  /** Whether `r` is faster than `p` up to where both have come. */
+  private faster(r: Runner, p: Runner): boolean {
+    if (p.time !== null) return r.time !== null && r.time < p.time;
+    const s = Math.min(r.s, p.s);
+    return this.timeAt(r, s) < this.timeAt(p, s);
+  }
+
   private fillView(): void {
     const v = this.view;
     const p = this.runners.find((r) => r.player);
@@ -188,8 +250,7 @@ export class Race {
     v.missed = p.missed;
     let pos = 1;
     for (const r of this.runners) {
-      if (r === p) continue;
-      if (r.time !== null ? p.time === null || r.time < p.time : p.time === null && r.s > p.s) pos++;
+      if (r !== p && this.faster(r, p)) pos++;
     }
     v.position = pos;
     let name = v.section;
@@ -202,7 +263,7 @@ export class Race {
     const rows = this.runners.map((r) => ({
       rank: 0,
       name: r.name,
-      time: r.missed > 0 && r.player ? null : (r.time ?? (r.s > 30 ? (this.time * this.path.length) / r.s : null)),
+      time: r.missed > 0 && r.player ? null : (r.time ?? (r.s > 30 ? ((this.time - r.start) * this.path.length) / r.s : null)),
       gap: 0,
       topSpeed: r.topSpeed,
       player: r.player,
