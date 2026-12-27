@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../audio';
-import { Crowd, SkierAvatar } from '../character';
-import { SEG_STRIDE, type Environment, type Resort, type ResortId, type ResortMeta, type SkierState, type SkiState, type SnowSample, type SurfaceSample, type V3 } from '../core/types';
+import { Crowd, PATROL_OUTFIT, PLAYER_OUTFIT, SkierAvatar } from '../character';
+import { SEG_STRIDE, type Environment, type LiftType, type Resort, type ResortId, type ResortMeta, type SkierState, type SkiState, type SnowSample, type SurfaceSample, type V3 } from '../core/types';
 import type {
   CameraMode,
   GameMode,
@@ -13,24 +13,30 @@ import type {
   UIHandlers,
   UIResorts,
 } from '../core/ui';
-import { LiftSystem, type LiftRide } from '../lifts';
+import { LiftSystem, type LiftCue, type LiftRide, type LiftSay } from '../lifts';
 import { BodyTracker } from '../motion';
-import { neutralInput, Pilot, SkierSim } from '../physics';
+import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
 import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
 import { GameUI, LESSONS } from '../ui';
 import { touchOnly } from '../ui/device';
+import { liftTargets } from '../ui/map';
 import { loadResort } from '../world/codec';
 import { Terrain } from '../world/terrain';
 import { CameraRig } from './camera';
+import { Contact, encounter, type Site } from './contact';
 import { Path, setCourse, type CourseSetup } from './gates';
 import { Input, type Action } from './input';
-import { Ground } from './ground';
+import { felled, Ground } from './ground';
+import { Impacts } from './impacts';
 import { Obstacles } from './obstacles';
-import { Race } from './race';
+import { OnFoot } from './onfoot';
+import { Patrol } from './patrol';
+import { Race, startOf } from './race';
 import { findSlope, School } from './school';
-import { Traffic } from './traffic';
+import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
+import { finishLane, keepRoom, stopBehind, Traffic } from './traffic';
 
 type Phase = 'title' | 'loading' | 'play' | 'paused' | 'results';
 
@@ -42,6 +48,8 @@ interface World {
   obstacles: Obstacles;
   lifts: LiftSystem;
   props: Props;
+  /** What bodies can touch. */
+  site: Site;
 }
 
 const RACERS = ['Matej Hron', 'Lukas Brandner', 'Jonas Aebi', 'Pietro Valle', 'Ondřej Sýkora', 'Henrik Moen', 'Théo Garnier'];
@@ -63,9 +71,12 @@ const DEFAULT_SETTINGS: Settings = {
   volume: 0.8,
   assist: 0.7,
   control: 'keys',
+  cameraPicture: 'video',
   camera: 'chase',
   units: 'metric',
   telemetry: false,
+  rules: true,
+  lifts: 'hand',
   reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
@@ -90,9 +101,26 @@ export class Game {
   private avatar: SkierAvatar | null = null;
   private crowd: Crowd | null = null;
   private traffic: Traffic | null = null;
-  private rivals: { sim: SkierSim; pilot: Pilot; input: ReturnType<typeof neutralInput>; avatar: SkierAvatar; down: number }[] = [];
+  private me: Contact | null = null;
+  private readonly impacts: Impacts;
+  private patrol: Patrol | null = null;
+  private rivals: { sim: SkierSim; contact: Contact; pilot: Pilot; input: ReturnType<typeof neutralInput>; avatar: SkierAvatar; down: number; start: number }[] = [];
   private course: CourseSetup | null = null;
   private ride: LiftRide | null = null;
+  /** Lift whose queue the player has just left; he joins it again only after he has moved away. */
+  private passed = -1;
+  /** After getting off: seconds for which the key that did it does not push yet, and for which the view turns to the way on. */
+  private letGo = 0;
+  private showWay = 0;
+  private way = 0;
+  private crouch = 0;
+  private steered = 0;
+  private readonly seen: SkierState[] = [];
+  private foot: OnFoot | null = null;
+  /** At a start the skier stands still until the player does something. */
+  private held = false;
+  /** Freeride line that the small map shows. */
+  private line: number[] = [];
   private env: Environment = DEFAULT_ENV;
   private request: StartRequest | null = null;
   private last = 0;
@@ -127,6 +155,7 @@ export class Game {
     this.ui = new GameUI(uiRoot, this.handlers(), DEFAULT_SETTINGS);
     this.renderer = new WorldRenderer(canvas, this.ui.settings.quality);
     this.rig = new CameraRig(this.renderer.camera);
+    this.impacts = new Impacts(this.renderer, this.audio, true);
     this.input = new Input((a) => this.action(a));
     this.applySettings(this.ui.settings);
     this.hud = {
@@ -143,6 +172,7 @@ export class Game {
       lesson: null,
       lift: null,
       prompt: null,
+      guide: null,
       tracker: null,
       fps: 0,
       others: new Float32Array(160),
@@ -208,22 +238,24 @@ export class Game {
     this.world = null;
     const resort = await loadResort(id, (f) => this.ui.setProgress(f * 0.6));
     const terrain = new Terrain(resort, env.snow);
-    await this.renderer.setResort(resort, terrain);
-    this.renderer.setEnvironment(env);
-    this.ui.setProgress(0.85);
     const opts = { patch: (m: THREE.Material) => this.renderer.patchMaterial(m), quality: this.ui.settings.quality };
     const lifts = new LiftSystem(this.renderer.scene, resort, terrain, opts);
-    const props = new Props(this.renderer.scene, resort, terrain, opts);
-    lifts.planExits(props.solids);
-    const obstacles = new Obstacles(resort, lifts.solids, props.solids);
     const ground = new Ground(terrain, lifts);
-    this.world = { resort, terrain, ground, obstacles, lifts, props };
+    resort.rasters.trees = felled(resort.rasters.trees, ground);
+    await this.renderer.setResort(resort, terrain, lifts.banks);
+    this.renderer.setEnvironment(env);
+    this.ui.setProgress(0.85);
+    const props = new Props(this.renderer.scene, resort, terrain, ground, opts);
+    lifts.planExits(props.solids);
+    lifts.say = (key) => this.liftSays(key);
     const height = (x: number, z: number) => ground.height(x, z);
+    const obstacles = new Obstacles(resort, height, lifts.solids, props.markers, props.bodies.list);
+    this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
     this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
-    this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz);
+    this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
     if (!this.avatar) {
       this.dress(false);
-      this.crowd = new Crowd(this.renderer.scene, 60);
+      this.crowd = new Crowd(this.renderer.scene, 140);
     }
     await Promise.all([lifts.ready, props.ready]);
     this.lamps();
@@ -242,7 +274,7 @@ export class Game {
       this.renderer.scene.remove(this.avatar.object);
       this.avatar.dispose();
     }
-    this.avatar = new SkierAvatar({ outfit: 0, seed: 1, race });
+    this.avatar = new SkierAvatar({ outfit: PLAYER_OUTFIT, seed: 1, race });
     this.avatar.object.traverse(this.patch);
     castShadows(this.avatar.object);
     this.renderer.scene.add(this.avatar.object);
@@ -262,11 +294,17 @@ export class Game {
   };
 
   private clearSession(): void {
+    this.patrol?.close();
+    this.patrol = null;
     this.traffic = null;
     this.race = null;
     this.school = null;
     this.course = null;
     this.ride = null;
+    this.foot?.cancel();
+    this.foot = null;
+    this.held = false;
+    this.line = [];
     this.avatar?.setLift(null);
     for (const r of this.rivals) {
       this.renderer.scene.remove(r.avatar.object);
@@ -275,8 +313,10 @@ export class Game {
     this.rivals = [];
     if (this.world) {
       this.world.props.showCourse(null);
-      this.world.obstacles.course = [];
+      this.world.props.reset();
+      this.world.obstacles.setCourse([], []);
     }
+    this.impacts.blow = null;
     this.finishDelay = 0;
     this.crashTime = 0;
   }
@@ -289,7 +329,9 @@ export class Game {
     const spawn = w.resort.meta.spawns[0];
     this.sim = new SkierSim(w.ground);
     this.sim.reset(spawn.x, spawn.z, spawn.heading);
+    this.me = null;
     this.traffic = new Traffic(w.resort.meta, w.ground, w.obstacles, 14);
+    w.lifts.setDemand(14, this.env.hour);
     this.ui.showTitle();
   }
 
@@ -329,22 +371,23 @@ export class Game {
     this.mode = req.mode;
     this.dress(req.mode === 'race');
     const meta = w.resort.meta;
-    this.sim = new SkierSim(w.ground, { params: { ski: req.ski } });
+    this.sim = new SkierSim(w.ground, { params: req.mode === 'race' ? raceParams(req.ski) : { ski: req.ski } });
     let x = 0;
     let z = 0;
     let heading = 0;
+    let start: Start | null = null;
 
     if (req.mode === 'race') {
       const course = meta.courses.find((c) => c.id === req.course) ?? meta.courses[0];
       this.course = setCourse({ ...course, line: this.belowStations(course.line) }, w.terrain);
-      w.props.showCourse(this.course);
-      w.obstacles.course = w.props.courseSolids;
+      w.props.showCourse(this.course, (a, b, r) => !!w.obstacles.query(a, b, r));
+      w.obstacles.setCourse(w.props.courseBodies.list, w.props.nets);
       ({ x, z, heading } = this.course.start);
       this.race = new Race(this.course, (e, d) => this.raceEvent(e, d), `skier.best.${meta.id}.${course.id}`);
       this.race.add(this.ui.t('you'), this.sim.state, true);
       // Slalom and giant slalom are skied alone against the clock.
       const field = course.discipline === 'DH' || course.discipline === 'SG' ? Math.min(req.opponents, RACERS.length) : 0;
-      for (let i = 0; i < field; i++) this.addRival(i, x, z, heading);
+      for (let i = 0; i < field; i++) this.addRival(i, field, x, z, heading);
     } else {
       if (req.mode === 'school') {
         const lesson = LESSONS[req.lesson] ?? LESSONS[0];
@@ -353,19 +396,135 @@ export class Game {
         if (s) ({ x, z, heading } = s);
         else ({ x, z, heading } = meta.spawns.find((p) => p.kind === 'school') ?? meta.spawns[0]);
       } else {
-        ({ x, z, heading } = meta.spawns[req.spawn] ?? meta.spawns[0]);
+        start = this.spawnStart(meta.spawns[req.spawn] ?? meta.spawns[0]);
       }
-      if (req.traffic > 0) this.traffic = new Traffic(meta, w.ground, w.obstacles, req.traffic);
+      if (req.traffic > 0) this.traffic = new Traffic(meta, w.ground, w.obstacles, req.traffic, w.props.markers);
     }
-    this.sim.reset(x, z, heading);
+    w.lifts.setDemand(req.mode === 'race' ? 0 : req.traffic, this.env.hour);
     this.sim.seen = this.avatar!.solver.shape;
+    this.sim.room = (px, pz, h, from) => standingRoom(this.site(), px, pz, h, from);
+    this.me = new Contact(this.sim, w.site, this.impacts);
+    if (req.mode === 'free') this.patrol = this.watch(w, this.sim.state);
     this.hud.mode = req.mode;
     this.hud.state = this.sim.state;
-    this.resetRun();
-    this.rig.snap(this.sim.state);
+    /* Racers and pupils look down the course, everybody else stands across the slope. */
+    this.place(start ?? { x, z, heading, aim: heading, line: [] });
+    if (req.mode !== 'race') this.foot = this.onFoot();
     this.input.clear();
     this.phase = 'play';
     this.ui.enterGame(req.mode);
+  }
+
+  private site(): Ways {
+    const w = this.world!;
+    const others = this.traffic?.states ?? [];
+    return {
+      terrain: w.terrain,
+      ground: w.ground,
+      solid: (x, z, radius) => {
+        const hit = w.obstacles.query(x, z, radius);
+        if (hit) return hit;
+        for (const o of others) {
+          const dx = x - o.com.x;
+          const dz = z - o.com.z;
+          const reach = radius + 0.3;
+          if (Math.abs(dx) > reach || Math.abs(dz) > reach) continue;
+          const d = Math.hypot(dx, dz) || 1e-3;
+          if (d >= reach) continue;
+          this.person.nx = dx / d;
+          this.person.nz = dz / d;
+          this.person.depth = reach - d;
+          return this.person;
+        }
+        return null;
+      },
+    };
+  }
+  private readonly person = { nx: 0, nz: 0, depth: 0 };
+
+  /** Where a session begins that starts at an entry of the list. */
+  private spawnStart(s: ResortMeta['spawns'][number]): Start {
+    const site = this.site();
+    if (s.kind === 'freeride' && !s.line) {
+      const f = findFreeride(site, s.x, s.z, s.heading);
+      if (f) Object.assign(s, { x: f.x, z: f.z, slope: Math.round(f.slope), line: f.line });
+    }
+    return startAt(site, s.x, s.z, s.heading, s.line);
+  }
+
+  /** Puts the player at a place, at rest until the first key. */
+  private place(p: Start): void {
+    const sim = this.sim!;
+    this.ride = null;
+    this.avatar?.setLift(null);
+    sim.state.lift = null;
+    sim.reset(p.x, p.z, p.heading);
+    this.me?.reset();
+    this.line = p.line;
+    this.held = true;
+    this.rig.aim = p.aim;
+    this.rig.snap(sim.state);
+    this.resetRun();
+  }
+
+  private onFoot(): OnFoot {
+    const w = this.world!;
+    const foot = new OnFoot(this.site(), w.resort.meta, this.sim!, {
+      t: (k) => this.ui.t(k),
+      toast: (text, tone) => this.ui.toast(text, tone),
+      curtain: (a, text) => this.ui.curtain(a, text),
+      place: (p) => this.place(p),
+      ready: (aim) => {
+        this.held = true;
+        this.rig.aim = aim;
+        this.showWay = 0;
+        this.resetRun();
+      },
+    });
+    foot.walker.onStep = (_k, x, _y, z, yaw, sink) => {
+      this.world!.ground.snow(x, z, this.snowAt);
+      this.renderer.addPrint(x, z, Math.sin(yaw), -Math.cos(yaw), Math.max(0.012, sink), this.snowAt.groomed);
+      if (!foot.hidden) this.audio.play('step');
+    };
+    return foot;
+  }
+
+  /** The rules on the slope and what follows when they are broken. */
+  private watch(w: World, player: SkierState): Patrol {
+    return new Patrol({ meta: w.resort.meta, ground: w.ground, obstacles: w.obstacles, rescue: w.props.rescue }, this.traffic, player, {
+      t: (k) => this.ui.t(k),
+      say: (text, tone) => this.ui.toast(text, tone),
+      shout: () => this.audio.play('shout'),
+      dress: (who, patrol) => this.crowd?.dress(who, patrol ? PATROL_OUTFIT : null),
+      dayOver: (entries) => {
+        this.phase = 'results';
+        this.ui.showDayOver(entries);
+      },
+      hurt: (blow) => {
+        this.phase = 'paused';
+        this.input.clear();
+        this.ui.showHurt(blow);
+      },
+    });
+  }
+
+  /** The bottom station of the nearest lift that starts below the player. */
+  private takeDown(): void {
+    const w = this.world;
+    const s = this.sim?.state;
+    if (!w || !s) return;
+    this.patrol?.close();
+    let best = Infinity;
+    let to: { x: number; z: number } | null = null;
+    for (const t of liftTargets(w.resort.meta)) {
+      if (t.kind !== 'lift_bottom') continue;
+      const above = w.terrain.height(t.x, t.z) - s.com.y;
+      const d = Math.hypot(t.x - s.com.x, t.z - s.com.z) + (above > -15 ? 1e5 : 0);
+      if (d >= best) continue;
+      best = d;
+      to = t;
+    }
+    if (to) this.teleport(to.x, to.z);
   }
 
   /** Moves a race start that lies in the levelled snow of a lift station down the course to the natural slope. */
@@ -395,14 +554,14 @@ export class Game {
     return out;
   }
 
-  private addRival(i: number, x: number, z: number, heading: number): void {
+  private addRival(i: number, field: number, x: number, z: number, heading: number): void {
     const w = this.world!;
     const c = this.course!;
-    const sim = new SkierSim(w.ground, { detail: 'lite', params: { ski: this.request!.ski } });
-    // Rivals line up beside the start in two rows.
+    const sim = new SkierSim(w.ground, { detail: 'lite', params: raceParams(this.request!.ski) });
+    // Rivals line up beside the start in two rows and leave one after the other, the fastest first.
     const side = (i % 2 === 0 ? 1 : -1) * (2.2 + 1.8 * Math.floor(i / 2));
     sim.reset(x + Math.cos(heading) * side, z + Math.sin(heading) * side, heading);
-    const pilot = new Pilot(c.raceLine, { skill: 0.96 - i * 0.055, style: 'race', width: 3, seed: 100 + i });
+    const pilot = new Pilot(c.raceLine, { skill: 0.96 - i * 0.055, style: 'race', width: 3, seed: 100 + i, lane: finishLane(i) });
     const avatar = new SkierAvatar({ outfit: i + 1, seed: i + 7, race: true });
     avatar.object.traverse(this.patch);
     castShadows(avatar.object);
@@ -410,8 +569,9 @@ export class Game {
     sim.seen = avatar.solver.shape;
     const input = neutralInput();
     input.assist = 0.9;
-    this.rivals.push({ sim, pilot, input, avatar, down: 0 });
-    this.race!.add(RACERS[i], sim.state, false);
+    const start = startOf(i, field);
+    this.rivals.push({ sim, contact: new Contact(sim, w.site), pilot, input, avatar, down: 0, start });
+    this.race!.add(RACERS[i], sim.state, false, start);
   }
 
   private resetRun(): void {
@@ -447,12 +607,13 @@ export class Game {
     if (step > 0) {
       if (this.phase === 'title') this.titleStep(step);
       else this.playStep(step);
+      w.lifts.player = this.ride || this.phase === 'title' ? null : sim.state;
       w.lifts.update(step, sim.state.com, this.renderer.camera);
       w.props.update(step, sim.state.com, this.renderer.camera);
       this.tracks();
     }
     this.view(dt, step);
-    this.audio.update(sim.state, this.env, dt, { lift: w.lifts.noiseAt(sim.state.com.x, sim.state.com.y, sim.state.com.z) });
+    this.audio.update(sim.state, this.env, dt, w.lifts.sound(sim.state.com.x, sim.state.com.y, sim.state.com.z));
     this.renderer.update(step, this.time, sim.state.com);
     this.renderer.render();
     if (this.phase === 'play' || this.phase === 'results') this.updateHud(dt);
@@ -474,10 +635,26 @@ export class Game {
     const s = sim.state;
     const c = this.control;
 
+    const me = this.me!;
+    /* Two skiers who race towards each other move in smaller steps, so that they meet where they meet. */
+    const parts = this.ride || !this.traffic ? 1 : this.traffic.parts(dt, s);
+    this.impacts.update(dt);
+    const down = s.mode === 'crash';
+    /* Somebody ran into the player who stood at a start or was on foot. */
+    if (me.stagger > 0 || down) this.held = false;
+    if (down && this.foot?.active) this.foot.cancel();
+    /** The skis carry the player; otherwise the feet do, or nothing moves them. */
+    let skiing = false;
+
     if (this.ride) {
       this.rideStep(dt);
     } else {
       this.input.read(dt, c);
+      if (this.letGo > 0) {
+        this.letGo = c.push || c.tuck > 0.3 ? this.letGo - dt : 0;
+        c.push = false;
+        c.tuck = 0;
+      }
       c.assist = this.ui.settings.assist;
       const p = this.tracker.pose;
       const camera = this.ui.settings.control === 'camera' && this.tracker.status !== 'off' && p.confidence > 0.25;
@@ -486,6 +663,12 @@ export class Game {
         // Nobody can skate in a living room, so the skier pushes off alone on flat ground.
         if (s.speed < 1.5 && p.wedge < 0.3 && this.hud.slopeDeg < 5) c.push = true;
       }
+      this.patrol?.hold(c);
+      if (this.race && this.race.phase !== 'countdown' && this.race.phase !== 'running') {
+        // Whoever does nothing behind the finish line stops there.
+        c.tuck = 0;
+        if (Math.abs(c.steer) < 0.1) c.brake = 1;
+      }
       if (this.phase === 'results') {
         c.steer = c.tuck = 0;
         c.brake = 1;
@@ -493,31 +676,61 @@ export class Game {
         c.pose = null;
       }
 
-      if (this.race && !this.race.started) {
-        // Held in the start gate.
+      if (this.held && (s.speed > 0.1 || c.push || c.back || c.jump || Math.abs(c.steer) + c.brake + c.wedge + c.tuck > 0.05 || (c.pose && Math.abs(c.pose.lean) + c.pose.flexion > 0.5))) this.held = false;
+      me.rest(dt);
+      if (this.foot?.update(dt, c)) {
+        if (this.foot.active) {
+          this.held = false;
+          this.rig.aim = null;
+        }
+      } else if (this.held || (this.race && !this.race.started)) {
+        // Held in the start gate, or standing where the player has put him.
         s.mode = 'idle';
+        if (this.held && this.world!.lifts.contact(s)?.kind === 'carrier') this.held = false;
       } else {
-        sim.step(dt, c);
-        this.collide();
+        skiing = true;
+        me.advance(dt / parts, c);
       }
     }
 
     for (const r of this.rivals) {
-      if (!this.race?.started) continue;
+      if (!this.race || this.race.clock < r.start) continue;
+      r.pilot.around(r.sim.state, s);
+      for (const q of this.rivals) if (q !== r) r.pilot.around(r.sim.state, q.sim.state);
       r.pilot.drive(r.sim.state, w.ground, r.input);
       r.input.assist = 0.9;
-      r.sim.step(dt, r.input);
+      stopBehind(this.race.setup.finish, r.sim.state, r.input, this.rivals.indexOf(r));
+      keepRoom(r.sim.state, s, r.input, true);
+      for (const q of this.rivals) if (q !== r) keepRoom(r.sim.state, q.sim.state, r.input, this.rivals.indexOf(q) < this.rivals.indexOf(r));
+      r.contact.advance(dt, r.input);
       const o = r.sim.state;
       r.down = o.mode === 'crash' ? r.down + dt : 0;
       if (r.down > 3.5) {
         const p = this.race.path.at(this.race.path.project(o.com.x, o.com.z).s, this.at);
         r.sim.reset(p.x, p.z, Math.atan2(p.dx, -p.dz), 3);
+        r.contact.reset();
       }
     }
+    if (this.rivals.length && this.race!.clock >= this.rivals[0].start)
+      for (let i = 0; i < this.rivals.length; i++) {
+        encounter(me, this.rivals[i].contact, dt);
+        for (let j = i + 1; j < this.rivals.length; j++) encounter(this.rivals[i].contact, this.rivals[j].contact, dt);
+      }
+    const patrol = this.ui.settings.rules ? this.patrol : null;
+    if (!patrol) this.patrol?.close();
     if (this.traffic) {
-      const hit = this.traffic.update(dt, s);
-      if (hit >= 0 && s.mode === 'ski' && s.speed > 2.5) this.ranInto(this.traffic.states[hit]);
+      const there = this.ride || this.foot?.hidden || this.foot?.rescuing ? null : me;
+      this.traffic.update(dt / parts, s, there, patrol?.events);
+      for (let k = 1; k < parts; k++) {
+        if (skiing) me.advance(dt / parts, c);
+        else me.rest(dt / parts);
+        this.traffic.update(dt / parts, s, there, patrol?.events);
+      }
     }
+    // Back on the feet: he waits for the player instead of sliding off again.
+    if (down && skiing && s.mode !== 'crash') this.held = true;
+    if (skiing) this.atLift();
+    if (patrol?.update(dt, !this.ride && (s.mode as string) !== 'walk', this.held, this.impacts.blow)) this.impacts.blow = null;
     if (this.race) {
       this.race.update(dt);
       this.gateContact();
@@ -542,7 +755,11 @@ export class Game {
       this.crashTime += dt;
     } else this.crashTime = 0;
 
-    if (!this.ride && s.mode !== 'idle') {
+    if (s.mode === 'walk') {
+      this.prev.x = s.com.x;
+      this.prev.y = s.com.y;
+      this.prev.z = s.com.z;
+    } else if (!this.ride && s.mode !== 'idle') {
       const h = this.hud;
       const d = Math.hypot(s.com.x - this.prev.x, s.com.y - this.prev.y, s.com.z - this.prev.z);
       if (d < 20) {
@@ -557,56 +774,35 @@ export class Game {
     }
   }
 
-  private ranInto(o: SkierState): void {
-    const s = this.sim!.state;
-    const dx = s.com.x - o.com.x;
-    const dz = s.com.z - o.com.z;
-    const d = Math.hypot(dx, dz) || 1;
-    this.sim!.crash('collision', { nx: dx / d, nz: dz / d, depth: 0.2, vx: o.vel.x, vz: o.vel.z });
-  }
-
-  private collide(): void {
-    const sim = this.sim!;
-    const s = sim.state;
-    if (s.mode !== 'ski' && s.mode !== 'air' && s.mode !== 'crash') return;
-    const ground = this.world!.ground.height(s.com.x, s.com.z);
-    const hit = this.world!.obstacles.query(s.com.x, s.com.z, 0.28);
-    if (!hit) return;
-    if (hit.kind === 'building' && s.com.y - ground > 9) return;
-    if (s.mode === 'crash') {
-      sim.ragdoll.meet(s, hit.kind, hit);
-      return;
-    }
-    const into = -(s.vel.x * hit.nx + s.vel.z * hit.nz);
-    if (into > 3) sim.crash(hit.kind, hit);
-    else {
-      const k = 9000 * hit.depth + Math.max(0, into) * 900;
-      sim.applyForce(hit.nx * k, 0, hit.nz * k);
-    }
-  }
-
+  /** Hinged gate poles: they fold away and take a little speed with them. */
   private gateContact(): void {
     const r = this.race;
     const c = this.course;
     if (!r?.started || !c) return;
-    const test = (s: SkierState, player: boolean) => {
-      if (s.mode === 'crash') return;
+    const test = (b: Contact, player: boolean) => {
+      const s = b.sim.state;
       const at = r.path.project(s.com.x, s.com.z).s;
+      const dx = s.com.x - b.fromX;
+      const dz = s.com.z - b.fromZ;
+      const l = dx * dx + dz * dz;
       for (const g of c.gates) {
         if (g.at < at - 12 || g.at > at + 12) continue;
-        for (const pole of [g.inner, g.outer]) {
-          const d = Math.hypot(s.com.x - pole.x, s.com.z - pole.z);
-          if (d > 0.5) continue;
-          const k = g.index * 2 + (pole === g.outer ? 1 : 0);
+        for (let e = 0; e < 2; e++) {
+          const pole = e ? g.outer : g.inner;
+          const t = l > 0 ? Math.max(0, Math.min(1, ((pole.x - b.fromX) * dx + (pole.z - b.fromZ) * dz) / l)) : 0;
+          if (Math.hypot(b.fromX + dx * t - pole.x, b.fromZ + dz * t - pole.z) > 0.45) continue;
+          const k = g.index * 2 + e;
           if (this.time - (this.poleHit.get(k) ?? -9) < 0.6) continue;
           this.poleHit.set(k, this.time);
           this.world!.props.hitGate(g.index, Math.min(1, s.speed / 20));
+          /* About half a kilogram of the pole is brought to the speed of the shin or the arm. */
+          if (s.mode === 'ski') b.shove(-s.vel.x * 0.5, -s.vel.z * 0.5, 0.4 * s.speed);
           if (player) this.audio.play('gate');
         }
       }
     };
-    test(this.sim!.state, true);
-    for (const o of this.rivals) test(o.sim.state, false);
+    test(this.me!, true);
+    for (const o of this.rivals) test(o.contact, false);
   }
 
   private readonly groundAt = (x: number, z: number) => this.world!.ground.height(x, z);
@@ -623,41 +819,142 @@ export class Game {
   private rideStep(dt: number): void {
     const ride = this.ride!;
     const s = this.sim!.state;
+    const c = this.control;
+    const { settings } = this.ui;
+    this.input.read(dt, c);
+    const p = this.tracker.pose;
+    const camera = settings.control === 'camera' && this.tracker.status !== 'off' && p.confidence > 0.25;
+    c.pose = null;
+    const i = ride.input;
+    i.go = c.push || c.tuck > 0.5;
+    i.left = c.steer < -0.5 && this.steered >= -0.5;
+    i.right = c.steer > 0.5 && this.steered <= 0.5;
+    this.steered = c.steer;
+    i.out = c.brake > 0.5;
+    // In front of the camera the player stands up from a crouch; the queue moves by itself.
+    this.crouch = camera ? Math.max(p.flexion, this.crouch - 0.12 * dt) : 0;
+    if (this.crouch - p.flexion > 0.22) i.go = true;
+    i.auto = settings.lifts === 'auto' || this.mode === 'school' || (camera && (ride.phase === 'queue' || ride.phase === 'board'));
     ride.update(dt);
-    this.avatar!.setLift(ride.matrix, ride.lift.type, ride.phase);
-    this.tmp.setFromMatrixPosition(ride.matrix);
-    const jump = Math.hypot(this.tmp.x - s.com.x, this.tmp.z - s.com.z) > 4;
+    const cabin = ride.lift.type !== 'chair_lift' && ride.lift.type !== 'drag_lift' && ride.lift.type !== 'magic_carpet';
+    this.avatar!.setLift(ride.matrix, ride.lift.type, cabin ? 'ride' : ride.phase === 'queue' ? 'board' : ride.phase);
     s.mode = 'lift';
-    s.com.x = ride.seated ? this.tmp.x : ride.com.x;
-    s.com.y = ride.seated ? this.tmp.y + 0.35 : ride.com.y;
-    s.com.z = ride.seated ? this.tmp.z : ride.com.z;
+    s.lift = ride.stance;
+    s.com.x = ride.com.x;
+    s.com.y = ride.com.y;
+    s.com.z = ride.com.z;
     s.vel.x = ride.velocity.x;
     s.vel.y = ride.velocity.y;
     s.vel.z = ride.velocity.z;
     s.speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+    s.time += dt;
     const m = ride.matrix.elements;
     s.heading = Math.atan2(-m[8], m[10]);
     if (!ride.done) return;
     this.ride = null;
+    s.lift = null;
     this.avatar!.setLift(null);
     const e = ride.exit;
-    this.sim!.reset(e.x, e.z, e.heading, Math.max(2, s.speed));
-    if (jump) this.rig.snap(this.sim!.state);
+    this.sim!.reset(e.x, e.z, e.heading, e.speed);
+    this.me!.reset();
+    if (e.fall) this.sim!.crash('balance');
+    this.letGo = 1.2;
+    if (ride.phase === 'exit') {
+      this.way = ride.hint;
+      this.showWay = 4;
+      this.passed = -1;
+      if (cabin && this.foot) {
+        this.foot.arrive(e.x, ride.com.y, e.z, e.heading, ride.hint);
+        this.showWay = 9;
+      }
+    } else this.passed = this.world!.resort.meta.lifts.indexOf(ride.lift);
     this.resetRun();
+  }
+
+  /** The player glides into a queue, or touches somebody in it or a carrier. */
+  private atLift(): void {
+    const { lifts, resort } = this.world!;
+    const s = this.sim!.state;
+    if (this.mode === 'race' || (s.mode !== 'ski' && s.mode !== 'idle')) return;
+    const i = lifts.entrance(s);
+    if (i < 0) this.passed = -1;
+    else if (i !== this.passed) return this.takeLift(i);
+    const hit = lifts.contact(s);
+    if (!hit) return;
+    const into = (hit.vx - s.vel.x) * hit.nx + (hit.vz - s.vel.z) * hit.nz;
+    if (hit.kind === 'carrier' ? into > 0.35 : into > 2.5) this.sim!.crash(hit.kind === 'carrier' && resort.meta.lifts[hit.lift].type !== 'gondola' ? 'balance' : 'collision', hit);
+    else {
+      const k = 6000 * hit.depth + Math.max(0, into) * 700;
+      this.sim!.applyForce(hit.nx * k, 0, hit.nz * k);
+    }
+    if (hit.kind === 'person' && into > 0.5) this.liftSays('skis');
+  }
+
+  private takeLift(index: number): void {
+    const s = this.sim!.state;
+    this.passed = -1;
+    this.crouch = 0;
+    this.held = false;
+    this.rig.aim = null;
+    this.ride = this.world!.lifts.board(index, { x: s.com.x, z: s.com.z, heading: s.heading, speed: s.speed });
+    const m = this.ride.matrix.elements;
+    if (Math.hypot(m[12] - s.com.x, m[14] - s.com.z) < 4) return;
+    s.com.x = this.ride.com.x;
+    s.com.y = this.ride.com.y;
+    s.com.z = this.ride.com.z;
+    s.heading = Math.atan2(-m[8], m[10]);
+    s.speed = 0;
+    this.rig.snap(s);
+  }
+
+  private skipLift(): void {
+    const ride = this.ride;
+    const s = this.sim?.state;
+    if (!ride || !s) return;
+    const { x, z } = ride.com;
+    ride.skip();
+    // Too far to follow: the view starts anew.
+    if (Math.hypot(ride.com.x - x, ride.com.z - z) < 3) return;
+    const m = ride.matrix.elements;
+    s.com.x = ride.com.x;
+    s.com.y = ride.com.y;
+    s.com.z = ride.com.z;
+    s.heading = Math.atan2(-m[8], m[10]);
+    this.rig.orbitYaw = this.rig.orbitPitch = 0;
+    this.rig.snap(s);
+  }
+
+  private liftSays(key: LiftSay): void {
+    if (this.phase !== 'play' || this.time - (this.said.get(key) ?? -9) < 4) return;
+    this.said.set(key, this.time);
+    this.ui.toast(this.ui.t('say_' + key), key === 'push' || key === 'skis' || key === 'way' || key === 'missed' ? 'bad' : 'info');
+  }
+  private readonly said = new Map<LiftSay, number>();
+
+  /** Text for what to do on the lift now. */
+  private liftPrompt(cue: LiftCue | null, type: LiftType): string | null {
+    if (!cue) return null;
+    if (this.ui.settings.lifts === 'auto' && cue !== 'stopped') return null;
+    const camera = this.ui.settings.control === 'camera' && this.tracker.status !== 'off';
+    const own = `cue_${cue}_${type}`;
+    let text = this.ui.t(camera && (cue === 'ready' || cue === 'now' || cue === 'letgo') ? `cue_${cue}_camera` : own);
+    if (text === own) text = this.ui.t(`cue_${cue}`);
+    return this.input.usingGamepad ? text.replace('[W]', '[RT]').replace('[A] [D]', '[L]').replace('[A]', '[L]').replace('[S]', '[LT]') : text;
   }
 
   private interact(): void {
     const w = this.world;
     const s = this.sim?.state;
     if (!w || !s || this.phase !== 'play') return;
-    if (this.ride) {
-      this.ride.skip();
-      return;
-    }
+    if (this.ride) return this.skipLift();
     if (this.mode === 'race') return;
     const near = w.lifts.nearest(s.com.x, s.com.z);
     if (!near || s.speed > 6) return;
-    this.ride = w.lifts.board(near.index, s.com);
+    if (this.foot?.active || this.foot?.rescuing) {
+      this.ui.toast(this.ui.t('foot_lift'));
+      return;
+    }
+    this.takeLift(near.index);
   }
 
   /* ----------------------------------------------------------------- view */
@@ -729,11 +1026,15 @@ export class Game {
     const av = this.avatar!;
     av.object.visible = this.phase !== 'title' && this.rig.mode !== 'first';
     if (step > 0) {
-      // Poles of a lying skier need the real snow; the plane through the skis is of no use then.
-      av.solver.ground = s.mode === 'crash' ? this.groundAt : null;
+      // Poles, boots and the skis on a chair touch the real snow, not the plane through the skis.
+      av.solver.ground = this.groundAt;
       av.update(s, step, this.control.pose);
       for (const r of this.rivals) r.avatar.update(r.sim.state, step);
-      this.crowd!.update(this.traffic?.states ?? [], step, cam);
+      const all = this.seen;
+      all.length = 0;
+      if (this.traffic) for (const o of this.traffic.states) all.push(o);
+      if (w.lifts.people) for (const o of w.lifts.people.states) all.push(o);
+      this.crowd!.update(all, step, cam);
     }
     if (this.phase === 'title') {
       this.titleCamera(cam, w);
@@ -741,13 +1042,24 @@ export class Game {
     }
     if (!this.drag) {
       const k = Math.exp(-dt * 1.6);
-      if (s.speed > 1.5 && !this.ride) {
+      if (this.ride && this.ride.aside !== null && (this.rig.mode === 'chase' || this.rig.mode === 'first')) {
+        // In front of the eyes of the player himself: a look over the shoulder.
+        const to = this.rig.mode === 'chase' ? this.ride.aside : this.ride.stance.look ? 1.9 : 0;
+        this.rig.orbitYaw += (to - this.rig.orbitYaw) * (1 - Math.exp(-dt * 2.2));
+      } else if (this.showWay > 0 && !this.ride) {
+        // After getting off the view looks along the way to the piste until the player steers.
+        this.showWay = this.control.steer !== 0 || s.mode === 'crash' ? 0 : this.showWay - dt;
+        const to = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(this.way - s.heading), Math.cos(this.way - s.heading))));
+        this.rig.orbitYaw += (to - this.rig.orbitYaw) * (1 - Math.exp(-dt * 1.4));
+      } else if ((s.speed > 1.5 || this.showWay === 0) && !this.ride) {
         this.rig.orbitYaw *= k;
         this.rig.orbitPitch *= k;
+        if (Math.abs(this.rig.orbitYaw) < 0.02) this.showWay = -1;
       }
     }
     const h = this.head.set(s.com.x, s.com.y + 0.62 - 0.35 * (s.flexion[0] + s.flexion[1]) * 0.5, s.com.z);
     if (dt > 0) this.rig.update(s, w.ground, dt, h);
+    this.renderer.reveal = this.rig.reveal;
   }
 
   private titleCamera(cam: THREE.PerspectiveCamera, w: World): void {
@@ -780,19 +1092,26 @@ export class Game {
       this.pisteTimer = 0.4;
       h.piste = this.findPiste(s.com.x, s.com.z);
       const near = !this.ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
+      if (this.line.length && !this.nearLine(s.com.x, s.com.z)) this.line = [];
       h.prompt = this.ride
         ? null
-        : near
+        : this.patrol?.prompt
+        ? this.patrol.prompt
+        : near && !this.foot?.active && !this.foot?.rescuing
           ? `[E] ${this.ui.t('act_use')}: ${w.resort.meta.lifts[near.index].name || this.ui.t('lift_' + w.resort.meta.lifts[near.index].type)}`
-          : null;
+          : (this.foot?.prompt() ?? null);
     }
+    if (this.ride) h.prompt = this.liftPrompt(this.ride.cue, this.ride.lift.type);
+    h.guide = this.foot?.guide?.way.pts ?? (this.line.length ? this.line : null);
     h.race = this.race?.view ?? null;
     h.lesson = this.school?.view ?? null;
     if (this.ride) {
-      h.lift ??= { name: '', progress: 0, remaining: 0 };
+      h.lift ??= { name: '', progress: 0, remaining: 0, skip: null, urgent: false };
       h.lift.name = this.ride.lift.name;
       h.lift.progress = this.ride.progress;
       h.lift.remaining = this.ride.remaining;
+      h.lift.skip = !this.ride.canSkip ? null : this.ride.phase === 'ride' ? 'ride' : 'queue';
+      h.lift.urgent = this.ride.cue === 'now' || this.ride.cue === 'letgo';
     } else h.lift = null;
     h.tracker = this.ui.settings.control === 'camera' ? this.trackerView : null;
     h.fps = this.renderer.stats.fps;
@@ -807,6 +1126,11 @@ export class Game {
     this.rivals.forEach((r) => put(r.sim.state));
     h.othersCount = n;
     this.ui.updateHud(h);
+  }
+
+  private nearLine(x: number, z: number): boolean {
+    for (let i = 0; i < this.line.length; i += 2) if ((this.line[i] - x) ** 2 + (this.line[i + 1] - z) ** 2 < 140 ** 2) return true;
+    return false;
   }
 
   private findPiste(x: number, z: number): HudData['piste'] {
@@ -881,6 +1205,13 @@ export class Game {
       }
       case 'interact':
         return this.interact();
+      case 'feet':
+      case 'way':
+        if (this.phase !== 'play' || this.ride) return;
+        if (a === 'feet') this.foot?.press();
+        else this.foot?.hold();
+        this.pisteTimer = 0;
+        return;
       case 'restart':
         if (this.request && (this.phase === 'play' || this.phase === 'results')) this.begin(this.request);
         return;
@@ -929,7 +1260,8 @@ export class Game {
       onTrackerStop: () => this.tracker.stop(),
       onCalibrate: () => this.tracker.calibrate(),
       onTeleport: (x, z) => this.teleport(x, z),
-      onSkipLift: () => this.ride?.skip(),
+      onSkipLift: () => this.skipLift(),
+      onTakenDown: () => this.takeDown(),
       onSound: (n) => {
         void this.audio.resume().then(() => this.audio.play(n));
       },
@@ -939,12 +1271,10 @@ export class Game {
   private teleport(x: number, z: number): void {
     const w = this.world;
     if (!w || !this.sim || this.mode !== 'free') return;
-    this.ride = null;
-    this.avatar?.setLift(null);
-    w.terrain.surface(x, z, this.n);
-    this.sim.reset(x, z, Math.atan2(this.n.nx, -this.n.nz));
-    this.rig.snap(this.sim.state);
-    this.resetRun();
+    this.foot?.cancel();
+    const spawn = spawnNear(w.resort.meta, x, z);
+    this.place(spawn ? this.spawnStart(spawn) : startAt(this.site(), x, z));
+    this.input.clear();
     if (this.ui.mapOpen) this.ui.toggleMap();
   }
 

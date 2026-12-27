@@ -97,7 +97,7 @@ export const CONDITIONS: Record<LessonCondition, string> = {
   stance_hold: 'foreAft between `min` and `max` metres and mean flexion between 0.15 and 0.5 for `hold` s while speed > 1\u00a0m/s',
   flex_cycles: 'mean flexion goes above `deep` and back below `tall`, `count` times, speed > 1\u00a0m/s, no crash',
   straight_glide: 'glide `distance` m with |curvature| < 0.02 1/m and left/right load share within 0.5 +- `balance`',
-  wedge_hold: 'wedge >= `wedge` for `hold` s while speed > 1\u00a0m/s',
+  wedge_hold: 'wedge >= `wedge` for `hold` s in total while speed > 1\u00a0m/s',
   wedge_speed_control: 'speed stays between `min` and `max` m/s for `distance` m with wedge >= 0.3',
   wedge_stop: 'speed falls from >= `from` to < 0.3\u00a0m/s with wedge >= 0.5 until the end, `count` times',
   wedge_turn_left: 'left turn of `turn` degrees with wedge >= 0.3',
@@ -124,11 +124,11 @@ export const CONDITIONS: Record<LessonCondition, string> = {
 
 export const FAULTS: Record<FaultId, { when: string; say: L10n }> = {
   weight_back: {
-    when: 'foreAft < -0.08\u00a0m for 0.7\u00a0s',
+    when: 'centre of mass more than 0.08\u00a0m behind the line of the snow force for 0.7\u00a0s',
     say: { sk: 'Sedíš na pätkách. Zatlač holene do jazykov lyžiarok.', en: 'You are sitting back. Press your shins into the boots.' },
   },
   weight_forward: {
-    when: 'foreAft > 0.16\u00a0m for 0.7\u00a0s',
+    when: 'centre of mass more than 0.16\u00a0m ahead of the line of the snow force for 0.7\u00a0s',
     say: { sk: 'Visíš príliš vpredu. Vráť váhu nad stred chodidiel.', en: 'Too far forward. Bring your weight back over mid-foot.' },
   },
   legs_stiff: {
@@ -219,7 +219,7 @@ export const LESSONS: readonly Lesson[] = [
     goal: { sk: 'Spomaľ a zastav pluhom presne tam, kde chceš.', en: 'Slow down and stop with a wedge exactly where you want to.' },
     why: { sk: 'Pluh je tvoja prvá brzda. Päty od seba, špičky pri sebe, obe lyže na vnútorných hranách.', en: 'The wedge is your first brake: heels apart, tips together, both skis on their inside edges.' },
     steps: [
-      { condition: 'wedge_hold', params: { wedge: 0.5, hold: 3 }, text: { sk: 'Vytlač päty do strán a drž pluh 3\u00a0s', en: 'Push your heels out and hold the wedge for 3\u00a0s' } },
+      { condition: 'wedge_hold', params: { wedge: 0.5, hold: 3 }, text: { sk: 'Za jazdy vytlač päty do strán a drž pluh, spolu 3\u00a0s', en: 'While gliding, push your heels out and hold the wedge, 3\u00a0s in total' } },
       { condition: 'wedge_speed_control', params: { min: 1.5, max: 4.5, distance: 50 }, text: { sk: 'Prejdi 50\u00a0m pomaly, najviac 16\u00a0km/h', en: 'Ski 50\u00a0m slowly, 16\u00a0km/h at most' } },
       { condition: 'wedge_stop', params: { from: 4, count: 2 }, text: { sk: 'Dvakrát úplne zastav pluhom', en: 'Come to a full stop in a wedge, twice' } },
     ],
@@ -257,7 +257,7 @@ export const LESSONS: readonly Lesson[] = [
     goal: { sk: 'Zošuchni sa bokom a rýchlo zastav obomi lyžami naraz.', en: 'Slip sideways and stop fast with both skis together.' },
     why: { sk: 'Keď vieš hranu povoliť aj zatlačiť, zvládneš bezpečne aj strmý či zľadovatený úsek.', en: 'Once you can release and set an edge, steep and icy sections become safe.' },
     steps: [
-      { condition: 'sideslip', params: { distance: 8 }, text: { sk: 'Postav lyže naprieč svahom a zošuchni sa 8\u00a0m', en: 'Put your skis across the hill and slip down 8\u00a0m' } },
+      { condition: 'sideslip', params: { distance: 8 }, text: { sk: 'Zastav naprieč svahom, podrž kláves pluhu a zošuchni sa 8\u00a0m', en: 'Stop across the hill, hold the wedge key and slip down 8\u00a0m' } },
       { condition: 'hockey_stop_left', params: { from: 6, time: 3 }, text: { sk: 'Z rýchlosti 22\u00a0km/h prudko zastav doľava', en: 'From 22\u00a0km/h, stop sharply to the left' } },
       { condition: 'hockey_stop_right', params: { from: 6, time: 3 }, text: { sk: 'To isté doprava', en: 'The same to the right' } },
     ],

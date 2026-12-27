@@ -1,3 +1,4 @@
+import { centred } from '../core/stance';
 import type { SkierState } from '../core/types';
 import { h } from './dom';
 import { intStr, num, type Lang } from './format';
@@ -142,7 +143,7 @@ export class Instrument {
         text = intStr(v);
         break;
       case 'foreaft':
-        v = this.ease(s.foreAft * 100);
+        v = this.ease(centred(s) * 100);
         text = intStr(v);
         break;
       case 'radius':

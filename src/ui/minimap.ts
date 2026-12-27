@@ -85,6 +85,17 @@ export class Minimap {
       ctx.lineWidth = (5 * u) / k;
       ctx.stroke(this.course);
     }
+    if (d.guide) {
+      const g = d.guide;
+      ctx.beginPath();
+      for (let i = 0; i < g.length; i += 2) ctx.lineTo(g[i], g[i + 1]);
+      ctx.strokeStyle = C.white;
+      ctx.lineWidth = (5 * u) / k;
+      ctx.stroke();
+      ctx.strokeStyle = C.orange;
+      ctx.lineWidth = (2.4 * u) / k;
+      ctx.stroke();
+    }
     ctx.fillStyle = C.ink;
     const r = (2.6 * u) / k;
     for (let i = 0; i < d.othersCount; i++) {

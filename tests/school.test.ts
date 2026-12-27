@@ -23,7 +23,8 @@ const terrain = {
 const input = { jump: false } as ControlInput;
 
 function skier(): SkierState {
-  const ski = () => ({ load: 400, edge: 0, slip: 0, contact: true, segments: new Float32Array(0) });
+  const ski = () => ({ load: 400, edge: 0, slip: 0, contact: true, fwd: { x: 0, y: 0, z: -1 }, segments: new Float32Array(0) });
+  const none = { x: 0, y: 0, z: 0 };
   return {
     mode: 'ski',
     com: { x: 0, y: 0, z: 0 },
@@ -42,6 +43,7 @@ function skier(): SkierState {
     counter: 0,
     g: 1,
     airTime: 0,
+    forces: { gravity: none, snowNormal: { x: 0, y: 800, z: 0 }, snowLateral: none, friction: { ...none }, drag: none },
   } as unknown as SkierState;
 }
 
@@ -83,6 +85,32 @@ describe('ski school', () => {
     s.foreAft = 0.03;
     ride(a, s, 5.3, 4);
     expect(a.done).toBe(true);
+  });
+
+  it('adds up the time in the wedge over several presses', () => {
+    const a = only('wedge', 0);
+    const s = skier();
+    for (let i = 0; i < 2; i++) {
+      s.wedge = 1;
+      ride(a, s, 1.6, 4);
+      expect(a.done).toBe(i === 1);
+      s.wedge = 0;
+      ride(a, s, 2, 4);
+    }
+  });
+
+  it('does not take the stance of a braking skier for sitting back', () => {
+    const tone = (braking: number) => {
+      const a = only('wedge', 1);
+      const s = skier();
+      s.wedge = 0.7;
+      s.foreAft = -0.2;
+      s.forces.friction.z = braking;
+      ride(a, s, 9, 3);
+      return a.view.tone;
+    };
+    expect(tone(180)).not.toBe('fix');
+    expect(tone(0)).toBe('fix');
   });
 
   it('counts two wedge stops', () => {
@@ -191,7 +219,7 @@ describe('obstacles', () => {
     },
     rasters: { trees: new Float32Array([10, 10, 20, 0, -300, 5, 12, 0]) },
   } as unknown as Resort;
-  const o = new Obstacles(resort, [100, 0, 0.6]);
+  const o = new Obstacles(resort, () => 0, [100, 0, 0.6], { count: 0, at: new Float32Array(0), up: new Uint8Array(0) });
 
   it('finds a trunk, a tower and a wall, and nothing in the open', () => {
     expect(o.query(10.3, 10, 0.3)?.kind).toBe('tree');

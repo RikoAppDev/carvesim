@@ -4,6 +4,8 @@ import type { Terrain } from '../world/terrain';
 const CELL = 16;
 /** Half step of the slope measurement on station snow, metres. */
 const H = 0.12;
+/** Depth of made snow in which no tree stands, metres. */
+const FELL = 0.5;
 
 /** Levelled snow around lift stations: footprint circles and the walkable height there. */
 export interface Mounds {
@@ -11,8 +13,11 @@ export interface Mounds {
   groundAt(x: number, z: number): number;
 }
 
+/** A snow surface that knows where the pistes are. */
+export type Slope = TerrainSampler & Pick<Terrain, 'pisteDistance'>;
+
 /** The snow surface that skiers and cameras touch: the mountain plus the levelled snow around lift stations. */
-export class Ground implements TerrainSampler {
+export class Ground implements Slope {
   private readonly near = new Set<number>();
 
   constructor(
@@ -31,6 +36,10 @@ export class Ground implements TerrainSampler {
 
   height(x: number, z: number): number {
     return this.station(x, z) ? this.mounds.groundAt(x, z) : this.terrain.height(x, z);
+  }
+
+  pisteDistance(x: number, z: number): number {
+    return this.terrain.pisteDistance(x, z);
   }
 
   surface(x: number, z: number, out: SurfaceSample): SurfaceSample {
@@ -52,6 +61,17 @@ export class Ground implements TerrainSampler {
     const packed = this.station(x, z) && this.mounds.groundAt(x, z) > this.terrain.height(x, z) + 0.02;
     return this.terrain.snow(x, z, out, packed ? 1 : 0);
   }
+}
+
+/** The trees (x, z, height, seed each) without those that were felled where snow is heaped up for a station. */
+export function felled(trees: Float32Array, ground: Ground): Float32Array {
+  const out: number[] = [];
+  for (let i = 0; i < trees.length; i += 4) {
+    const x = trees[i];
+    const z = trees[i + 1];
+    if (ground.height(x, z) - ground.terrain.height(x, z) < FELL) out.push(x, z, trees[i + 2], trees[i + 3]);
+  }
+  return out.length === trees.length ? trees : new Float32Array(out);
 }
 
 function key(i: number, j: number): number {

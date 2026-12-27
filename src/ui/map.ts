@@ -3,7 +3,7 @@ import type { UIResorts } from '../core/ui';
 import { h, ico, uiScale } from './dom';
 import { formatDistance, formatHeight, formatRemaining, num, type Lang, type Units } from './format';
 import { bounds, distanceTo, lineLength, pointAt, toPath, type Box } from './geometry';
-import { translate } from './i18n';
+import { startName, translate } from './i18n';
 import { iconImage, liftIcon } from './icons';
 import { C, DIFF, DIFF_ORDER, FONT } from './theme';
 
@@ -854,6 +854,12 @@ export class PisteMap {
 
   private drawTargets(meta: ResortMeta): void {
     const { ctx } = this;
+    for (const t of this.targets) {
+      const line = t.kind === 'spawn' && t !== this.selected ? meta.spawns[t.index].line : null;
+      if (line) this.descent(line, false);
+    }
+    const chosen = this.selected?.kind === 'spawn' ? meta.spawns[this.selected.index].line : null;
+    if (chosen) this.descent(chosen, true);
     let top: MapTarget | null = this.selected;
     if (this.hover?.type === 'target') top = this.hover.target;
     for (const t of this.targets) if (t.kind === 'spawn' && t !== this.selected) this.pole(this.sx(t.x), this.sy(t.z), 18);
@@ -885,6 +891,23 @@ export class PisteMap {
       ctx.fillText(name, lx + 9, y - 14.5);
       this.labels.push(lx, y - 27, tw, 24);
     }
+  }
+
+  /** Line of a freeride descent: thin and dashed, because nothing marks it on the mountain. */
+  private descent(line: number[], chosen: boolean): void {
+    const { ctx } = this;
+    ctx.beginPath();
+    for (let i = 0; i < line.length; i += 2) ctx.lineTo(this.sx(line[i]), this.sy(line[i + 1]));
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.strokeStyle = C.white;
+    ctx.lineWidth = chosen ? 6 : 4;
+    ctx.stroke();
+    ctx.setLineDash(chosen ? [7, 5] : [4, 5]);
+    ctx.strokeStyle = chosen ? C.orange : C.ink;
+    ctx.lineWidth = chosen ? 3 : 1.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineCap = 'butt';
   }
 
   /** Piste-edge pole, orange top as on the mountain. */
@@ -1070,12 +1093,14 @@ export function spawnPiste(meta: ResortMeta, index: number): Piste | null {
 }
 
 export function targetName(meta: ResortMeta, t: MapTarget, lang: Lang): string {
-  return t.kind === 'spawn' ? meta.spawns[t.index].name : meta.lifts[t.index].name || translate('unnamed_lift', lang);
+  return t.kind === 'spawn' ? startName(meta.spawns[t.index].name, lang) : meta.lifts[t.index].name || translate('unnamed_lift', lang);
 }
 
 export function targetSub(meta: ResortMeta, t: MapTarget, lang: Lang): string {
   if (t.kind === 'spawn') {
-    const kind = translate('spawn_' + meta.spawns[t.index].kind, lang);
+    const s = meta.spawns[t.index];
+    const kind = translate('spawn_' + s.kind, lang);
+    if (s.kind === 'freeride' && s.slope) return `${kind}, ${s.slope}°`;
     const p = spawnPiste(meta, t.index);
     return p ? `${kind}, ${translate('diff_' + p.difficulty, lang)}` : kind;
   }

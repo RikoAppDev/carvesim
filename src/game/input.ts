@@ -1,6 +1,6 @@
 import type { ControlInput } from '../core/types';
 
-export type Action = 'pause' | 'map' | 'camera' | 'interact' | 'restart' | 'telemetry';
+export type Action = 'pause' | 'map' | 'camera' | 'interact' | 'restart' | 'telemetry' | 'feet' | 'way';
 
 const KEYS: Record<string, Action> = {
   Escape: 'pause',
@@ -16,6 +16,8 @@ const KEYS: Record<string, Action> = {
 /** Seconds for a held key to reach full deflection; a short tap gives a small correction. */
 const ATTACK = 0.16;
 const RELEASE = 0.1;
+/** Seconds after which a pressed key counts as held. */
+const HOLD = 0.45;
 
 /** Keyboard and gamepad to normalised controls. */
 export class Input {
@@ -23,6 +25,8 @@ export class Input {
   private readonly down = new Set<string>();
   private readonly padPrev: boolean[] = [];
   private steer = 0;
+  /** Seconds the key for the skis has been down; -1 after it has done its work. */
+  private feet = 0;
 
   constructor(private readonly onAction: (a: Action) => void) {
     addEventListener('keydown', this.keyDown);
@@ -53,7 +57,22 @@ export class Input {
   readonly clear = () => {
     this.down.clear();
     this.steer = 0;
+    this.feet = 0;
   };
+
+  /** Short press: skis off or on. Long press: back to the run. */
+  private feetKey(down: boolean, dt: number): void {
+    if (!down) {
+      if (this.feet > 0) this.onAction('feet');
+      this.feet = 0;
+    } else if (this.feet >= 0) {
+      this.feet += dt;
+      if (this.feet > HOLD) {
+        this.feet = -1;
+        this.onAction('way');
+      }
+    }
+  }
 
   private key(...codes: string[]): number {
     for (const c of codes) if (this.down.has(c)) return 1;
@@ -72,11 +91,15 @@ export class Input {
     out.brake = this.key('ArrowDown', 'KeyS');
     out.wedge = this.key('ShiftLeft', 'ShiftRight', 'KeyQ');
     out.jump = this.down.has('Space');
-    out.push = this.key('ArrowUp', 'KeyW', 'KeyF') > 0;
+    out.push = this.key('ArrowUp', 'KeyW') > 0;
     out.airYaw = dir;
     out.airPitch = this.key('ArrowUp', 'KeyW') - this.key('ArrowDown', 'KeyS');
+    this.padFeet = false;
     this.pad(out);
+    out.back = out.brake > 0.5;
+    this.feetKey(this.padFeet || this.down.has('KeyF'), dt);
   }
+  private padFeet = false;
 
   private pad(out: ControlInput): void {
     const pads = navigator.getGamepads?.() ?? [];
@@ -102,6 +125,7 @@ export class Input {
       if (now && !this.padPrev[i]) this.onAction(a);
       this.padPrev[i] = now;
     }
+    this.padFeet = btn(1) > 0.5;
     if (!this.usingGamepad) return;
     out.steer = axis(0);
     out.tuck = btn(7);

@@ -103,6 +103,9 @@ export class Hud {
   private readonly liftName = new Cell();
   private readonly liftLeft = new Cell();
   private readonly liftCar: HTMLElement;
+  private readonly skip: Shown;
+  private readonly skipText = new Cell();
+  private lastSkip: 'queue' | 'ride' | null = null;
   private readonly liftFill: HTMLElement;
   private readonly summary: Shown;
   private readonly lesson: Shown;
@@ -198,13 +201,14 @@ export class Hud {
     this.coach = new Shown(h('div', { class: 'hud-coach', role: 'status' }, ico('check', 'ico tone-good'), ico('up', 'ico tone-fix'), h('span', { class: 'cased' }, this.coachText.node)));
     this.liftCar = h('i', { class: 'ride-car' }, h('i'));
     this.liftFill = h('i', { class: 'ride-fill' });
+    this.skip = new Shown(h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, h('kbd', null, 'E'), h('span', null, this.skipText.node)));
     this.lift = new Shown(
       h(
         'div',
         { class: 'hud-lift' },
         h('div', { class: 'ride-text cased' }, h('b', null, this.liftName.node), h('span', null, this.liftLeft.node)),
         h('div', { class: 'ride-rope' }, this.liftFill, this.liftCar),
-        h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, h('kbd', null, 'Enter'), h('span', null, t('skip_lift'))),
+        this.skip.el,
       ),
     );
     this.summary = new Shown(h('div', { class: 'hud-summary cased' }));
@@ -288,7 +292,14 @@ export class Hud {
       this.lastPrompt = d.prompt;
       if (d.prompt) this.prompt.el.replaceChildren(...promptParts(d.prompt));
     }
-    this.prompt.set(d.prompt !== null && !lifting);
+    this.prompt.set(d.prompt !== null);
+    if (this.lastSkip !== (d.lift?.skip ?? null)) {
+      this.lastSkip = d.lift?.skip ?? null;
+      if (this.lastSkip) this.skipText.set(translate(this.lastSkip === 'queue' ? 'skip_queue' : 'skip_lift', t));
+      this.skip.set(this.lastSkip !== null);
+    }
+    this.prompt.el.classList.toggle('over', lifting);
+    this.prompt.el.classList.toggle('urgent', d.lift?.urgent === true);
 
     this.lift.set(lifting);
     if (d.lift) {
@@ -312,7 +323,7 @@ export class Hud {
     const tr = d.tracker;
     this.pip.set(tr !== null && tr.status !== 'off');
     if (tr && tr.status !== 'off') {
-      drawTracker(this.pipCtx, 320, 240, tr, 5);
+      drawTracker(this.pipCtx, 320, 240, tr, 5, this.s.cameraPicture === 'figure');
       this.pipState.set(tr.status === 'tracking' ? '' : translate('tr_' + tr.status, t));
     }
   }

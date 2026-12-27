@@ -4,7 +4,7 @@ import { board, field, h, ico, plate, segmented, slider, toggle } from './dom';
 import { lessonDiagram, showsLoad } from './diagram';
 import { formatDelta, formatDistance, formatHeight, formatHour, formatSpeed, formatTemp, formatTime, intStr, num, type Lang } from './format';
 import { lineLength } from './geometry';
-import { translate } from './i18n';
+import { startName, translate } from './i18n';
 import { Instrument } from './instruments';
 import { LESSONS } from './lessons';
 import { disc, liftTargets, PisteMap, spawnPiste, spawnTargets, targetName, targetSub, type MapPlayer, type MapTarget } from './map';
@@ -13,7 +13,7 @@ import { hosted, touchOnly } from './device';
 import { drawTracker, FrameCheck, type Check } from './pose';
 import { ProfileView, steepest, type SplitMark } from './profile';
 
-export type ScreenName = 'title' | 'plan' | 'conditions' | 'settings' | 'controls' | 'about' | 'tracker' | 'loading' | 'pause' | 'map' | 'results' | 'lessonDone';
+export type ScreenName = 'title' | 'plan' | 'conditions' | 'settings' | 'controls' | 'about' | 'tracker' | 'loading' | 'pause' | 'map' | 'results' | 'lessonDone' | 'dayOver' | 'hurt';
 
 export interface App {
   readonly settings: Settings;
@@ -189,7 +189,8 @@ function planPlace(a: App, r: UIResorts): string {
   const p = a.plan;
   if (p.mode === 'race') return r.meta.courses.find((c) => c.id === p.course)?.name ?? tr(a)('mode_race').toLowerCase();
   if (p.mode === 'school') return LESSONS[p.lesson].title[lang(a)].toLowerCase();
-  return r.meta.spawns[p.spawn]?.name ?? r.meta.region;
+  const s = r.meta.spawns[p.spawn];
+  return s ? startName(s.name, lang(a)) : r.meta.region;
 }
 
 /* -------------------------------------------------------------------- plan */
@@ -216,9 +217,15 @@ function freeScreen(a: App): Screen {
   const targets = spawnTargets(r.meta);
   const list = h('div', { class: 'rows', role: 'radiogroup', 'aria-label': t('where_start') });
   const rows = r.meta.spawns.map((s, i) =>
-    row({ lead: spawnLead(r.meta, i), title: s.name, sub: targetSub(r.meta, targets[i], lang(a)), checked: i === a.plan.spawn }, () => pick(i, true)),
+    row({ lead: spawnLead(r.meta, i), title: startName(s.name, lang(a)), sub: targetSub(r.meta, targets[i], lang(a)), checked: i === a.plan.spawn }, () => pick(i, true)),
   );
-  list.append(...rows);
+  for (const i of startOrder(r.meta)) {
+    if (r.meta.spawns[i].kind === 'freeride' && !list.dataset.freeride) {
+      list.dataset.freeride = '1';
+      list.append(h('h2', null, t('freeride_head')), h('p', { class: 'note' }, t('freeride_warn')));
+    }
+    list.append(rows[i]);
+  }
   const map = newMap(a, (m) => pick(m.index, false));
   const pick = (i: number, reveal: boolean): void => {
     a.plan.spawn = i;
@@ -233,6 +240,12 @@ function freeScreen(a: App): Screen {
     el: frame(a, t('mode_free'), { tools: resortTabs(a), side: [h('h2', null, t('where_start')), h('p', { class: 'note' }, t('pick_on_map')), list], foot: footer(a), stage: map.el, cls: 'with-map' }),
     dispose: () => map.destroy(),
   };
+}
+
+/** Runs first, terrain without a run last. */
+function startOrder(m: ResortMeta): number[] {
+  const rank = { piste: 0, school: 1, race: 2, freeride: 3 };
+  return m.spawns.map((_, i) => i).sort((a, b) => rank[m.spawns[a].kind] - rank[m.spawns[b].kind] || a - b);
 }
 
 /** The grade of the piste that starts here, or a pole where there is none. */
@@ -537,8 +550,11 @@ export function settingsScreen(a: App): Screen {
           if (v === 'camera') a.open('tracker');
         }),
       ),
+      figureField(a),
       field(t('view'), t('view_help'), segmented(t('view'), opt('v_', ['chase', 'first', 'drone', 'side'] as const satisfies readonly CameraMode[]), s.camera, (v) => a.change({ camera: v }))),
       assistField(a),
+      field(t('lift_mode'), t('lift_mode_help'), segmented(t('lift_mode'), opt('lm_', ['hand', 'auto'] as const), s.lifts, (v) => a.change({ lifts: v }))),
+      field(t('rules'), t('rules_help'), toggle(t('rules'), s.rules, (v) => a.change({ rules: v }))),
       field(t('telemetry'), t('telemetry_help'), toggle(t('telemetry'), s.telemetry, (v) => a.change({ telemetry: v }))),
       h('h2', null, t('set_picture')),
       field(t('quality'), t('quality_help'), segmented(t('quality'), opt('q_', ['low', 'medium', 'high', 'ultra'] as const), s.quality, (v) => a.change({ quality: v }))),
@@ -572,12 +588,15 @@ function segmentedLanguage(a: App): HTMLElement {
 export const CONTROLS: readonly { action: string; keys: readonly string[]; pad: readonly string[]; note?: string }[] = [
   { action: 'act_turn', keys: ['A', 'D', '←', '→'], pad: ['p_stick'] },
   { action: 'act_tuck', keys: ['W', '↑'], pad: ['RT'] },
-  { action: 'act_brake', keys: ['S', '↓'], pad: ['LT'] },
-  { action: 'act_wedge', keys: ['Shift', 'Q'], pad: ['LB'] },
+  { action: 'act_brake', keys: ['S', '↓'], pad: ['LT'], note: 'act_brake_note' },
+  { action: 'act_wedge', keys: ['Shift', 'Q'], pad: ['LB'], note: 'act_wedge_note' },
   { action: 'act_jump', keys: ['k_space'], pad: ['A'], note: 'act_jump_note' },
-  { action: 'act_push', keys: ['W', 'F'], pad: ['RT'] },
+  { action: 'act_push', keys: ['W'], pad: ['RT'], note: 'act_push_note' },
   { action: 'act_air', keys: ['A', 'D', 'W', 'S'], pad: ['p_stick'] },
   { action: 'act_use', keys: ['E'], pad: ['X'] },
+  { action: 'act_off', keys: ['W'], pad: ['RT'] },
+  { action: 'act_feet', keys: ['F'], pad: ['B'] },
+  { action: 'act_way', keys: ['F'], pad: ['B'], note: 'act_way_note' },
   { action: 'act_view', keys: ['C'], pad: ['Y'] },
   { action: 'act_map', keys: ['M'], pad: ['View'] },
   { action: 'act_restart', keys: ['R'], pad: [] },
@@ -751,7 +770,8 @@ export function mapScreen(a: App): Screen {
   const r = a.resort;
   if (!r) return emptyScreen(a, t('map'), t('no_resorts'));
   const free = a.playing === 'free';
-  const targets = free ? [...spawnTargets(r.meta), ...liftTargets(r.meta)] : [];
+  const starts = spawnTargets(r.meta);
+  const targets = free ? [...startOrder(r.meta).map((i) => starts[i]), ...liftTargets(r.meta)] : [];
   let chosen: MapTarget | null = null;
   const go = board(
     'go',
@@ -781,6 +801,10 @@ export function mapScreen(a: App): Screen {
       if (m.kind === 'lift_top' && !list.dataset.lifts) {
         list.dataset.lifts = '1';
         list.append(h('h2', null, t('lifts')));
+      }
+      if (m.kind === 'spawn' && r.meta.spawns[m.index].kind === 'freeride' && !list.dataset.freeride) {
+        list.dataset.freeride = '1';
+        list.append(h('h2', null, t('freeride_head')), h('p', { class: 'note' }, t('freeride_warn')));
       }
       const lead = m.kind === 'spawn' ? spawnLead(r.meta, m.index) : ico(r.meta.lifts[m.index].type);
       const b = row({ lead, title: targetName(r.meta, m, lang(a)), sub: targetSub(r.meta, m, lang(a)), checked: false }, () => pick(m, true));
@@ -894,6 +918,11 @@ export function lessonDoneScreen(a: App, index: number, count: number): Screen {
 }
 
 /* ----------------------------------------------------------------- tracker */
+
+function figureField(a: App): HTMLElement {
+  const t = tr(a);
+  return field(t('figure'), t('figure_help'), toggle(t('figure'), a.settings.cameraPicture === 'figure', (v) => a.change({ cameraPicture: v ? 'figure' : 'video' })));
+}
 
 type CalState = 'idle' | 'count' | 'hold' | 'done' | 'fail';
 
@@ -1014,7 +1043,7 @@ export function trackerScreen(a: App): Screen {
 
   return {
     el: frame(a, t('tr_title'), {
-      side: [h('p', { class: 'note' }, t('tr_privacy')), ...steps],
+      side: [h('p', { class: 'note' }, t('tr_privacy')), figureField(a), ...steps],
       foot: [
         use,
         plate(t('tr_without'), 'keys', () => {
@@ -1039,7 +1068,7 @@ export function trackerScreen(a: App): Screen {
       if (v.status === 'tracking' || v.status === 'searching') {
         const w = v.video?.videoWidth ? Math.round((720 * v.video.videoWidth) / v.video.videoHeight) : 1280;
         if (canvas.width !== w) canvas.width = w;
-        drawTracker(ctx, w, 720, v, 9);
+        drawTracker(ctx, w, 720, v, 9, a.settings.cameraPicture === 'figure');
       }
       const now = performance.now();
       if (now - tick < 160) return;

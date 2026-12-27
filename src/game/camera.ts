@@ -32,6 +32,8 @@ export class CameraRig {
   orbitYaw = 0;
   orbitPitch = 0;
   shake = true;
+  /** Direction of the view of a standing skier, for example down the line in front of him; null: along the skis. */
+  aim: number | null = null;
   /** Share of the way from the skier to the camera that is free of walls. */
   sight: ((ax: number, az: number, bx: number, bz: number, y: number) => number) | null = null;
   /** Metres of branches between two places. */
@@ -39,6 +41,10 @@ export class CameraRig {
   /** Turn and approach of the view that keep trees out of it while the skier lies, stands or walks among them. */
   private readonly dodge = new Spring(0);
   private readonly near = new Spring(1);
+  /** 1 while the skier walks. */
+  private readonly walk = new Spring(0);
+  /** 1 while the skier lies, stands or walks: boughs in front of him may thin out. */
+  private readonly slow = new Spring(0);
   /** Compass direction of the view while it is turned, else null. */
   private held: number | null = null;
   private close = 1;
@@ -61,8 +67,13 @@ export class CameraRig {
 
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
+  /** Share by which boughs between the camera and the skier should thin out. */
+  get reveal(): number {
+    return this.mode === 'first' ? 0 : Math.max(0, Math.min(1, this.slow.x));
+  }
+
   snap(s: SkierState): void {
-    this.yaw = s.speed > 2 ? Math.atan2(s.vel.x, -s.vel.z) : s.heading;
+    this.yaw = s.speed > 2 ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
     this.yawRate.set(0);
     this.dist.set(5.2);
     this.lift.set(s.com.y);
@@ -74,6 +85,7 @@ export class CameraRig {
     this.fov.set(60);
     this.dodge.set(0);
     this.near.set((this.close = 1));
+    this.walk.set(s.mode === 'walk' ? 1 : 0);
     this.held = null;
   }
 
@@ -82,7 +94,8 @@ export class CameraRig {
     const c = this.camera;
     const v = s.speed;
     // Direction of travel decides the view; at walking pace the skis do.
-    const travel = v > 1.5 ? Math.atan2(s.vel.x, -s.vel.z) : s.heading;
+    if (v > 1.5) this.aim = null;
+    const travel = v > 1.5 && s.mode !== 'walk' ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
     const err = wrap(travel - this.yaw);
     const follow = 2.2 + Math.min(v, 30) * 0.09;
     this.yaw = wrap(this.yaw + this.yawRate.to(err * follow, 9, dt) * dt);
@@ -112,6 +125,13 @@ export class CameraRig {
     let dist = 4.6 + Math.min(3.2, v * 0.085);
     let height = 1.45 + Math.min(0.7, v * 0.015);
     let fov = 56 + Math.min(16, v * 0.42);
+    /* Close behind a walker, at the height of the eyes. */
+    const walk = this.walk.to(s.mode === 'walk' ? 1 : 0, 3, dt);
+    if (s.mode === 'walk') {
+      dist = 3.4;
+      fov = 54;
+    }
+    height += (0.85 - height) * walk;
     if (this.mode === 'side') {
       yaw += Math.PI / 2;
       dist = 5.4;
@@ -124,7 +144,9 @@ export class CameraRig {
     }
     dist = this.dist.to(dist, 3, dt);
     const down = s.mode === 'crash';
-    if (!down && (v > 2.5 || (s.mode !== 'idle' && s.mode !== 'ski'))) {
+    const moving = !down && (v > 2.5 || (s.mode !== 'idle' && s.mode !== 'ski' && s.mode !== 'walk'));
+    this.slow.to(moving || this.mode === 'drone' ? 0 : 1, 5, dt);
+    if (moving) {
       this.held = null;
       this.close = 1;
     } else if (this.branches && this.time - this.looked > 0.2) {
@@ -155,8 +177,8 @@ export class CameraRig {
     const ground = terrain.height(this.eye.x, this.eye.z) + 0.55;
     if (this.eye.y < ground) this.eye.y = ground;
 
-    const ahead = this.mode === 'side' ? 0 : 1.2 + v * 0.1;
-    this.look.set(x - bx * ahead, y + 0.25 - by * ahead, z - bz * ahead);
+    const ahead = this.mode === 'side' ? 0 : (1.2 + v * 0.1) * (1 - 0.5 * walk);
+    this.look.set(x - bx * ahead, y + 0.25 * (1 - walk) - by * ahead, z - bz * ahead);
     if (this.shake && v > 18 && s.mode === 'ski') {
       const a = Math.min(1, (v - 18) / 25) * 0.012 * dist * 0.2;
       this.look.y += a * (Math.sin(this.time * 41) + Math.sin(this.time * 67));

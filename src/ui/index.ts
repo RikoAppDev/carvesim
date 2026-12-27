@@ -1,6 +1,8 @@
 import './style.css';
 import type { RaceCourse } from '../core/types';
-import type { GameMode, HudData, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { GameMode, HudData, HurtReport, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { Entry } from '../game/conduct';
+import { dayOverScreen, hurtScreen } from './conduct-screens';
 import { h, ico } from './dom';
 import { translate } from './i18n';
 import { Hud } from './hud';
@@ -60,6 +62,8 @@ export class GameUI implements App {
   private progressLabel: string | undefined;
   private results: { rows: ResultRow[]; course: RaceCourse; splits: SplitMark[] } | null = null;
   private lessonResult = { index: 0, stars: 0 };
+  private day: readonly Entry[] = [];
+  private hurt: HurtReport = { kind: 'tree', speed: 0 };
   private rem = 16;
   private lastHud: HudData | null = null;
   private lifting = false;
@@ -190,6 +194,20 @@ export class GameUI implements App {
     this.render();
   }
 
+  /** The lift pass is gone. */
+  showDayOver(entries: readonly Entry[]): void {
+    this.day = entries;
+    this.stack = ['dayOver'];
+    this.render();
+  }
+
+  /** Report after a hard hit; `resume` closes it. */
+  showHurt(r: HurtReport): void {
+    this.hurt = r;
+    this.stack = ['hurt'];
+    this.render();
+  }
+
   toast(text: string, tone: 'info' | 'good' | 'bad' = 'info'): void {
     const el = h('div', { class: `toast ${tone}` }, ico(tone === 'good' ? 'check' : tone === 'bad' ? 'warn' : 'info'), h('span', null, text));
     this.toasts.append(el);
@@ -197,8 +215,17 @@ export class GameUI implements App {
     setTimeout(() => {
       el.classList.add('away');
       setTimeout(() => el.remove(), 250);
-    }, 3400);
+    }, Math.max(3400, text.length * 62));
   }
+
+  /** Darkens the game, 0 clear .. 1 dark, with a line of text in the middle. */
+  curtain(alpha: number, text: string): void {
+    const el = (this.dark ??= this.ui.insertBefore(h('div', { class: 'curtain', role: 'status' }, h('p')), this.layer));
+    if (el.firstElementChild!.textContent !== text) el.firstElementChild!.textContent = text;
+    el.style.opacity = String(alpha);
+    el.style.visibility = alpha > 0 ? 'visible' : 'hidden';
+  }
+  private dark: HTMLElement | null = null;
 
   updateTracker(view: TrackerView): void {
     this.screen?.tracker?.(view);
@@ -221,11 +248,11 @@ export class GameUI implements App {
   back(): void {
     const from = this.top;
     if (from === null || from === 'title' || from === 'loading') return;
-    if (from === 'pause') {
+    if (from === 'pause' || from === 'hurt') {
       this.resume();
       return;
     }
-    if (from === 'results' || from === 'lessonDone') {
+    if (from === 'results' || from === 'lessonDone' || from === 'dayOver') {
       this.quit();
       return;
     }
@@ -344,6 +371,10 @@ export class GameUI implements App {
         return resultsScreen(this, this.results!.rows, this.results!.course, this.results!.splits);
       case 'lessonDone':
         return lessonDoneScreen(this, this.lessonResult.index, this.lessonResult.stars);
+      case 'dayOver':
+        return dayOverScreen(this, this.day);
+      case 'hurt':
+        return hurtScreen(this, this.hurt);
     }
   }
 

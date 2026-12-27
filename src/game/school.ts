@@ -1,5 +1,6 @@
 import type { ControlInput, ResortMeta, SkierState, TerrainSampler } from '../core/types';
 import type { LessonView } from '../core/ui';
+import { centred } from '../core/stance';
 import { FAULTS, type FaultId, type Lesson, type LessonCondition } from '../ui/lessons';
 
 const DEG = 180 / Math.PI;
@@ -223,7 +224,9 @@ export class School {
         return q.dist / p.distance;
       }
       case 'wedge_hold':
-        return hold(v > 1 && st.wedge >= p.wedge, p.hold);
+        // A full wedge stops within two seconds on these slopes, so the time counts in total.
+        if (v > 1 && st.wedge >= p.wedge) q.hold += dt;
+        return q.hold / p.hold;
       case 'wedge_speed_control':
         if (v >= p.min && v <= p.max && st.wedge >= 0.3) q.dist += v * dt;
         else if (v > p.max * 1.35) q.dist = 0;
@@ -366,9 +369,9 @@ export class School {
     const wedgeStep = cond.startsWith('wedge');
     switch (f) {
       case 'weight_back':
-        return [st.foreAft < -0.08 && v > 1.5, 0.7];
+        return [centred(st) < -0.08 && v > 1.5, 0.7];
       case 'weight_forward':
-        return [st.foreAft > 0.16 && v > 1.5, 0.7];
+        return [centred(st) > 0.16 && v > 1.5, 0.7];
       case 'legs_stiff':
         return [s.flex < 0.1 && v > 3, 1.5];
       case 'too_fast':
