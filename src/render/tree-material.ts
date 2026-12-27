@@ -50,6 +50,8 @@ uniform vec3 uWind;
 uniform float uSize;
 uniform vec4 uRange;
 uniform vec2 uCull;
+/** Trees that somebody rides into: x, z of the foot and push of the boughs, m. */
+uniform vec4 uKnock[4];
 #ifndef CASTER
 out vec3 vRel, vN, vCrown;
 out vec4 vTint;
@@ -68,6 +70,19 @@ void main(){
   float bend = position.y/uSize;
   float gust = sin(uTime*1.1+iPos.x*0.21+iPos.z*0.13)*0.6+sin(uTime*2.3+iPos.x*0.7)*0.25;
   vec2 lean = uWind.xz*(bend*bend*iPos.w*0.0011*(0.7+gust)) + (iVar.xz-0.5)*bend*iPos.w*0.03;
+  float sink = 0.0;
+  for (int k=0;k<4;k++) if (abs(iPos.x-uKnock[k].x)+abs(iPos.z-uKnock[k].y) < 0.2) {
+    vec2 push = uKnock[k].zw;
+    float up = max(0.0,p.y);
+    // A sapling bends as a whole; of a grown tree only the boughs within reach give way, most on the side that is hit.
+    float young = 1.0-smoothstep(2.6,3.6,iPos.w);
+    float side = 0.35+0.65*clamp(0.5+dot(q,-push)/(length(q)*length(push)+1e-3),0.0,1.0);
+    float reach = min(1.0,length(q)*0.8)*exp(-pow(max(0.0,up-1.6),2.0)*0.6)*side;
+    float give = mix(reach, 1.5*bend*(1.6-bend*0.6), young);
+    lean += push*give;
+    sink = young*dot(push,push)*give*give*0.45/max(iPos.w,1.0);
+  }
+  p.y -= sink;
   vec3 rel = vec3(iPos.x-uCam.x+q.x+lean.x, iPos.y-uCam.y+p.y, iPos.z-uCam.z+q.y+lean.y);
   vUv = uv;
   vKind = aKind.xy;
@@ -116,6 +131,8 @@ in float vAbove, vFade;
 in vec2 vUv;
 in vec2 vKind;
 out vec4 outColor;
+/** Skier seen from the eye, metres, and how far the boughs in front of him thin out, 0..1. */
+uniform vec4 uFocus;
 ${COMMON_GLSL}
 ${SHADOW_GLSL}
 ${SHADE}
@@ -139,6 +156,13 @@ void main(){
   float a = max(needle*grow, snow*(cushion>0.5 ? 1.4 : 1.0));
   a = sharpen(a,0.45);
   if (vKind.y < 0.1) a = 1.0;
+  else if (uFocus.w > 0.0){
+    float k = dot(vRel,uFocus.xyz)/dot(uFocus.xyz,uFocus.xyz);
+    float aside = length(vRel-uFocus.xyz*k)/mix(0.35,1.15,saturate(k));
+    // Along the texture of twigs and snow, so that no round hole shows.
+    float open = (1.0-smoothstep(0.55,1.25,aside+0.5*(rough-0.5)))*(1.0-smoothstep(0.91,0.99,k));
+    a *= 1.0-uFocus.w*open;
+  }
   if (a < 0.08) discard;
   float s = snow*topside;
   if (vKind.y < 0.1) s = smoothstep(0.80,1.0,rough*0.6+0.55*dot(Ng.xz,-normalize(uWind.xz+1e-3)))*uTreeSnow;

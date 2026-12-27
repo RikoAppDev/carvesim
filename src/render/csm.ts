@@ -58,6 +58,8 @@ export class Cascades {
       generateMipmaps: false,
     });
     this.target.scissorTest = true;
+    // While the world loads, particles are drawn before the first shadow; WebKit refuses a map without its comparison.
+    renderer.initRenderTarget(this.target);
     this.bytes = size * size * CASCADES * 5;
     shared.tShadow.value = depth;
     (shared.uShadowT.value as Vector2).set(1 / (size * CASCADES), 1 / size);

@@ -8,6 +8,7 @@ import {
   Vector3,
   WebGLRenderer,
   WebGLRenderTarget,
+  type BufferGeometry,
   type DataArrayTexture,
   type IUniform,
   type Material,
@@ -64,6 +65,8 @@ function treeLine(resort: Resort, terrain: Terrain): number {
 export class WorldRenderer {
   readonly scene = new Scene();
   readonly camera: PerspectiveCamera;
+  /** How far the boughs between the camera and the skier thin out, 0..1. */
+  reveal = 0;
   readonly renderer: WebGLRenderer;
   readonly stats: RenderStats = { fps: 0, cpuMs: 0, drawCalls: 0, triangles: 0, gpuMs: 0, textureMB: 0 };
   readonly gpu: GpuTimer;
@@ -94,6 +97,7 @@ export class WorldRenderer {
   private snow: SnowMaterial | null = null;
   private ground: Group | null = null;
   private groundCaster: Mesh | null = null;
+  private banks: BufferGeometry | null = null;
 
   private env: Environment = DEFAULT_ENV;
   private readonly visSun = new Vector3();
@@ -145,8 +149,11 @@ export class WorldRenderer {
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, globalThis.devicePixelRatio || 1);
   }
 
-  async setResort(resort: Resort, terrain: Terrain): Promise<void> {
+  /** `banks` is the prepared snow at the lift stations; see LiftSystem.banks. */
+  async setResort(resort: Resort, terrain: Terrain, banks: BufferGeometry | null = null): Promise<void> {
     this.loading = true;
+    this.banks?.dispose();
+    this.banks = banks;
     this.resort = resort;
     this.terrain = terrain;
     const url = import.meta.env.BASE_URL;
@@ -188,6 +195,15 @@ export class WorldRenderer {
       m.renderOrder = -10;
       this.ground.add(m);
     }
+    if (this.banks) {
+      const m = new Mesh(this.banks, this.snow.bank);
+      m.name = 'banks';
+      m.frustumCulled = false;
+      // Before the terrain, which then need not be shaded underneath.
+      m.renderOrder = -11;
+      m.layers.enable(SHADOW_LAYER);
+      this.ground.add(m);
+    }
     this.ground.name = 'terrain';
     this.groundCaster = new Mesh(this.clip.casterGeometry, this.snow.caster);
     this.groundCaster.frustumCulled = false;
@@ -210,6 +226,7 @@ export class WorldRenderer {
     this.forest?.dispose();
     this.forest = null;
     this.snow?.material.dispose();
+    this.snow?.bank.dispose();
     this.snow?.caster.dispose();
     this.data?.dispose();
     this.vis?.dispose();
@@ -302,8 +319,23 @@ export class WorldRenderer {
     this.tracks?.add(id, ski);
   }
 
+  /** The print of a boot: middle, unit vector towards the toe, depth. */
+  addPrint(x: number, z: number, fx: number, fz: number, depth: number, groomed: number): void {
+    this.tracks?.print(x, z, fx, fz, depth, groomed);
+  }
+
   addSpray(ski: SkiState, vel: V3): void {
     this.particles.add(ski, vel);
+  }
+
+  /** Pushes the boughs of the tree at (x, z) towards (px, pz), m; they swing back afterwards. */
+  knockTree(x: number, z: number, px: number, pz: number): void {
+    this.forest?.knock(x, z, px, pz);
+  }
+
+  /** Snow that comes loose from a tree or a net and falls: clumps and a cloud of powder. `amount` 0..1. */
+  shedSnow(x: number, y: number, z: number, spread: number, amount: number): void {
+    this.particles.shed(x, y, z, spread, amount);
   }
 
   /** Gives a standard material the world's sun, shadows and air. See patchMaterial in patch.ts. */
@@ -323,6 +355,7 @@ export class WorldRenderer {
     this.shared.uTime.value = time;
     this.focus.set(focus.x, focus.y, focus.z);
     this.particles.update(dt, time);
+    this.forest?.swing(dt);
     if (this.terrain && dt > 0) {
       const e = this.camera.matrixWorld.elements;
       const l = Math.hypot(e[8], e[10]) || 1;
@@ -363,6 +396,7 @@ export class WorldRenderer {
     tracks.update(cx, cz, e[12], e[14]);
     clip.grooves = tracks.total > 0;
     clip.update(cam, cx, cz, Math.max(0, above), 75, s.uPix.value);
+    this.forest?.uniforms.uFocus.value.set(this.focus.x - e[12], this.focus.y - e[13], this.focus.z - e[14], this.reveal);
     this.forest?.update(e[12], e[14], cx, cz, this.daylight.sun, clip.planes);
     this.sky.update(cam);
 
@@ -373,7 +407,7 @@ export class WorldRenderer {
     this.cascades.update(s.uCam.value, c, this.ahead, this.daylight.sun);
     this.cascades.render(this.scene);
 
-    this.particles.prepare(cam, this.dt);
+    this.particles.prepare(cam, this.dt, this.focus);
     this.gpu.begin('scene');
     r.setRenderTarget(post.scene);
     r.clear(true, true, false);

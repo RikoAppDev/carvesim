@@ -1,6 +1,6 @@
 import { SEG_STRIDE, type Environment, type SkierState } from '../core/types';
 
-export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss';
+export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'branches' | 'marker' | 'net' | 'shout';
 
 /** Ridge spacing of groomed corduroy, metres. An edge crossing it hums at speed / spacing. */
 const CORDUROY = 0.065;
@@ -123,12 +123,21 @@ export class AudioEngine {
     return { filter, gain };
   }
 
-  update(state: SkierState, env: Environment, dt: number, near?: { lift: number }): void {
+  update(state: SkierState, env: Environment, dt: number, near?: { lift: number; wind: number; rollers: number }): void {
     const c = this.ctx;
     if (!c || c.state !== 'running') return;
     this.acc += dt;
     this.t += dt;
     this.transients(state);
+    // The grip runs over the sheaves of a tower: a row of soft knocks.
+    if (near && near.rollers > 0.05) {
+      this.sheaves += dt * 8.5 * near.rollers;
+      if (this.sheaves >= 1) {
+        this.sheaves %= 1;
+        this.thump(92, 0.16 * near.rollers, 0.07);
+        this.burst(900, 0.05 * near.rollers, 0.03);
+      }
+    }
     // 40 parameter updates per second are enough; the ramps below smooth in between.
     if (this.acc < 0.025) return;
     this.acc = 0;
@@ -141,7 +150,7 @@ export class AudioEngine {
     const air = Math.sqrt(wx * wx + wy * wy + wz * wz);
     const gusts = 0.75 + 0.25 * Math.sin(this.t * 1.7) * Math.sin(this.t * 0.61 + 1);
     // Aerodynamic noise of a body grows steeply with speed; an exponent near 2.5 sounds right through a helmet.
-    const w = Math.pow(Math.min(air, 45) / 45, 2.2);
+    const w = Math.max(near?.wind ?? 0, Math.pow(Math.min(air, 45) / 45, 2.2));
     set(this.wind.gain.gain, (0.012 + 0.75 * w) * gusts, 0.08);
     set(this.wind.filter.frequency, 170 + air * 15, 0.08);
     set(this.gust.gain.gain, 0.16 * w * (1.6 - gusts), 0.12);
@@ -196,6 +205,8 @@ export class AudioEngine {
     set(this.pan.pan, Math.max(-0.45, Math.min(0.45, -state.lean * 0.45)));
     set(this.lift.gain.gain, 0.09 * (near?.lift ?? 0), 0.3);
   }
+
+  private sheaves = 0;
 
   private transients(s: SkierState): void {
     const air = s.mode === 'air';
@@ -262,7 +273,37 @@ export class AudioEngine {
     o.stop(t + len);
   }
 
-  play(name: Sound): void {
+  /** A short call: two formants of an open vowel over a falling voice. */
+  private voice(freq: number, gain: number, len: number, delay = 0): void {
+    const c = this.ctx!;
+    const t = c.currentTime + delay;
+    const o = c.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(freq * 0.92, t);
+    o.frequency.linearRampToValueAtTime(freq * 1.12, t + len * 0.25);
+    o.frequency.linearRampToValueAtTime(freq * 0.8, t + len);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.03);
+    g.gain.setValueAtTime(gain, t + len * 0.6);
+    g.gain.exponentialRampToValueAtTime(0.001, t + len);
+    for (const [f, q, k] of [[620, 6, 1], [1700, 9, 0.5], [2700, 9, 0.2]]) {
+      const b = c.createBiquadFilter();
+      b.type = 'bandpass';
+      b.frequency.setValueAtTime(f, t);
+      b.frequency.linearRampToValueAtTime(f * (f < 1000 ? 0.75 : 1.15), t + len);
+      b.Q.value = q;
+      const m = c.createGain();
+      m.gain.value = k;
+      o.connect(b).connect(m).connect(g);
+    }
+    g.connect(this.master);
+    o.start(t);
+    o.stop(t + len + 0.02);
+  }
+
+  /** `force` 0..1 scales the sounds of contacts. */
+  play(name: Sound, force = 1): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
     switch (name) {
       case 'beep':
@@ -283,8 +324,30 @@ export class AudioEngine {
       case 'crash':
         this.thump(60, 0.8, 0.3);
         return this.burst(500, 0.7, 0.5, 0.5);
+      case 'step':
+        // Boot on packed snow: a short crunch.
+        this.burst(1900, 0.05, 0.05, 0.8);
+        return this.burst(620, 0.09, 0.09, 0.7);
       case 'click':
         return this.burst(2600, 0.12, 0.02, 2);
+      case 'bump':
+        this.thump(75 + 40 * force, 0.75 * force, 0.16);
+        return this.burst(380, 0.45 * force, 0.12, 0.8);
+      case 'branches':
+        /* Needles brush over the jacket, a twig snaps now and then. */
+        this.burst(4200 + 1500 * Math.random(), 0.3 * force, 0.16, 0.5);
+        if (Math.random() < 0.3 * force) this.burst(2100, 0.4 * force, 0.02, 3);
+        return;
+      case 'marker':
+        this.burst(1150, 0.5 * force, 0.05, 2.2);
+        return this.burst(300, 0.3 * force, 0.1, 1.4);
+      case 'net':
+        /* Mesh runs through the hands and over the jacket, the cable and the poles rattle. */
+        this.burst(1400, 0.5 * force, 0.4, 0.5);
+        this.burst(3000, 0.25 * force, 0.25, 0.8);
+        return this.thump(55, 0.4 * force, 0.3);
+      case 'shout':
+        return this.voice(190 + 90 * Math.random(), 0.32 * force, 0.32);
     }
   }
 }

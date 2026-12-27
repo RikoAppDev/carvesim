@@ -32,7 +32,28 @@ void main(){
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
 }`;
 
+/** Prepared snow at the lift stations: a mesh of its own over the terrain. */
+const BANK_VERT = /* glsl */ `${PRECISION}
+uniform mat4 projectionMatrix, viewMatrix;
+uniform vec3 uCam;
+in vec3 position, normal;
+in float cover;
+out vec3 vRel;
+out vec2 vP;
+out vec2 vG;
+out float vCover;
+void main(){
+  vRel = position-uCam;
+  vP = position.xz;
+  vG = -normal.xz/normal.y;
+  vCover = cover;
+  gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
+}`;
+
 const FRAG = /* glsl */ `${PRECISION}
+#ifdef BANK
+in float vCover;
+#endif
 in vec3 vRel;
 in vec2 vP;
 in vec2 vG;
@@ -206,6 +227,11 @@ void main(){
   float edge = core ? (mask.r*255.0-128.0)*0.25 : -32.0;
   float t = saturate1((edge+2.5)/4.0);
   float groomed = t*t*(3.0-2.0*t);
+#ifdef BANK
+  G = mix(core ? textureGrad(tGrad,uvc,dx*duv,dy*duv).rg : G, vG, vCover);
+  groomed = max(groomed,vCover);
+  aux = mix(aux, vec4(max(aux.r,0.5+0.5/sqrt(1.0+dot(vG,vG))),0.5,0.5,0.0), vCover);
+#endif
   float bump = mask.a;
   float forest = aux.a;
   float wild = (1.0-groomed);
@@ -337,6 +363,8 @@ void main(){
       float wood = smoothstep(th-0.012,th+0.02,w)*smoothstep(0.0,0.2,want)*(1.0-rock*0.75);
       // Stands are open near their edge and close up inside.
       wood *= smoothstep(0.10,0.34,g.y+smoothstep(0.0,0.10,w-th)*0.30);
+      // Painted crowns are for the distance only.
+      wood *= smoothstep(180.0,480.0,dist);
       if (wood > 0.0){
         // Dark needles, snow on the boughs, and the shade between the crowns.
         float white = smoothstep(0.35,0.95,g.x)*(0.55+0.5*smoothstep(-900.0,0.0,-below))+0.10*(nz.r-0.3);
@@ -452,6 +480,7 @@ void main(){
 
 export class SnowMaterial {
   readonly material: RawShaderMaterial;
+  readonly bank: RawShaderMaterial;
   readonly caster: RawShaderMaterial;
   readonly own = {
     uSnow: { value: new Vector4(0.1, 0.35, 0.35, 0) },
@@ -467,6 +496,7 @@ export class SnowMaterial {
     if (glints) defines.GLINTS = 1;
     if (debug) defines.DEBUG_VIEW = debug;
     this.material = new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: TERRAIN_VERT, fragmentShader: FRAG, defines });
+    this.bank = new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: BANK_VERT, fragmentShader: FRAG, defines: { ...defines, BANK: 1 } });
     this.caster = new RawShaderMaterial({
       glslVersion: GLSL3,
       uniforms: u,

@@ -37,13 +37,17 @@ const CELL = 8;
 const BUCKETS = 1 << 16;
 const BATCH = 6144;
 const SKI_HALF = 0.045;
+/** Print of a ski that stands, from tail to tip: share of the length, of the width and of the depth. */
+const STOOD = [[-0.02, 0.35, 0], [0.05, 1, 0.9], [0.45, 0.95, 1], [0.82, 1.05, 0.85], [0.95, 0.75, 0.35], [1.02, 0.2, 0]] as const;
+/** Half length and half width of the sole of a ski boot, metres. */
+const SOLE = [0.157, 0.05] as const;
 
 const VERT = /* glsl */ `${PRECISION}
 in vec2 position;
 in vec4 i0; // piece: end points A.xz, B.xz        rect: min, max         well: centre, radius, depth
 in vec4 i1; // lateral vectors at A and B, length = half width
 in vec4 i2; // depth A, depth B, margin, type (0 piece, 1 rect, 2 well) + skid * 0.99
-in vec4 i3; // torus copy, arc length at A, flags (1 thrown to the right, 2 no left rim, 4 no right rim) + offset from the middle of both skis, loose snow depth
+in vec4 i3; // torus copy, arc length at A, flags (1 thrown to the right, 2 no left rim, 4 no right rim, 8 boot print) + offset from the middle of both skis, loose snow depth
 uniform float uSize, uTexel;
 out vec2 vP;
 out vec4 vA;
@@ -71,10 +75,12 @@ void main(){
     vec2 along = i0.zw-i0.xy;
     float len = max(length(along),1e-4);
     // A sliver of overlap hides hairlines between pieces.
-    p = mix(i0.xy,i0.zw,t) + lat/max(hw,1e-4)*(position.x*ext) + along/len*(position.y*uTexel*0.5);
+    // A print also has a rim at the toe and the heel.
+    float over = mod(floor(i3.z*0.125),2.0) == 1.0 ? i2.z+uTexel : uTexel*0.5;
+    p = mix(i0.xy,i0.zw,t) + lat/max(hw,1e-4)*(position.x*ext) + along/len*(position.y*over);
     mid = 0.5*(i0.xy+i0.zw);
     vA = vec4(position.x*ext, drawn, mix(i2.x,i2.y,t), hw/drawn);
-    vB = vec4(i3.y+t*len, i3.z, skid, i3.w);
+    vB = vec4(i3.y+t*len+(over > uTexel*0.5 ? position.y*over : 0.0), i3.z, skid, i3.w);
   }
   vP = p;
   // Torus tile of the middle, plus the copy index for pieces that cross a seam.
@@ -115,16 +121,41 @@ void main(){
   int flags = int(vB.y);
   float xs = vA.x+(fract(vB.y)-0.5)*4.0;
   float s = vB.x, side = (flags&1) == 1 ? 1.0 : -1.0, skid = vB.z, loose = vB.w;
+  if ((flags&8) != 0){
+    // Sole of a ski boot: broad at the ball, narrow at the waist, round at both ends. s runs from the heel to the toe.
+    float y = s-0.157, soft = clamp(loose*4.0,0.0,1.0);
+    float w = 0.037+0.012*smoothstep(-0.03,0.07,y)-0.006*exp(-pow((y+0.03)/0.035,2.0));
+    float crumble = (n2(vP*41.0)*0.55+n2(vP*97.0)*0.3)*mix(0.006,0.016,soft)*step(uTexel,0.03);
+    vec2 q = abs(vec2(x,y))-vec2(w,0.157)+0.034;
+    float sd = length(max(q,0.0))+min(max(q.x,q.y),0.0)-0.034+crumble;
+    float wall = max(uTexel*0.8, mix(0.007,0.02+0.12*depth,soft));
+    float inside = smoothstep(wall,-wall,sd);
+    // The weight rolls over the ball of the foot; the arch hardly touches firm snow.
+    float press = 0.86+0.2*smoothstep(-0.02,0.12,y)-0.22*(1.0-soft)*exp(-pow((y+0.025)/0.03,2.0));
+    float bed = -depth*press+0.0022*n2(vP*60.0)*step(uTexel,0.03);
+    float rw = 0.014+0.2*depth, r = (sd-rw*0.9)/rw;
+    float rim = exp(-r*r)*(1.0-inside)*smoothstep(rw*3.4,rw*2.0,sd);
+    float heap = depth*mix(0.12,0.3,soft)*(0.6+0.5*n2(vP*31.0)+0.3*n2(vP*13.0));
+    float cover = clamp(rim*1.4,0.0,1.0);
+    outColor = vec4(bed*inside+heap*rim*cover, 0.6*inside+0.3*rim*cover, 0.0, inside+cover*(1.0-inside))*thin;
+    return;
+  }
   bool open = x > 0.0 ? (flags&4) == 0 : (flags&2) == 0;
-  float soft = clamp(loose*4.0,0.0,1.0);
+  float soft = clamp(loose*8.0,0.0,1.0);
   float ax = abs(x);
-  float e = max(uTexel*0.8, mix(0.008,0.035,soft));
+  // Where the ski swept sideways through loose snow, the walls slide to their angle of repose.
+  float swept = soft*smoothstep(0.1,0.6,skid);
+  float e = max(uTexel*0.8, mix(mix(0.008,0.035,soft), 0.55*depth+0.02, swept));
   // Broken, crumbling borders: strong in hard skidded snow, gentle in powder.
   float ragged = (n1(s*(9.0-7.0*soft)+side*17.0)*0.5+n1(s*31.0)*mix(0.5,0.12,soft))*mix(0.26,0.13,soft)*min(hw,0.12)*step(uTexel,0.03);
+  ragged += swept*(0.09*n2(vP*1.9)+0.05*n2(vP*5.3)+0.5*e);
   float inside = smoothstep(hw+e, hw-e, ax+ragged);
   // Edge trench: deepest at the biting side, flat when the ski is flat or skidding.
   float cut = mix(0.5+0.5*x*side/hw, 1.0, max(skid,soft));
   float h = -depth*mix(0.35+0.65*clamp(cut,0.0,1.0),1.0,soft);
+  // Part of the thrown snow falls back in, most of it along the walls.
+  float back = 0.3+0.28*n2(vP*2.3)+0.14*n2(vP*7.0)+0.05*n2(vP*19.0)*step(uTexel,0.03);
+  h *= 1.0-swept*clamp(back+0.35*smoothstep(0.45,1.0,ax/hw),0.0,0.8);
   // Brushed streaks along the travel direction of a skidding edge.
   float fine = step(uTexel,0.03);
   h += skid*(1.0-soft)*0.006*(n1(xs*55.0+s*0.25)+0.6*n1(xs*130.0+7.0+s*0.4))*fine;
@@ -154,6 +185,8 @@ interface SkiMemory {
   depth: number;
   s: number;
   side: number;
+  /** A ski that was put down and has not run since: its ends, its half width across, sinkage and loose snow. */
+  stood: Float64Array | null;
 }
 
 interface Level {
@@ -292,7 +325,7 @@ export class Tracks {
   add(id: number, ski: SkiState): void {
     let m = this.skis.get(id);
     if (!m) {
-      m = { active: false, px: 0, pz: 0, x: 0, z: 0, lx: 0, lz: 0, depth: 0, s: 0, side: 1 };
+      m = { active: false, px: 0, pz: 0, x: 0, z: 0, lx: 0, lz: 0, depth: 0, s: 0, side: 1, stood: null };
       this.skis.set(id, m);
     }
     const px = ski.pos.x;
@@ -301,14 +334,19 @@ export class Tracks {
     const dz = pz - m.pz;
     const dist = Math.hypot(dx, dz);
     if (!ski.contact || ski.load < 5) {
+      if (ski.lifted) this.leave(m);
       // A chattering ski leaves one rough band, not a row of separate prints.
       if (dist > 1.3 || ski.lifted) m.active = false;
       return;
     }
     const far = Math.hypot(px - this.focusX, pz - this.focusZ);
     const step = far < 40 ? 0.3 : far < 160 ? 0.8 : 1.6;
-    if (m.active && dist < step) return;
+    if (m.active && dist < step) {
+      if (m.stood) this.stand(m, ski);
+      return;
+    }
     const jump = !m.active || dist > 6;
+    this.leave(m);
 
     const tx = jump ? ski.fwd.x : dx / dist;
     const tz = jump ? ski.fwd.z : dz / dist;
@@ -359,6 +397,8 @@ export class Tracks {
     }
     if (jump) {
       m.s = ((id >> 1) * 7.31) % 50;
+      m.stood = new Float64Array(8);
+      this.stand(m, ski);
     } else {
       this.push(m.x, m.z, cx, cz, m.lx, m.lz, lx, lz, m.depth, d, skid, flags, loose, m.s);
       m.s = (m.s + dist) % 400;
@@ -372,6 +412,59 @@ export class Tracks {
     m.lz = lz;
     m.depth = d;
     m.side = side;
+  }
+
+  /** Remembers where a ski stands; the deepest state counts. */
+  private stand(m: SkiMemory, ski: SkiState): void {
+    const seg = ski.segments, w = m.stood!, last = Math.floor(seg.length / SEG_STRIDE - 1) * SEG_STRIDE;
+    let load = 0, depth = 0, groomed = 0;
+    for (let o = 0; o <= last; o += SEG_STRIDE) {
+      const f = seg[o + 4];
+      if (f <= 1) continue;
+      load += f;
+      depth += seg[o + 3] * f;
+      groomed += seg[o + 6] * f;
+    }
+    if (load <= 0 || depth / load < w[6]) return;
+    depth /= load;
+    groomed /= load;
+    const dx = seg[last] - seg[0], dz = seg[last + 2] - seg[2], l = Math.hypot(dx, dz) || 1;
+    const edge = Math.min(1.35, Math.abs(ski.edge));
+    const half = groomed > 0.5 ? Math.min(SKI_HALF, Math.max(0.012, (0.5 * Math.max(depth, 0.004)) / Math.max(0.12, Math.tan(edge)))) : SKI_HALF + 0.015;
+    w[0] = seg[0];
+    w[1] = seg[2];
+    w[2] = seg[last];
+    w[3] = seg[last + 2];
+    w[4] = (-dz / l) * half;
+    w[5] = (dx / l) * half;
+    w[6] = Math.max(0.004 + 0.01 * Math.min(1, edge), depth);
+    w[7] = Math.max(0, 1 - groomed) * Math.max(0.05, depth);
+  }
+
+  /** The print of a ski that is lifted or starts to run from where it stood. */
+  private leave(m: SkiMemory): void {
+    const w = m.stood;
+    if (!w) return;
+    m.stood = null;
+    if (w[6] <= 0) return;
+    /* The tail runs out short, the shovel long and shallow. */
+    const flags = (m.side > 0 ? 1 : 0) + 0.5;
+    for (let i = 1; i < STOOD.length; i++) {
+      const [a, wa, da] = STOOD[i - 1], [b, wb, db] = STOOD[i];
+      this.push(
+        w[0] + (w[2] - w[0]) * a, w[1] + (w[3] - w[1]) * a, w[0] + (w[2] - w[0]) * b, w[1] + (w[3] - w[1]) * b,
+        w[4] * wa, w[5] * wa, w[4] * wb, w[5] * wb, w[6] * da, w[6] * db, 0, flags, w[7], m.s + a * 1.7,
+      );
+    }
+  }
+
+  /** The print of a ski boot with its middle at x, z and the toe towards fx, fz (unit vector). */
+  print(x: number, z: number, fx: number, fz: number, depth: number, groomed: number): void {
+    const [l, w] = SOLE;
+    const rx = -fz * w;
+    const rz = fx * w;
+    const loose = Math.max(0, 1 - groomed) * Math.max(0.05, depth);
+    this.push(x - fx * l, z - fz * l, x + fx * l, z + fz * l, rx, rz, rx, rz, depth, depth, 0, 8.5, loose, 0);
   }
 
   private push(

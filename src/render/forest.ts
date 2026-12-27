@@ -29,13 +29,15 @@ import type { Shared } from './shared';
 import type { WellSource } from './tracks';
 import { AZIMUTHS, bakeMaterial, cardCaster, cardMaterial, ELEVATIONS, meshCaster, meshMaterial } from './tree-material';
 import { buildTree, TREES } from './tree-mesh';
+import { treeHeight, treeSeed, treeVariant } from './tree-outline';
 
 /** Floats per tree: x, y, z, height, and yaw, variant, tint, width packed into one exact integer. */
 const STRIDE = 5;
 const CELL = 64;
+/** Trees that can swing at the same time; the same number stands in the vertex shader. */
+const KNOCKS = 4;
 /** Impostor chunks across the core. */
 const CHUNKS = 6;
-const LARCH = TREES.length - 1;
 
 interface Lod {
   geometry: InstancedBufferGeometry;
@@ -86,6 +88,9 @@ export class Forest {
   private readonly mid: Lod[] = [];
   private readonly cast: Lod[] = [];
   private readonly shape = TREES.map(() => new Vector2(1, 0.2));
+  /** Trees that somebody rides into: foot (x, z) and present push of the boughs, m. */
+  private readonly knocks = Array.from({ length: KNOCKS }, () => new Vector4());
+  private readonly swings = Array.from({ length: KNOCKS }, () => ({ vx: 0, vz: 0, lx: 0, lz: 0, on: false }));
   private readonly materials: RawShaderMaterial[] = [];
   private readonly geometries: BufferGeometry[] = [];
   private sheetC!: WebGLArrayRenderTarget;
@@ -108,6 +113,8 @@ export class Forest {
       tTreeC: { value: maps.color },
       tTreeN: { value: maps.normal },
       uTreeSnow: { value: 0.78 },
+      uFocus: { value: new Vector4() },
+      uKnock: { value: this.knocks },
       uShape: { value: this.shape },
       uNear: { value: new Vector2(this.tMid, this.tMid * 0.16) },
       tCardC: { value: null },
@@ -248,26 +255,59 @@ export class Forest {
       const o = cursor[cellOf(i)]++ * STRIDE;
       const x = src[i * 4];
       const z = src[i * 4 + 1];
-      const h = Math.max(1.5, src[i * 4 + 2]);
-      const s = Math.floor(src[i * 4 + 3] * 65535) >>> 0;
-      const a = hash(s + i * 7919);
+      const h = treeHeight(src[i * 4 + 2]);
+      const a = treeSeed(src[i * 4 + 3], i);
       const y = terrain.height(x, z);
       t[o] = x;
       t[o + 1] = y - 0.05;
       t[o + 2] = z;
       t[o + 3] = h;
-      // Larch grows in patches and gains ground towards the tree line.
-      const alt = baseAltitude + y;
-      const patch = Math.sin(x * 0.0091 + 1.7) * Math.sin(z * 0.0077 - 0.6) + Math.sin(x * 0.031 + z * 0.023) * 0.35;
-      const larch = 0.05 + 0.25 * Math.max(0, patch) * Math.min(1, Math.max(0.15, (alt - 1100) / 700));
-      const pick = (a & 1023) / 1023;
-      let v = h < 9 ? 0 : pick < 0.36 ? 1 : pick < 0.72 ? 2 : 3;
-      if (h > 21 && v === 1) v = 2;
-      if (h > 6 && ((a >>> 10) & 1023) / 1023 < larch) v = LARCH;
+      const v = treeVariant(a, x, z, h, baseAltitude + y);
       t[o + 4] = ((a >>> 20) & 63) + 64 * v + 512 * ((a >>> 7) & 63) + 32768 * ((a >>> 13) & 63);
     }
     this.makeChunks();
     this.castX = NaN;
+  }
+
+  /**
+   * Pushes the boughs of the tree at (x, z) towards (px, pz), m; called again while the push lasts.
+   * Afterwards they swing back.
+   */
+  knock(x: number, z: number, px: number, pz: number): void {
+    let k = this.knocks.findIndex((q) => Math.abs(q.x - x) + Math.abs(q.y - z) < 0.2);
+    if (k < 0) k = this.swings.findIndex((q) => !q.on);
+    if (k < 0) return;
+    const s = this.swings[k];
+    this.knocks[k].x = x;
+    this.knocks[k].y = z;
+    s.lx = px;
+    s.lz = pz;
+    s.on = true;
+  }
+
+  /** Boughs follow the push and swing out at 1.6 Hz with a damping ratio of 0.12. */
+  swing(dt: number): void {
+    const w = 2 * Math.PI * 1.6;
+    for (let k = 0; k < KNOCKS; k++) {
+      const s = this.swings[k];
+      if (!s.on) continue;
+      const q = this.knocks[k];
+      const pushed = s.lx !== 0 || s.lz !== 0;
+      const damp = pushed ? 1.1 : 0.12;
+      for (let left = Math.min(dt, 0.1); left > 1e-5; left -= 1 / 120) {
+        const h = Math.min(left, 1 / 120);
+        s.vx += (w * w * (s.lx - q.z) - 2 * damp * w * s.vx) * h;
+        s.vz += (w * w * (s.lz - q.w) - 2 * damp * w * s.vz) * h;
+        q.z += s.vx * h;
+        q.w += s.vz * h;
+      }
+      s.lx = s.lz = 0;
+      if (Math.abs(q.z) + Math.abs(q.w) + (Math.abs(s.vx) + Math.abs(s.vz)) / w < 0.004) {
+        q.set(0, -1e6, 0, 0);
+        s.vx = s.vz = 0;
+        s.on = false;
+      }
+    }
   }
 
   private makeChunks(): void {
@@ -407,12 +447,6 @@ export class Forest {
     this.sheetC.dispose();
     this.sheetN.dispose();
   }
-}
-
-function hash(i: number): number {
-  let h = Math.imul(i ^ 0x5bd1e995, 0x27d4eb2d);
-  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
-  return (h ^ (h >>> 13)) >>> 0;
 }
 
 function attach(g: InstancedBufferGeometry, b: InstancedInterleavedBuffer): void {

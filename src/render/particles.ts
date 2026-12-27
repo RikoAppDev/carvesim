@@ -141,6 +141,7 @@ const PUFF_VERT = /* glsl */ `${HEAD}
 in vec4 aPos;
 in vec4 aVel;
 in vec4 aSize;
+uniform vec3 uFocus;
 flat out vec2 vProj;
 out vec2 vSt;
 flat out vec4 vRot;
@@ -163,6 +164,10 @@ void main(){
   float sun = sunTap(rel,0.5);
   // The camera of a pursuer flies through the cloud; it must not blind the player.
   float near = smoothstep(0.6,3.4,dist)*smoothstep(0.25*R+0.15,1.1*R+0.7,dist);
+  // Nor may it hide the skier: what drifts between the camera and the body is thinner.
+  float along = dot(rel,uFocus)/max(dot(uFocus,uFocus),0.01);
+  float aside = length(rel-uFocus*along)-0.4*R;
+  near *= 1.0-0.7*(1.0-smoothstep(0.3,1.3,aside))*(1.0-smoothstep(1.0,1.15,along));
   if (near <= 0.0){ gl_Position = vec4(0.0,0.0,2.0,1.0); return; }
   // The mass stays the same while the cloud widens.
   float thin = pow(aSize.x/R,0.95);
@@ -289,6 +294,8 @@ export class Particles {
     uCamVel: { value: new Vector3() },
     /** Opacity, fall speed factor, size factor. */
     uFall: { value: { x: 0, y: 1, z: 1, w: 0 } },
+    /** From the camera to the player. */
+    uFocus: { value: new Vector3() },
   };
   private readonly queue: { ski: SkiState; vx: number; vy: number; vz: number }[] = [];
   private queued = 0;
@@ -439,8 +446,8 @@ export class Particles {
     const rate = (this.q.sprayEvents / 12) * Math.sqrt(strength);
     let k = Math.floor(rate * dt + this.rnd());
     const amount = Math.min(1.6, 0.25 + flow / Math.sqrt(strength));
-    // A slow stop pushes clumps aside; powder only hangs in the air after a fast one.
-    const airy = 0.16 + 0.5 * clamp01((speed - 4) / 14);
+    // A slow stop pushes clumps aside; powder only hangs in the air after a fast one, as the energy to lift it grows with the square of the speed.
+    const airy = 0.05 + 0.61 * clamp01((speed - 4) / 14) ** 1.4;
     while (k-- > 0) {
       const pick = this.rnd() * flow;
       let i = 0;
@@ -517,6 +524,23 @@ export class Particles {
     advance(g, t + life);
   }
 
+  /** Snow that slides off boughs: clumps that drop and powder that is dragged down with them. */
+  shed(x: number, y: number, z: number, spread: number, amount: number): void {
+    const n = 3 + Math.floor(amount * 13);
+    for (let i = 0; i < n; i++) {
+      const a = this.rnd() * 6.2832;
+      const r = spread * Math.sqrt(this.rnd());
+      const px = x + Math.cos(a) * r;
+      const pz = z + Math.sin(a) * r;
+      const py = y + (this.rnd() - 0.4) * 1.3;
+      const vx = Math.cos(a) * 0.5;
+      const vz = Math.sin(a) * 0.5;
+      this.throwSnow(px, py, pz, this.time, vx, -1.2 - 1.4 * this.rnd(), vz, 0.7 + 0.9 * amount, 0.35);
+      if (i % 2 === 0)
+        this.puff(px, py, pz, this.time, vx * 0.5, -2.2 - 1.2 * this.rnd(), vz * 0.5, 0.7 + 0.7 * this.rnd(), 0.07 + 0.06 * this.rnd(), 0.28 + 0.34 * this.rnd() * (0.5 + amount), 0.3 + 0.4 * amount, 1);
+    }
+  }
+
   /** Wind lifts loose snow where the ground falls away behind an edge. */
   drift(terrain: Terrain, x: number, z: number, dirX: number, dirZ: number, dt: number): void {
     const w = this.wind;
@@ -545,8 +569,9 @@ export class Particles {
   }
 
   /** Uploads new particles and decides what is drawn. Before the main pass. */
-  prepare(camera: PerspectiveCamera, dt: number): void {
+  prepare(camera: PerspectiveCamera, dt: number, focus: V3): void {
     const e = camera.matrixWorld.elements;
+    this.own.uFocus.value.set(focus.x - e[12], focus.y - e[13], focus.z - e[14]);
     const c = this.lastCam;
     const v = this.own.uCamVel.value;
     if (dt > 0) {
