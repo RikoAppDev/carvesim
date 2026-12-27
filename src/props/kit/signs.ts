@@ -12,6 +12,25 @@ interface Rect {
 export const FONT = '"Zjazd Sans", "Helvetica Neue", Arial, sans-serif';
 const PROBE = '600 20px "Zjazd Sans"';
 
+const QUAD = [0, 1, 2, 0, 2, 3] as const;
+/** Coordinates of a label on both sides of a pole. */
+export const DISC_FLOATS = 36;
+
+export function writeDisc(e: ArrayLike<number>, y: number, d: number, half: number, pos: { [i: number]: number }, nor: { [i: number]: number }, o: number): void {
+  for (let s = 1; s >= -1; s -= 2) {
+    const z = s * d;
+    for (let q = 0; q < 6; q++) {
+      const i = QUAD[q];
+      const px = (i === 0 || i === 3 ? -1 : 1) * s * half;
+      const py = y + (i < 2 ? -1 : 1) * half;
+      for (let k = 0; k < 3; k++) {
+        pos[o] = e[k] * px + e[4 + k] * py + e[8 + k] * z + e[12 + k];
+        nor[o++] = e[8 + k] * s;
+      }
+    }
+  }
+}
+
 /** Text and pictures on boards: one texture, one mesh. */
 export class SignSheet {
   readonly canvas: HTMLCanvasElement;
@@ -103,21 +122,13 @@ export class SignSheet {
     }
   }
 
-  /** Square label in the frame of `m`, on both sides of a pole: centre at height y, `d` from the axis. */
-  disc(r: Rect, m: Matrix4, y: number, d: number, half: number) {
-    const e = m.elements;
-    for (const s of [1, -1]) {
-      const z = s * d;
-      for (const i of [0, 1, 2, 0, 2, 3]) {
-        const a = i === 0 || i === 3 ? -1 : 1;
-        const b = i < 2 ? -1 : 1;
-        const px = a * s * half;
-        const py = y + b * half;
-        this.pos.push(e[0] * px + e[4] * py + e[8] * z + e[12], e[1] * px + e[5] * py + e[9] * z + e[13], e[2] * px + e[6] * py + e[10] * z + e[14]);
-        this.nor.push(e[8] * s, e[9] * s, e[10] * s);
-        this.uv.push(a < 0 ? r.u0 : r.u1, b < 0 ? r.v0 : r.v1);
-      }
-    }
+  /** Square label in the frame of `m`, on both sides of a pole: centre at height y, `d` from the axis. Returns its first vertex. */
+  disc(r: Rect, m: Matrix4, y: number, d: number, half: number): number {
+    const first = this.pos.length;
+    writeDisc(m.elements, y, d, half, this.pos, this.nor, first);
+    for (let s = 0; s < 2; s++)
+      for (const i of QUAD) this.uv.push(i === 0 || i === 3 ? r.u0 : r.u1, i < 2 ? r.v0 : r.v1);
+    return first / 3;
   }
 
   material(patch?: Patch): MeshStandardMaterial {

@@ -5,7 +5,7 @@ import type { Terrain } from '../world/terrain';
 import { earcut, Geo, MATS, type Mat } from './kit/geo';
 import type { View } from './kit/pool';
 import { fitText, SignSheet } from './kit/signs';
-import { area, boundingBox, clean, half, hash, offset, random, splitAtAxis, type P2 } from './plan';
+import { half, hash, offset, plan, random, splitAtAxis, type P2 } from './plan';
 
 const SHADOW_LAYER = 1;
 /** Storey height, equal to the window cell of the facade shader. */
@@ -524,19 +524,9 @@ export class Buildings {
   private readonly source: Uint16Array | Uint32Array;
 
   private build(g: Geo, b: Building, i: number, terrain: Terrain, signs: SignSheet, shell: number[]) {
-    let poly = clean(Array.from({ length: b.poly.length / 2 }, (_, k) => [b.poly[k * 2], -b.poly[k * 2 + 1]] as P2));
-    if (poly.length < 3) return;
-    const A = area(poly);
-    if (A < 6) return;
-    const box = boundingBox(poly);
-    const boxed = A / (4 * box.a * box.b);
-    // Local frame: x along the ridge.
-    poly = poly.map(([x, w]) => {
-      const dx = x - box.cx;
-      const dw = w - box.cy;
-      return [dx * box.ux + dw * box.uy, -dx * box.uy + dw * box.ux] as P2;
-    });
-    if (boxed > 0.88) poly = [[-box.a, -box.b], [box.a, -box.b], [box.a, box.b], [-box.a, box.b]];
+    const shape = plan(b.poly);
+    if (!shape) return;
+    const { poly, box, area: A } = shape;
     const seed = random(hash(`${Math.round(b.poly[0] * 10)},${Math.round(b.poly[1] * 10)}`));
     const wx = (x: number, w: number) => box.cx + x * box.ux - w * box.uy;
     const wz = (x: number, w: number) => -(box.cy + x * box.uy + w * box.ux);

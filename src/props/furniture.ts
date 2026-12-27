@@ -1,10 +1,13 @@
 import { Euler, Matrix4 } from 'three';
 import type { Difficulty, Lift, Piste, Resort } from '../core/types';
+import { inCorral, makeCorral, type Corral } from '../lifts/corral';
 import { inZone, type StationZone } from '../lifts/layout';
-import type { Terrain } from '../world/terrain';
+import type { Slope } from '../game/ground';
+import type { Bodies } from './bodies';
 import { Geo, MATS, type Mat } from './kit/geo';
 import type { Pool } from './kit/pool';
 import { fitText, FONT, type SignSheet } from './kit/signs';
+import { DISC, type Markers } from './markers';
 import { hash, inside } from './plan';
 
 export const PISTE_COLOR: Record<Difficulty, string> = {
@@ -135,7 +138,11 @@ interface Side {
 export class Placer {
   private readonly lines = new Map<Piste, { x: number; z: number; dx: number; dz: number; s: number }[]>();
 
-  constructor(private readonly resort: Resort, private readonly terrain: Terrain, private readonly zones: StationZone[]) {}
+  private readonly queues: Corral[];
+
+  constructor(private readonly resort: Resort, private readonly terrain: Slope, private readonly zones: StationZone[]) {
+    this.queues = zones.filter((z) => !z.top).map((z) => makeCorral(z, 6, 1000));
+  }
 
   /** Centre line resampled every 5 m with smoothed directions. */
   path(p: Piste) {
@@ -190,6 +197,7 @@ export class Placer {
 
   blocked(x: number, z: number, margin = 2): boolean {
     for (const q of this.zones) if (Math.abs(q.x - x) < 70 && Math.abs(q.z - z) < 70 && inZone(q, x, z, margin)) return true;
+    for (const c of this.queues) if (Math.abs(c.x - x) < 40 && Math.abs(c.z - z) < 40 && inCorral(c, x, z)) return true;
     for (const b of this.resort.meta.buildings) if (Math.abs(b.poly[0] - x) < 60 && Math.abs(b.poly[1] - z) < 60 && inside(b.poly, x, z)) return true;
     return false;
   }
@@ -212,11 +220,10 @@ export class Placer {
 
 const shortName = (p: Piste) => p.ref ?? '';
 
-export function placeMarkers(resort: Resort, terrain: Terrain, place: Placer, pool: Pool, signs: SignSheet): number {
+export function placeMarkers(resort: Resort, terrain: Slope, place: Placer, pool: Pool, signs: SignSheet, markers: Markers): void {
   const m = new Matrix4();
   // One marker per spot even where two pistes share an edge.
   const used = new Set<number>();
-  let count = 0;
   for (const p of resort.meta.pistes) {
     const color = PISTE_COLOR[p.difficulty];
     const text = shortName(p);
@@ -251,13 +258,11 @@ export function placeMarkers(resort: Resort, terrain: Terrain, place: Placer, po
         const lean = ((h & 255) / 255 - 0.5) * 0.09;
         const lean2 = (((h >> 8) & 255) / 255 - 0.5) * 0.09;
         m.makeRotationFromEuler(eulerOf(lean, yaw, lean2)).setPosition(e.x, y, e.z);
-        pool.add(m, lin(color, 0), lin(color, 1), lin(color, 2), side > 0 ? 1 : 0);
-        count++;
-        if (r) signs.disc(r, m, 1.55, 0.038, 0.19);
+        const slot = pool.add(m, lin(color, 0), lin(color, 1), lin(color, 2), side > 0 ? 1 : 0);
+        markers.add(m, slot, r ? signs.disc(r, m, DISC.y, DISC.d, DISC.half) : -1);
       }
     }
   }
-  return count;
 }
 
 const EU = new Euler();
@@ -266,7 +271,7 @@ const eulerOf = (x: number, y: number, z: number) => EU.set(x, y, z, 'YXZ');
 const SIGN_WOOD: Mat = { ...MATS.timber, color: 0x7a5a3c, snow: 0.35 };
 
 /** Direction boards: one arrow per piste that can be reached from here. */
-export function placeSigns(resort: Resort, terrain: Terrain, place: Placer, g: Geo, signs: SignSheet): number {
+export function placeSigns(resort: Resort, terrain: Slope, place: Placer, g: Geo, signs: SignSheet, bodies: Bodies): number {
   const pistes = resort.meta.pistes;
   let posts = 0;
   const done: { x: number; z: number }[] = [];
@@ -302,13 +307,19 @@ export function placeSigns(resort: Resort, terrain: Terrain, place: Placer, g: G
     const H = 0.34;
     const n = Math.min(5, list.length);
     const top = 1.5 + n * (H + 0.06);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
     for (const s of [-1, 1]) {
       g.use(SIGN_WOOD);
       const x = s * 0.62;
       const dy = terrain.height(e.x + Math.cos(yaw) * x, e.z - Math.sin(yaw) * x) - y;
+      bodies.post(e.x + rx * x, e.z + rz * x, 0.05, 0, top + 0.12 - dy);
       g.cyl([x, dy - 0.7, 0], [x, top + 0.12, 0], 0.052, 0.048, 9);
       g.snowCap(x, top + 0.11, 0, 0.1, 0.1, 0.1, 0.015, 2);
     }
+    // The boards stand 7 cm in front of the posts, the lowest edge at the height of a head.
+    const [mx, mz] = [e.x + Math.sin(yaw) * 0.07, e.z + Math.cos(yaw) * 0.07];
+    bodies.bar(mx + rx * W * 0.5, mz + rz * W * 0.5, mx - rx * W * 0.5, mz - rz * W * 0.5, 0.02, top - 0.18 - (n - 1) * (H + 0.06) - H / 2, top + 0.1);
     for (let i = 0; i < n; i++) {
       const it = list[i];
       const c = PISTE_COLOR[it.p.difficulty];
@@ -345,6 +356,9 @@ export function placeSigns(resort: Resort, terrain: Terrain, place: Placer, g: G
     });
     g.push().move(e.x, y, e.z).ry(yaw);
     g.use(MATS.galvanised).cyl([0, FOOT, 0], [0, 2.5, 0], 0.03, 0.03, 8);
+    bodies.post(e.x, e.z, 0.03, 0, 2.5);
+    const [mx, mz] = [e.x + Math.sin(yaw) * 0.045, e.z + Math.cos(yaw) * 0.045];
+    bodies.bar(mx + Math.cos(yaw) * 0.52, mz - Math.sin(yaw) * 0.52, mx - Math.cos(yaw) * 0.52, mz + Math.sin(yaw) * 0.52, 0.02, 1.31, 1.59);
     g.use({ ...MATS.white, snow: 0.2 }).box(0, 1.45, 0.045, 1.05, 0.27, 0.02);
     g.pop();
     const X = e.x + Math.sin(yaw) * 0.058;
@@ -410,9 +424,10 @@ function warning(c: CanvasRenderingContext2D, w: number, h: number) {
 }
 
 /** Lances along one side of the main pistes, every fifth place a fan gun. */
-export function placeSnowmaking(resort: Resort, terrain: Terrain, place: Placer, pools: FurniturePools, solids: number[]): number {
+export function placeSnowmaking(resort: Resort, terrain: Slope, place: Placer, pools: FurniturePools, bodies: Bodies): number {
   const m = new Matrix4();
   const spots: { x: number; z: number }[] = [];
+  const snow = (x: number, z: number) => terrain.height(x, z);
   let count = 0;
   for (const p of resort.meta.pistes) {
     if (!p.groomed || p.length < 700 || p.difficulty === 'freeride' || p.difficulty === 'expert') continue;
@@ -430,9 +445,33 @@ export function placeSnowmaking(resort: Resort, terrain: Terrain, place: Placer,
       const fan = k++ % 5 === 0;
       const tx = nx + e.dx * (fan ? 0.8 : 0.3);
       const tz = nz + e.dz * (fan ? 0.8 : 0.3);
-      m.makeRotationY(Math.atan2(-tx, -tz)).setPosition(e.x, y, e.z);
+      const yaw = Math.atan2(-tx, -tz);
+      m.makeRotationY(yaw).setPosition(e.x, y, e.z);
       (fan ? pools.gun : pools.lance).add(m);
-      solids.push(e.x, e.z, fan ? 0.34 : 0.16);
+      const [ux, uz] = [Math.cos(yaw), -Math.sin(yaw)];
+      if (fan) {
+        bodies.post(e.x, e.z, 0.32, 0, 1.3, true);
+        bodies.post(e.x, e.z, 0.12, 0, 3);
+        // Control cabinet on the tower.
+        const cx = e.x + ux * 0.34;
+        const cz = e.z + uz * 0.34;
+        const up = y - snow(cx, cz);
+        bodies.box(cx, cz, ux, uz, 0.42, 0.34, up + 1.24, up + 2.08, false, snow);
+      } else {
+        bodies.post(e.x, e.z, 0.075, 0, 9);
+        // Hydrant box beside the mast, with the snow on it; it stands on the level of the mast.
+        const hx = e.x + ux * 0.55 - uz * 0.25;
+        const hz = e.z + uz * 0.55 + ux * 0.25;
+        bodies.box(hx, hz, ux, uz, 0.5, 0.42, 0, y + 1.33 - snow(hx, hz), false, snow);
+        // Hose between the box and the mast.
+        const [ex, ez] = [e.x + ux * 0.2 - uz * 0.21, e.z + uz * 0.2 + ux * 0.21];
+        bodies.post(ex, ez, 0.05, 0, Math.max(0, y + 0.5 - snow(ex, ez)));
+        // The lower end of the leaning pipe and the hose that loops out of the mast above it.
+        for (const [from, to, out, r] of [[0.6, 0.95, 0.26, 0.045], [0.95, 1.2, 0.15, 0.045], [1.2, 1.4, 0.2, 0.02], [1.4, 1.7, 0.33, 0.02], [1.7, 1.95, 0.18, 0.02], [1.85, 2, -0.15, 0.045], [2, 2.2, -0.2, 0.045], [2.2, 2.4, -0.26, 0.045], [2.4, 2.6, -0.32, 0.045]]) {
+          const up = y - snow(e.x - uz * out * 0.5, e.z + ux * out * 0.5);
+          if (up + from < 1.9) bodies.bar(e.x, e.z, e.x - uz * out, e.z + ux * out, r, up + from, up + to);
+        }
+      }
       count++;
     }
   }
@@ -440,7 +479,7 @@ export function placeSnowmaking(resort: Resort, terrain: Terrain, place: Placer,
 }
 
 /** Panorama board with relief, pistes and lifts at the busiest bottom stations. */
-export function placeMaps(resort: Resort, terrain: Terrain, place: Placer, g: Geo, signs: SignSheet, zones: StationZone[]): number {
+export function placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo, signs: SignSheet, zones: StationZone[], bodies: Bodies): number {
   const rank = (l: Lift) => (l.type === 'gondola' || l.type === 'cable_car' ? 2 : l.type === 'chair_lift' ? 1 : 0);
   const lifts = resort.meta.lifts
     .map((l, i) => ({ l, i }))
@@ -464,7 +503,9 @@ export function placeMaps(resort: Resort, terrain: Terrain, place: Placer, g: Ge
       for (const s of [-1, 1]) {
         const dy = terrain.height(x + Math.cos(yaw) * s * 1.95, q - Math.sin(yaw) * s * 1.95) - y;
         g.box(s * 1.95, (dy - 0.8 + 3.75) / 2, 0, 0.18, 3.75 - dy + 0.8, 0.18, 0.015);
+        bodies.post(x + Math.cos(yaw) * s * 1.95, q - Math.sin(yaw) * s * 1.95, 0.1, 0, 3.75);
       }
+      bodies.bar(x + Math.cos(yaw) * 1.86, q - Math.sin(yaw) * 1.86, x - Math.cos(yaw) * 1.86, q + Math.sin(yaw) * 1.86, 0.06, 0.92, 3.6);
       g.box(0, 3.58, 0, 4.1, 0.12, 0.22, 0.01);
       g.box(0, 0.98, 0, 4.0, 0.12, 0.16, 0.01);
       g.use(MATS.anthracite).box(0, 2.28, 0.02, 3.72, 2.5, 0.07);

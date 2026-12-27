@@ -275,6 +275,16 @@ export class Pool {
     return this.mats;
   }
 
+  /** Tells the culling that an instance was moved in place. */
+  moved(i: number): void {
+    const q = this.order[i];
+    const s = this.spheres;
+    for (let k = 0; k < 3; k++) s[q * 4 + k] = this.mats[q * 16 + 12 + k];
+    const c = this.cells;
+    for (let k = 0; k < c.length; k += 6)
+      if (q >= c[k + 4] && q < c[k + 5]) c[k + 3] = Math.max(c[k + 3], Math.hypot(s[q * 4] - c[k], s[q * 4 + 1] - c[k + 1], s[q * 4 + 2] - c[k + 2]) + s[q * 4 + 3]);
+  }
+
   /** Appends the visible instances; several pools may feed the same shape. */
   emit(v: View) {
     const lods = this.lods;

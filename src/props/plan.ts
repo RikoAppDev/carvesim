@@ -70,6 +70,40 @@ export function boundingBox(p: readonly P2[]): Box2 {
   return best!;
 }
 
+export interface Plan {
+  /** Corners in the frame of the box, x along the ridge. */
+  poly: P2[];
+  box: Box2;
+  area: number;
+}
+
+/** Plan of a building as it is drawn, or null when nothing is: outlines that are nearly rectangles become one. */
+export function plan(outline: ArrayLike<number>): Plan | null {
+  const p = clean(Array.from({ length: outline.length / 2 }, (_, k) => [outline[k * 2], -outline[k * 2 + 1]] as P2));
+  if (p.length < 3) return null;
+  const A = area(p);
+  if (A < 6) return null;
+  const box = boundingBox(p);
+  if (A / (4 * box.a * box.b) > 0.88) return { poly: [[-box.a, -box.b], [box.a, -box.b], [box.a, box.b], [-box.a, box.b]], box, area: A };
+  return {
+    poly: p.map(([x, w]) => {
+      const dx = x - box.cx;
+      const dw = w - box.cy;
+      return [dx * box.ux + dw * box.uy, -dx * box.uy + dw * box.ux] as P2;
+    }),
+    box,
+    area: A,
+  };
+}
+
+/** Walls of a building where they are drawn: x, z of the corners. */
+export function footprint(outline: ArrayLike<number>): number[] | null {
+  const p = plan(outline);
+  if (!p) return null;
+  const { cx, cy, ux, uy } = p.box;
+  return p.poly.flatMap(([x, w]) => [cx + x * ux - w * uy, -(cy + x * uy + w * ux)]);
+}
+
 /** Outline moved outwards by d (inwards when negative) with mitred corners. */
 export function offset(p: readonly P2[], d: number): P2[] {
   const n = p.length;
