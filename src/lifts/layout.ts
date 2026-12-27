@@ -1,6 +1,6 @@
 import type { Lift, Resort } from '../core/types';
 import { GONDOLA_HALL, TRAM_HALL } from './structures';
-import { liftSpec, type LiftSpec } from './profile';
+import { liftSpec, unloadAt, type LiftSpec } from './profile';
 
 /** Ground taken by a station: origin at the turning wheel, (dx, dz) points along the line away from the station. */
 export interface StationZone {
@@ -19,7 +19,7 @@ export interface StationZone {
 }
 
 /** Stations of all lifts. Halls that would run into another station are replaced by open terminals. */
-export function stationZones(resort: Resort): StationZone[] {
+export function stationZones(resort: Pick<Resort, 'meta'>): StationZone[] {
   const out: StationZone[] = [];
   const clash = (a: StationZone) =>
     out.some((b) => b.lift !== a.lift && Math.hypot(a.x + a.dx * 6 - b.x - b.dx * 6, a.z + a.dz * 6 - b.z - b.dz * 6) < (a.enclosed ? 34 : 18) + (b.enclosed ? 12 : 0));
@@ -43,7 +43,8 @@ export function stationZones(resort: Resort): StationZone[] {
         const open = { halfW: s.halfW, back: s.back, front: s.front };
         Object.assign(s, { enclosed: true, halfW: h.w + 1.3, back: -h.z1 - 1.4, front: -h.z0 + 1.4 });
         if (l.type === 'gondola' && clash(s)) Object.assign(s, open, { enclosed: false });
-      } else if (l.type === 'magic_carpet') Object.assign(s, { halfW: 2, back: -2, front: 3 });
+      } else if (l.type === 'drag_lift' && top) Object.assign(s, { halfW: s.halfW + 1.8, front: unloadAt(spec) + 2.6 + 0.9 * spec.speed });
+      else if (l.type === 'magic_carpet') Object.assign(s, top ? { halfW: 2.5, back: -8, front: 0.6 } : { halfW: 2, back: -2, front: 3 });
       else if (l.type === 'funicular') Object.assign(s, { halfW: 7.6, back: -2, front: 41 });
       out.push(s);
     }

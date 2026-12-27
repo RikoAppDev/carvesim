@@ -1,5 +1,5 @@
 import type { TerrainSampler } from '../core/types';
-import type { Profile } from './profile';
+import { boardAt, unloadAt, type Profile } from './profile';
 
 /** Position of a carrier: grip point, horizontal unit heading, rope slope, speed along the rope. */
 export interface CarrierPose {
@@ -121,8 +121,8 @@ export class Loop {
       const i = Math.floor(f);
       return up[i] + (up[i + 1] - up[i]) * (f - i);
     };
-    this.tBoard = this.timeAt(spec.detachable ? 5.5 : 2.6);
-    this.tUnload = this.timeAt(L - (!spec.detachable ? 2.6 : spec.type === 'gondola' ? 9 : 8));
+    this.tBoard = this.timeAt(boardAt(spec));
+    this.tUnload = this.timeAt(L - unloadAt(spec));
     this.tTop = this.timeAt(L);
   }
 
@@ -136,9 +136,18 @@ export class Loop {
     const d = this.data;
     const a = i * STRIDE;
     const b = a + STRIDE;
-    out.x = d[a] + (d[b] - d[a]) * w;
-    out.y = d[a + 1] + (d[b + 1] - d[a + 1]) * w;
-    out.z = d[a + 2] + (d[b + 2] - d[a + 2]) * w;
+    // Cubic through the neighbours: a carrier has mass, its speed never changes from one moment to the next.
+    const p = (i > 0 ? i - 1 : this.n - 1) * STRIDE;
+    const r = (i + 2 <= this.n ? i + 2 : 1) * STRIDE;
+    const w2 = w * w;
+    const w3 = w2 * w;
+    const kp = (2 * w2 - w3 - w) / 2;
+    const ka = (3 * w3 - 5 * w2 + 2) / 2;
+    const kb = (4 * w2 - 3 * w3 + w) / 2;
+    const kr = (w3 - w2) / 2;
+    out.x = d[p] * kp + d[a] * ka + d[b] * kb + d[r] * kr;
+    out.y = d[p + 1] * kp + d[a + 1] * ka + d[b + 1] * kb + d[r + 1] * kr;
+    out.z = d[p + 2] * kp + d[a + 2] * ka + d[b + 2] * kb + d[r + 2] * kr;
     const hx = d[a + 3] + (d[b + 3] - d[a + 3]) * w;
     const hz = d[a + 4] + (d[b + 4] - d[a + 4]) * w;
     const l = 1 / (Math.sqrt(hx * hx + hz * hz) || 1);

@@ -52,6 +52,8 @@ const STEP_ROUND = 16;
 /** The skier keeps this distance from everything solid; people like to have more. */
 const KEEP = 1.15;
 const COMFORT = 3;
+/** Below this distance the price grows quickly: a turn at walking pace drifts more than a metre wide. */
+const NARROW = 2.2;
 /** Distance to trees: people like the first, the second is needed. */
 const LANE = 3.2;
 const TRUNK = 1.7;
@@ -86,6 +88,8 @@ export class ExitPlanner {
   private readonly toll = new Float32Array(N * N);
   /** At most the distance to the next piste: guides the search. */
   private readonly far = new Float32Array(N * N);
+  /** Share of bare rock, worked out where a way comes past; below zero: not yet. */
+  private readonly bare = new Float32Array(N * N);
   private x0 = 0;
   private z0 = 0;
   private local: Line[] = [];
@@ -156,6 +160,14 @@ export class ExitPlanner {
     return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i;
   }
 
+  private stone(a: number): number {
+    if (this.bare[a] >= 0) return this.bare[a];
+    const x = this.x0 + (a % N) + 0.5;
+    const z = this.z0 + Math.floor(a / N) + 0.5;
+    const { terrain } = this.s;
+    return (this.bare[a] = this.height(x, z) - terrain.height(x, z) > 0.1 ? 0 : terrain.rock(x, z));
+  }
+
   private height(x: number, z: number): number {
     const o = this.at(x, z);
     if (o < 0) return this.s.ground(x, z);
@@ -209,6 +221,7 @@ export class ExitPlanner {
     this.wall.fill(9);
     this.wood.fill(9);
     this.toll.fill(0);
+    this.bare.fill(-1);
     const close = (x: number, z: number, r: number) => Math.abs(x - u.x) < R + r && Math.abs(z - u.z) < R + r;
     for (const s of solids)
       for (let i = 0; i < s.length; i += 3)
@@ -386,8 +399,8 @@ export class ExitPlanner {
           if (q === 1) side = Math.abs(this.height(x + Math.cos(h), z + Math.sin(h)) - this.height(x - Math.cos(h), z - Math.sin(h))) / 2;
           price +=
             d *
-            (1 + (run[o] > SOON ? 1 : 0) + this.toll[a] + Math.max(0, -fall) * 40 + Math.max(0, fall - 0.25) * 12 + Math.max(0, side - 0.25) * 8 +
-              Math.max(0, COMFORT - room) * 0.5 + Math.max(0, LANE - this.wood[a]) * 1.1);
+            (1 + (run[o] > SOON ? 1 : 0) + this.toll[a] + this.stone(a) * 12 + Math.max(0, -fall) * (40 + Math.abs(k) * 200) + Math.max(0, fall - 0.25) * 12 + Math.max(0, side - 0.25) * 8 +
+              Math.max(0, COMFORT - room) * 0.5 + Math.max(0, NARROW - room) ** 2 * 3 + Math.max(0, LANE - this.wood[a]) * 1.1);
         }
         if (!(price < 1e3)) continue;
         price += k * k * 70 + Math.abs(k - bend[o]) * 5;
@@ -457,6 +470,11 @@ export class ExitPlanner {
     return max;
   }
 
+  /** Price of bare rock just behind the end of a way. */
+  private scrape(x: number, z: number, h: number): number {
+    return (12 - this.ahead(x, z, h, 12, (q) => this.stone(q) < 0.3)) * 5;
+  }
+
   /** Price of getting off on a piste at a state, in metres of way. */
   private arrival(o: number, limit: number): number {
     const x = this.px[o];
@@ -485,6 +503,7 @@ export class ExitPlanner {
     p += Math.max(0, Math.hypot(tilt, f8) - 0.4) * 700;
     p += Math.max(0, 0.05 - f8) * 150 + Math.max(0, 0.05 - f25) * 200 + Math.max(0, f8 - 0.25) * 60 + Math.max(0, f25 - 0.28) * 80;
     if (p >= limit) return Infinity;
+    p += this.scrape(x, z, h);
     const free = this.ahead(x, z, h, 60, (q) => this.wall[q] > 1.6 && this.wood[q] > 2.2);
     p += (60 - free) * 0.5 + Math.max(0, 45 - free) * 2;
     const on = this.ahead(x, z, h, 45, (q) => terrain.pisteDistance(this.x0 + (q % N) + 0.5, this.z0 + Math.floor(q / N) + 0.5) > 0);
@@ -506,6 +525,7 @@ export class ExitPlanner {
     if (f8 < -0.02) return Infinity;
     let p = Math.max(0, 0.08 - f8) * 150 + Math.max(0, 0.08 - f30) * 250 + Math.max(0, f8 - 0.22) * 150 + Math.max(0, f30 - 0.25) * 200;
     if (p >= limit) return Infinity;
+    p += this.scrape(x, z, h);
     const free = this.ahead(x, z, h, 90, (q) => this.wall[q] > 1.6 && this.wood[q] > 2.5);
     p += (90 - free) * 0.7 + Math.max(0, 45 - free) * 3;
     return p;

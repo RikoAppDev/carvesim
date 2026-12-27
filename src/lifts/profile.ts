@@ -31,6 +31,16 @@ export interface LiftSpec {
   train: number;
 }
 
+/** Metres from the bottom wheel at which a grip picks people up. Wide chairs need more way, because their row is longer. */
+export const boardAt = (s: LiftSpec) => (s.type === 'gondola' ? 4.2 : s.type === 'drag_lift' ? 3.5 : !s.detachable ? 3.4 : s.seats > 4 ? 7.2 : 5.5);
+
+/** Metres before the top wheel at which people get off. Behind it there is room to stop the lift before the wheel. */
+export const unloadAt = (s: LiftSpec) =>
+  s.type === 'gondola' ? 9 : s.type === 'drag_lift' ? Math.max(7, s.speed * (SWITCH + 0.46 * s.speed) + 0.4) : !s.detachable ? 5 : 8;
+
+/** Seconds behind the unloading line at which the safety switch stops the lift. */
+export const SWITCH = 0.95;
+
 export function liftSpec(l: Lift): LiftSpec {
   const seats = Math.max(1, l.seats);
   switch (l.type) {
@@ -66,7 +76,7 @@ export function liftSpec(l: Lift): LiftSpec {
       return {
         type: l.type, seats, detachable: det, bubble: det && seats >= 6, gauge: Math.max(det ? 5.6 : 4.8, width + 2.9),
         drop: 3.72, seat: 3.0, clear: 3, railUp: 3.5, minTower: 7.5, maxTower: 32, curve: 6.2e-4,
-        terminal: det ? 19 : 4.5, speed: l.speed, slow: det ? 0.95 : l.speed,
+        terminal: det ? 19 : 5.5, speed: l.speed, slow: det ? 0.95 : l.speed,
         headway: Math.max(det ? 5.2 : 5, (seats * 3600) / cap), train: 1.9,
       };
     }

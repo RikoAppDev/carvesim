@@ -352,7 +352,7 @@ function hut(g: Geo, x: number, z: number, detail: boolean) {
   g.pop();
 }
 
-/** Belts level with the snow on the loading and the unloading side: ribbed rubber between steel edges, a green line to stand on. */
+/** Belts level with the snow on the loading and the unloading side: ribbed rubber between steel edges. */
 function loadingBelts(g: Geo, half: number, z0: number, z1: number, width: number, detail: boolean) {
   const mid = (z0 + z1) / 2;
   const len = z1 - z0;
@@ -363,7 +363,6 @@ function loadingBelts(g: Geo, half: number, z0: number, z1: number, width: numbe
     for (let z = z0 + 0.35; z < z1; z += 0.42) g.box(s * half, 0.011, z, width - 0.1, 0.006, 0.05);
     g.use({ ...MATS.yellow, snow: 0 });
     for (const e of [-1, 1]) g.box(s * half + (e * width) / 2, 0.0, mid, 0.09, 0.05, len + 0.1);
-    g.use({ ...MATS.green, snow: 0 }).box(s * half, 0.013, s > 0 ? z0 + len * 0.52 : mid, width - 0.1, 0.008, 0.16);
   }
 }
 
@@ -448,7 +447,7 @@ export function fixedTerminal(railUp: number, detail: boolean): Geo {
   }
   g.snowCap(0, railUp + 2.22, -0.1, 1.85, 3.35, 0.4, 0.05, 5);
   hut(g, -half - 3.4, half + 2.2, detail);
-  loadingBelts(g, half, -4.3, -1.1, 2.4, detail);
+  loadingBelts(g, half, -5.4, -1.1, 2.4, detail);
   return g;
 }
 
@@ -627,31 +626,5 @@ export function trainStation(detail: boolean): Geo {
       for (const q of [0.87, 2.23]) g.box(x + s * 0.95, q, 6, 0.07, 0.06, 7.1);
     }
   }
-  return g;
-}
-
-/** Turnstile lanes with guide fences in front of the loading area; the queue comes from +Z. */
-export function queueGates(): Geo {
-  const g = new Geo(5000);
-  for (let i = 0; i < 4; i++) {
-    const x = (i - 1.5) * 1.15;
-    g.use(MATS.white).box(x, 0.55, 0, 0.26, 1.1, 0.95, 0.05);
-    g.use(PAINT_SNOWLESS).box(x, 1.13, 0, 0.27, 0.07, 0.96, 0.02);
-    g.use(MATS.machine).box(x, 0.92, 0.485, 0.18, 0.14, 0.02);
-    g.use(MATS.galvanised);
-    if (i < 3) g.tube([[x + 0.13, 0.82, -0.1], [x + 0.75, 0.78, -0.12]], 0.022, 8);
-  }
-  g.use(MATS.galvanised);
-  for (const x of [-2.6, -1.15 * 0.5 - 0.0, 1.15 * 0.5, 2.6]) {
-    const short = Math.abs(x) < 1;
-    const a = 0.7;
-    const b = short ? 6 : 10;
-    for (let z = a; z <= b + 0.01; z += (b - a) / (short ? 3 : 5)) g.cyl([x, -1.6, z], [x, 1.0, z], 0.024, 0.024, 7);
-    for (const y of [0.45, 1.0]) g.tube([[x, y, a], [x, y, b]], 0.022, 7);
-  }
-  // Overhead sign frame.
-  for (const s of [-1, 1]) g.cyl([s * 2.6, -1.6, 0], [s * 2.6, 3.05, 0], 0.05, 0.05, 10);
-  g.use(MATS.anthracite).box(0, 2.72, 0, 5.3, 0.62, 0.12, 0.03);
-  g.snowCap(0, 3.03, 0, 5.2, 0.12, 0.12, 0.03, 3);
   return g;
 }

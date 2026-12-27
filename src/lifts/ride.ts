@@ -1,7 +1,19 @@
 import { Matrix4 } from 'three';
-import type { Lift, TerrainSampler, V3 } from '../core/types';
+import type { Lift, LiftStance, V3 } from '../core/types';
+import { hypot2 } from './hypot';
+import type { Spot } from './corral';
+import type { Drive, Pendulum } from './drive';
 import type { ExitPath } from './exit';
-import { newPose, type CarrierPose, type Loop, type Shuttle } from './loop';
+import type { CarrierPose, Loop, Shuttle } from './loop';
+import type { Person } from './people';
+import { SWITCH } from './profile';
+import type { LiftControl, StationQueue } from './queue';
+import { across, ASIDE, leaveRamp, pushOff, RISE, SLIP, TURN, type Leave, type Ramp } from './unload';
+
+/** What the player should know or do now; the interface has a text for each. */
+export type LiftCue = 'queue' | 'fast' | 'gate' | 'line' | 'bar' | 'ready' | 'early' | 'now' | 'drag' | 'letgo' | 'belt' | 'doors' | 'stopped';
+/** Lines of the attendant and of the people in the queue. */
+export type LiftSay = 'push' | 'skis' | 'closed' | 'late' | 'missed' | 'helped' | 'clear' | 'thanks' | 'way';
 
 export interface LiftRide {
   readonly lift: Lift;
@@ -16,29 +28,52 @@ export interface LiftRide {
    */
   readonly matrix: Matrix4;
   readonly velocity: V3;
-  /** Centre of mass of the player while he stands on the snow. */
+  /** Centre of mass of the player. */
   readonly com: V3;
   readonly done: boolean;
-  readonly exit: { x: number; z: number; heading: number };
-  /** board: walking to the carrier, ride: on it, exit: gliding off on the snow. */
-  readonly phase: 'board' | 'ride' | 'exit';
-  /** False while the player stands on the skis: at the loading board and when gliding off. */
+  /** Where the player is when the ride ends, his heading and speed, and whether he falls there. */
+  readonly exit: { x: number; z: number; heading: number; speed: number; fall: boolean };
+  /** Direction of the planned way to the piste, seen from the place where the ride ends. */
+  readonly hint: number;
+  /** queue: in line, board: from the gate to the carrier, ride: on it, exit: getting off. */
+  readonly phase: 'queue' | 'board' | 'ride' | 'exit';
+  /** False while the player stands on the skis: in the queue and when gliding off. */
   readonly seated: boolean;
+  /** For the pose solver. */
+  readonly stance: LiftStance;
+  readonly cue: LiftCue | null;
+  /**
+   * How far the view should turn away from the heading, radians, so that the player sees the carrier come from behind;
+   * null leaves the view to the player.
+   */
+  readonly aside: number | null;
+  /** What the player does; to be set before `update`. */
+  readonly input: LiftControl;
   update(dt: number): void;
+  /** In the queue: to the loading line. On the way: to shortly before the exit. Never past it. */
   skip(): void;
+  /** True while `skip` would leave something out. */
+  readonly canSkip: boolean;
 }
+
+/** The view stands beside the way of the chair and not in it. */
+const SIDE_VIEW = -0.87;
 
 export const smooth01 = (t: number) => {
   const c = t < 0 ? 0 : t > 1 ? 1 : t;
   return c * c * (3 - 2 * c);
 };
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Moving part of a lift as the ride needs it. */
 export interface Carriage {
   loop: Loop | null;
   shuttle: Shuttle | null;
-  /** Lift clock, seconds. The ride advances it while it is active. */
+  /** Lift clock, seconds. */
   clock: number;
+  readonly drive: Drive;
+  /** Swing of all carriers from slowing down and starting. */
+  readonly rock: Pendulum;
   /** Carrier that carries the player and its longitudinal swing, for the renderer. */
   rider: number;
   sway: number;
@@ -51,161 +86,184 @@ export interface Carriage {
 export interface RideSetup {
   lift: Lift;
   car: Carriage;
-  terrain: TerrainSampler;
+  queue: StationQueue;
+  me: Person;
+  /** Moves the lift with its queue and its passengers. */
+  advance: (dt: number) => void;
   /** Snow surface including the levelled station areas. */
   ground: (x: number, z: number) => number;
-  /** Where the player starts to walk to the loading board. */
-  wait: { x: number; z: number };
+  /** Floor of the bottom station: the same, or the platform of a railway. */
+  floor: (x: number, z: number) => number;
+  /** World position of a place in the frame of the queue. */
+  world: (s: Spot, out: { x: number; z: number; hx: number; hz: number }) => void;
+  /** Frame of a seat at a table time. */
+  seatAt: (tau: number, place: number, sway: number, out: Float32Array, pose: CarrierPose) => void;
   exit: ExitPath;
+  /** Way off the ramp for the skier who gets off so many seconds after the line; null for cabins. */
+  ramp: ((late: number) => Ramp) | null;
   /** Metres of raised platform before the way goes down to the snow. */
   deck: number;
-  /** Rider point relative to the grip, and above the snow while walking or gliding off. */
+  /** End of the way on foot, metres. */
+  walk: number;
   seatDrop: number;
   stand: number;
-  /** Sideways spot in the carrier. */
-  offset: { x: number; z: number };
-  platform0: number;
   platform1: number;
   /** Arc positions of tower passages as lift-table times, ascending. */
   towers: Float32Array;
   kind: 'hang' | 'drag' | 'belt' | 'rail';
-  /** Straight belt from bottom to top. */
-  belt?: { x0: number; z0: number; x1: number; z1: number; speed: number };
-  release(): void;
+  /** Table times of boarding and of the unloading line. */
+  tStart: number;
+  tEnd: number;
+  /** Speed of a carrier at the loading line, m/s. */
+  slow: number;
+  say: (key: LiftSay) => void;
+  release: () => void;
 }
 
-/** Longest wait for a carrier and the time in which a skier shuffles to the board, seconds. */
-const MAX_WAIT = 3;
-
-/** Shares the time warp evenly over the wait: eases in and out, mean value 1 over MAX_WAIT. */
-const warp = (t: number) => (smooth01(t / 0.4) * smooth01((MAX_WAIT - t) / 0.4) * MAX_WAIT) / (MAX_WAIT - 0.4);
-
-/** Speed of the skier at the end of the way off the lift, m/s. */
-const GLIDE = 3.4;
-/** Height of the point that the camera follows during a ride, and of the centre of mass with boots and skis afterwards. */
+/** Height of the centre of mass with boots and skis while standing, and as the physics sets it up. */
 const STAND = 0.95;
 const COM = 0.885;
+/** Centre of mass above the seat of a sitting skier. */
+const SEATED = 0.35;
+/** Half of the time in which the player can get off, seconds around the unloading line. */
+export const WINDOW = 0.9;
+/** The flap at the end of a belt reacts sooner, seconds behind the line. */
+export const BELT_LATE = 0.35;
+/** Seconds from standing to sitting, or for the step into a cabin. */
+/** How far to the right of the stem a rider of a T-bar for two stands, metres. */
+export const abreast = (l: Lift, place: number) => (l.type === 'drag_lift' && l.seats > 1 ? 0.3 - 0.6 * place : 0);
+
+export const settleTime = (cabin: boolean) => (cabin ? 1.6 : 0.4);
+/** Seconds for which the doors of a cabin stay open at the top before the attendant comes. */
+const DOORS = 13;
+const LEAD = 13.5;
+
+/**
+ * Moves somebody from the snow to a seat that comes from behind: the seat pushes him from standing to its own speed.
+ * `t`: lift seconds since the touch, `m`: frame of the seat, changed in place.
+ */
+export function scoop(m: Float32Array, p: Person, t: number, T: number, speed: number): number {
+  const u = Math.max(0, Math.min(1, t / T));
+  if (u >= 1) return 1;
+  const lag = t - T / 2 - T * (u * u * u - (u * u * u * u) / 2);
+  const w = smooth01(u);
+  const hx = -m[8];
+  const hz = -m[10];
+  m[12] += -hx * speed * lag + p.from.x * (1 - w);
+  m[13] += p.from.y * (1 - w);
+  m[14] += -hz * speed * lag + p.from.z * (1 - w);
+  if (p.from.hx !== hx || p.from.hz !== hz) {
+    const a = Math.atan2(p.from.hx, -p.from.hz);
+    const h = a + wrap(Math.atan2(hx, -hz) - a) * w;
+    m[8] = -Math.sin(h);
+    m[10] = Math.cos(h);
+    m[0] = m[10] * m[5];
+    m[2] = -m[8] * m[5];
+  }
+  return w;
+}
+
+/** Remembers how far the standing place is from the point at which the seat touches. */
+export function touch(m: Float32Array, p: Person, y: number, T: number, speed: number): void {
+  const f = p.from;
+  f.x = p.x - (m[12] - m[8] * speed * (T / 2));
+  f.y = y - m[13];
+  f.z = p.z - (m[14] - m[10] * speed * (T / 2));
+  f.hx = p.hx;
+  f.hz = p.hz;
+}
 
 export class Ride implements LiftRide {
   readonly lift: Lift;
   readonly matrix = new Matrix4();
   readonly velocity: V3 = { x: 0, y: 0, z: 0 };
   readonly com: V3 = { x: 0, y: 0, z: 0 };
-  readonly exit: { x: number; z: number; heading: number };
-  phase: 'board' | 'ride' | 'exit' = 'board';
+  readonly exit = { x: 0, z: 0, heading: 0, speed: 0, fall: false };
+  readonly input: LiftControl;
+  readonly stance: LiftStance;
+  hint = 0;
+  phase: 'queue' | 'board' | 'ride' | 'exit' = 'queue';
   seated = false;
   progress = 0;
   remaining = 0;
   done = false;
+  cue: LiftCue | null = 'queue';
+  aside: number | null = null;
 
   /** Table time of the ridden carrier. */
   private tau = 0;
-  private readonly tEnd: number;
-  private readonly tStart: number;
   private t = 0;
-  private boardFor = 2.4;
-  /** Extra lift seconds that pass during the wait when no carrier would come in time. */
-  private hurry = 0;
-  /** Loading spot: where the rider point of the carrier is at the moment of boarding. */
-  private readonly spot = { x: 0, z: 0, hx: 0, hz: -1 };
-  private tauBoard = 0;
-  /** Seconds from standing to sitting, or for the step into a cabin. */
+  private sit = 0;
+  private readonly cabin: boolean;
   private readonly settle: number;
-  private along = 0;
-  private readonly cum: Float32Array;
-  private readonly pose: CarrierPose = newPose();
-  private swayV = 0;
+  private readonly seat = new Float32Array(16);
+  private readonly spot: Spot = { a: 0, b: 0, ha: 0, hb: -1 };
+  private readonly at = { x: 0, z: 0, hx: 0, hz: -1 };
+  private readonly pose: CarrierPose = { x: 0, y: 0, z: 0, hx: 0, hz: -1, slope: 0, speed: 0, dock: 0 };
   private lastSpeed = 0;
+  private swayV = 0;
+  /** Player's point as drawn last. */
   private x = 0;
   private y = 0;
   private z = 0;
-  private hx = 0;
-  private hz = -1;
-  private fresh = true;
-  private seatY = 0;
-  private seatX = 0;
-  private seatZ = 0;
-  private readonly exitTime: number;
-  private glide = 1.4;
-  private readonly pace: number;
-  /** Direction of the way at its points. */
-  private readonly dirs: Float32Array;
-  /** Slope of the way under the skier, radians, positive downhill. */
+  private heading = 0;
   private pitch = 0;
+  private fresh = true;
+  private leaving = 0;
 
-  constructor(private readonly s: RideSetup) {
+  /* getting to the end of the line */
+  private walking = false;
+  private speed = 0;
+  private readonly via: number[] = [];
+
+  /* getting off */
+  private missed = false;
+  private seatHeading = 0;
+  private touched = false;
+  private early = 0;
+  private mode: 'glide' | 'walk' | 'slip' = 'glide';
+  private leave: Leave | null = null;
+  private readonly plans: Leave[] = [];
+  private led = RISE;
+  private strip: Ramp['strip'] | null = null;
+  private along = 0;
+  /** Height above the snow and its rate of change when the skier stands up. */
+  private lift0 = 0;
+  private liftV = 0;
+  private offX = 0;
+  private offZ = 0;
+  private driftX = 0;
+  private driftZ = 0;
+  private readonly cum: Float32Array;
+  private readonly rest: number;
+
+  constructor(private readonly s: RideSetup, from: { x: number; z: number; heading: number; speed: number } | null) {
     this.lift = s.lift;
-    const { car, exit } = s;
-    const n = exit.pts.length / 2;
+    this.input = s.queue.control;
+    this.stance = { kind: s.lift.type, phase: 'queue', seat: null, sit: 0, bar: 0, look: 0 };
+    this.cabin = s.kind === 'rail' || (s.kind === 'hang' && s.lift.type !== 'chair_lift');
+    this.settle = settleTime(this.cabin);
+    const { pts } = s.exit;
+    const n = pts.length / 2;
     this.cum = new Float32Array(n);
-    for (let i = 1; i < n; i++) this.cum[i] = this.cum[i - 1] + Math.hypot(exit.pts[i * 2] - exit.pts[i * 2 - 2], exit.pts[i * 2 + 1] - exit.pts[i * 2 - 1]);
-    this.exit = { x: exit.pts[n * 2 - 2], z: exit.pts[n * 2 - 1], heading: exit.heading };
-    // People skate over a long flat, but arrive at the piste at walking pace.
-    this.pace = Math.min(4.8, GLIDE + 0.04 * Math.max(0, this.cum[n - 1] - 30));
-    this.exitTime = this.cum[n - 1] / (this.pace * 0.82);
-    this.dirs = new Float32Array(n * 2);
-    for (let i = 0; i < n; i++) {
-      const a = Math.max(0, i - 1) * 2;
-      const b = Math.min(n - 1, i + 1) * 2;
-      const l = Math.hypot(exit.pts[b] - exit.pts[a], exit.pts[b + 1] - exit.pts[a + 1]) || 1;
-      this.dirs[i * 2] = (exit.pts[b] - exit.pts[a]) / l;
-      this.dirs[i * 2 + 1] = (exit.pts[b + 1] - exit.pts[a + 1]) / l;
+    for (let i = 1; i < n; i++) this.cum[i] = this.cum[i - 1] + hypot2(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
+    this.rest = Math.min(s.walk, this.cum[n - 1]);
+
+    const { queue, me } = s;
+    const { c } = queue;
+    const lane = from ? queue.laneAt((from.x - c.x) * c.dx + (from.z - c.z) * c.dz) : queue.shortest();
+    const away = from ? this.away(lane, from.x, from.z) : Infinity;
+    queue.enter(me, lane, queue.tail(lane, away), 0, 0, away);
+    if (from) {
+      me.hold = this.walking = true;
+      this.x = from.x;
+      this.z = from.z;
+      this.heading = from.heading;
+      this.speed = from.speed;
+      this.driftX = Math.sin(from.heading) * from.speed;
+      this.driftZ = -Math.cos(from.heading) * from.speed;
+      this.plan();
     }
-    this.dirs[n * 2 - 2] = Math.sin(exit.heading);
-    this.dirs[n * 2 - 1] = -Math.cos(exit.heading);
-    const walk = (x: number, z: number) => Math.max(1.1, Math.min(2.7, Math.hypot(x - s.wait.x, z - s.wait.z) / 3.2 + 0.4));
-    if (car.loop) {
-      const L = car.loop;
-      const { spec } = L.p;
-      // Detachable carriers creep through the terminal, so the board may be anywhere along the conveyor.
-      const [from, to] = spec.detachable ? [L.timeAt(2.5), L.timeAt(spec.type === 'gondola' ? 8.5 : 8)] : [L.tBoard, L.tBoard];
-      L.at(L.tBoard, this.pose);
-      const least = walk(this.pose.x, this.pose.z);
-      const w0 = (((L.tBoard - car.clock) % L.headway) + L.headway) % L.headway;
-      let best = Infinity;
-      for (let k = -2; k <= 3; k++) {
-        const w = w0 + k * L.headway;
-        const shift = Math.max(from - L.tBoard, Math.min(to - L.tBoard, Math.max(least, Math.min(MAX_WAIT, w)) - w));
-        const wait = w + shift;
-        if (wait < least - 1e-6) continue;
-        const cost = Math.abs(shift) * 0.05 + wait * 0.1 + Math.max(0, wait - MAX_WAIT) * 10;
-        if (cost >= best) continue;
-        best = cost;
-        this.boardFor = Math.min(MAX_WAIT, wait);
-        this.hurry = Math.max(0, wait - MAX_WAIT);
-        this.tauBoard = L.tBoard + shift;
-        this.tau = this.tauBoard - wait;
-      }
-      const lap = (((this.tau - car.clock) % L.total) + L.total) % L.total;
-      car.rider = Math.round(lap / L.headway) % L.count;
-      this.tEnd = L.tUnload;
-    } else if (car.shuttle) {
-      car.clock = -5;
-      this.tau = -5;
-      this.tauBoard = -5 + this.boardFor;
-      this.tEnd = car.shuttle.run + 0.8;
-      car.rider = 0;
-    } else {
-      const b = s.belt!;
-      this.tEnd = Math.hypot(b.x1 - b.x0, b.z1 - b.z0) / b.speed;
-      this.boardFor = walk(b.x0, b.z0);
-      this.tau = -this.boardFor;
-    }
-    this.tStart = this.tauBoard;
-    // The board is where the carrier will take the rider up; into cabins one steps from the side.
-    const tau = this.tau;
-    this.tau = this.tauBoard;
-    car.loop?.at(this.tau, this.pose);
-    car.shuttle?.at(this.tau, 0, this.pose);
-    this.seat();
-    const side = s.kind === 'rail' || (s.kind === 'hang' && s.lift.type !== 'chair_lift') ? 1.9 : 0;
-    this.settle = side ? 0.9 : 0.4;
-    this.spot.x = this.seatX - this.hz * side;
-    this.spot.z = this.seatZ + this.hx * side;
-    this.spot.hx = this.hx;
-    this.spot.hz = this.hz;
-    this.tau = tau;
-    this.lastSpeed = this.pose.speed;
     this.update(0);
   }
 
@@ -219,239 +277,492 @@ export class Ride implements LiftRide {
       left -= h;
     } while (left > 1e-6 && !this.done);
     this.write(dt);
+    this.tell();
   }
 
-  private step(h: number) {
-    const { car } = this.s;
-    let g = h;
-    if (this.phase === 'board' && this.hurry) {
-      const rest = this.tauBoard - this.tau;
-      g = this.t + h >= this.boardFor ? Math.max(h, rest) : Math.min(rest, h * (1 + (this.hurry / MAX_WAIT) * warp(this.t + h / 2)));
-    }
-    car.clock += g;
-    this.t += h;
-    if (this.phase !== 'exit') this.tau += g;
-    if (car.loop) {
-      const p = car.loop.at(this.tau, this.pose);
-      const acc = h > 0 ? (p.speed - this.lastSpeed) / h : 0;
-      this.lastSpeed = p.speed;
-      this.swing(h, Math.max(-3, Math.min(3, acc)));
-    } else if (car.shuttle) {
-      const p = car.shuttle.at(this.tau, 0, this.pose);
-      const acc = h > 0 ? (p.speed - this.lastSpeed) / h : 0;
-      this.lastSpeed = p.speed;
-      if (this.s.kind === 'hang') this.swing(h, Math.max(-3, Math.min(3, acc)));
-    }
-    if (this.phase === 'board' && this.t >= this.boardFor) {
-      this.phase = 'ride';
-      this.seated = car.held = true;
-    }
-    if (this.phase === 'ride' && this.tau >= this.tEnd) {
-      this.phase = 'exit';
-      this.seated = car.held = false;
-      this.along = 0;
-      this.glide = Math.max(1.2, Math.abs(this.pose.speed));
-    }
-    if (this.phase === 'exit') {
-      const left = this.cum[this.cum.length - 1] - this.along;
-      this.glide = Math.min(this.pace, Math.sqrt(GLIDE * GLIDE + 1.6 * left), this.glide + 0.9 * h);
-      this.along += this.glide * h;
-      if (this.along >= this.cum[this.cum.length - 1]) {
-        this.along = this.cum[this.cum.length - 1];
-        this.finish();
+  private step(h: number): void {
+    const { s } = this;
+    const { me } = s;
+    s.advance(h);
+    if (this.phase === 'queue' || this.phase === 'board') {
+      if (this.walking) {
+        const { left, right } = this.input;
+        const next = me.lane + (left ? 1 : -1);
+        if (left !== right && s.queue.choose(me, next, this.away(next, this.x, this.z))) this.plan();
+        this.input.left = this.input.right = false;
+        this.approach(h);
+      }
+      this.leaving = this.input.out && me.stage === 'line' ? this.leaving + h : 0;
+      if (this.leaving > 0.5) {
+        this.write(h);
+        this.x = me.x;
+        this.z = me.z;
+        this.heading = Math.atan2(me.hx, -me.hz);
+        this.speed = 0;
+        this.finish(false);
+        return;
+      }
+      if (me.stage === 'go') {
+        this.phase = 'board';
+        s.car.rider = this.carrier();
+      }
+      if (me.stage === 'seat') {
+        this.phase = 'ride';
+        this.seated = s.car.held = true;
+        s.car.rider = this.carrier();
+        this.t = 0;
+        this.lastSpeed = s.slow;
+        this.swayV = 0;
       }
     }
+    this.t += h;
+    if (this.phase === 'ride') this.go(h);
+    else if (this.phase === 'exit') this.getOff(h);
   }
 
-  /** Damped pendulum below the grip, driven by the acceleration of the rope. */
-  private swing(h: number, acc: number) {
-    const L = Math.max(2.4, this.s.seatDrop * 0.8);
-    const th = this.s.car.sway;
-    this.swayV += (-(9.81 / L) * th - 0.55 * this.swayV - acc / L) * h;
-    this.s.car.sway = Math.max(-0.22, Math.min(0.22, th + this.swayV * h));
+  /** Carrier that belongs to the arrival of the player. */
+  private carrier(): number {
+    const { car, me } = this.s;
+    return car.loop ? (((-me.arrival % car.loop.count) + car.loop.count) % car.loop.count) : 0;
   }
 
-  private finish() {
+  /* --------------------------------------------------------------- queue */
+
+  /** Metres from a point to the gate of a lane. */
+  private away(lane: number, x: number, z: number): number {
+    const { c } = this.s.queue;
+    const g = c.gates[Math.max(0, Math.min(c.gates.length - 1, lane))];
+    return hypot2((x - c.x) * c.dx + (z - c.z) * c.dz - g.a, (x - c.x) * -c.dz + (z - c.z) * c.dx - g.b);
+  }
+
+  /** Around the end of the fence, if the player comes from the side, and past the people in the other lanes. */
+  private plan(): void {
+    const { queue, me } = this.s;
+    const { c } = queue;
+    const a = (this.x - c.x) * c.dx + (this.z - c.z) * c.dz;
+    const b = (this.x - c.x) * -c.dz + (this.z - c.z) * c.dx;
+    const g = c.gates[me.lane];
+    const lo = Math.min(...c.gates.map((q) => q.a)) - 0.5;
+    const hi = Math.max(...c.gates.map((q) => q.a)) + 0.5;
+    const end = g.b + Math.max(c.fence, c.rows * c.pitch) + 1;
+    this.via.length = 0;
+    if (c.ua || !c.fence || (Math.abs(a - g.a) < 0.6 && b > g.b + me.u - 0.5)) return;
+    if (b < end - 0.6 && (a < lo || a > hi || b < g.b + me.u - 0.5)) this.via.push(Math.abs(a - lo) < Math.abs(a - hi) ? lo - 0.3 : hi + 0.3, end);
+    if (me.u < c.fence) this.via.push(g.a, end);
+  }
+
+  /** Glides from where the player is to the end of the line. */
+  private approach(h: number): void {
+    const { queue, me, world } = this.s;
+    const { via } = this;
+    const { c } = queue;
+    queue.place(me, this.spot);
+    world(this.spot, this.at);
+    const lane = Math.atan2(this.at.hx, -this.at.hz);
+    while (via.length) {
+      this.at.x = c.x + c.dx * via[0] - c.dz * via[1];
+      this.at.z = c.z + c.dz * via[0] + c.dx * via[1];
+      if (hypot2(this.at.x - this.x, this.at.z - this.z) > 0.8) break;
+      via.splice(0, 2);
+      if (!via.length) world(this.spot, this.at);
+    }
+    const last = !via.length;
+    const dx = this.at.x - this.x;
+    const dz = this.at.z - this.z;
+    const d = hypot2(dx, dz);
+    const top = Math.min(2.3, last ? Math.sqrt(2 * 1.1 * d) : 2.3);
+    // The speed changes its size and its direction only as fast as somebody on skis can do it.
+    const ax = (d > 1e-4 ? (dx / d) * top : 0) - this.driftX;
+    const az = (d > 1e-4 ? (dz / d) * top : 0) - this.driftZ;
+    const f = Math.min(1, (3.4 * h) / (hypot2(ax, az) || 1));
+    this.driftX += ax * f;
+    this.driftZ += az * f;
+    this.x += this.driftX * h;
+    this.z += this.driftZ * h;
+    this.speed = hypot2(this.driftX, this.driftZ);
+    const want = (last && d < 0.5) || this.speed < 0.15 ? (last && d < 0.5 ? lane : this.heading) : Math.atan2(this.driftX, -this.driftZ);
+    this.heading = wrap(this.heading + Math.max(-2.6 * h, Math.min(2.6 * h, wrap(want - this.heading))));
+    if (last && d < 0.004 && this.speed < 0.2 && Math.abs(wrap(lane - this.heading)) < 0.03) {
+      this.walking = me.hold = false;
+      this.speed = this.driftX = this.driftZ = 0;
+    }
+  }
+
+  /* ---------------------------------------------------------------- ride */
+
+  private go(h: number): void {
+    const { s } = this;
+    const { car, me, queue } = s;
+    this.tau = s.tStart - queue.tau(me.arrival);
+    if (s.kind === 'hang' && h > 0) {
+      const v = Math.abs(this.pose.speed) * car.drive.rate;
+      const acc = Math.max(-3, Math.min(3, (v - this.lastSpeed) / h));
+      this.lastSpeed = v;
+      const L = Math.max(2.4, s.seatDrop * 0.8);
+      // Guide rails hold the carriers in the terminals.
+      const { dock } = this.pose;
+      this.swayV += (-(9.81 / L) * car.sway - (0.55 + 3.5 * dock) * this.swayV - (acc / L) * (1 - 0.8 * dock)) * h;
+      car.sway = Math.max(-0.22, Math.min(0.22, car.sway + this.swayV * h));
+    }
+    this.place();
+    // The ways off are worked out on the way, one per frame.
+    if (s.ramp && this.plans.length < 3) this.plans.push(leaveRamp(s.ramp((this.plans.length - 1) * WINDOW * 0.8)));
+    this.arrive(h);
+  }
+
+  private place(): void {
+    const { s } = this;
+    s.seatAt(this.tau, s.me.place, s.kind === 'hang' ? s.car.sway : 0, this.seat, this.pose);
+    if (s.kind === 'hang') this.seat[13] += this.rumble();
+    const w = scoop(this.seat, s.me, s.me.since - s.queue.tau(s.me.arrival), this.settle, s.slow);
+    this.sit = s.lift.type === 'chair_lift' ? w : 0;
+  }
+
+  /** The end of the ride: getting off in time, or not. */
+  private arrive(h: number): void {
+    const { s, input } = this;
+    const { drive } = s.car;
+    const left = s.tEnd - this.tau;
+    if (left > LEAD + 8) return;
+    if (this.cabin) {
+      if (left > 0) return;
+      this.early += h;
+      if (input.go || (input.auto && this.early > 0.6)) this.stepOff('walk');
+      else if (this.early > (s.car.shuttle ? 30 : DOORS)) {
+        s.say('helped');
+        this.stepOff('walk');
+      }
+      return;
+    }
+    if (left <= WINDOW && !this.missed) {
+      if (input.go || (input.auto && left <= 0.1)) return this.stepOff('glide');
+      if (left < (s.kind === 'belt' ? -BELT_LATE : -WINDOW)) {
+        this.missed = true;
+        this.t = 0;
+      }
+    }
+    if (!this.missed) return;
+    if (s.kind === 'belt') {
+      // The flap at the end of the belt stops it; the attendant helps the skier off.
+      drive.stop(2.5);
+      if (drive.rate > 0.02) return;
+      if (!this.touched) s.say('helped');
+      this.touched = true;
+      if (this.t > 2.2 || input.go) this.stepOff('glide');
+      return;
+    }
+    if (left < -SWITCH && !this.touched) {
+      this.touched = true;
+      drive.stop(4);
+      s.say('missed');
+    }
+    if (this.touched) drive.stop(2);
+    if (this.touched && drive.rate < (s.kind === 'drag' ? 0.3 : 0.02)) this.stepOff('slip');
+  }
+
+  private stepOff(mode: 'glide' | 'walk' | 'slip'): void {
+    const { s } = this;
+    this.shake = 0;
+    this.phase = 'exit';
+    this.mode = mode;
+    this.t = 0;
+    this.along = 0;
+    this.speed = Math.abs(this.pose.speed) * s.car.drive.rate;
+    const m = this.seat;
+    this.x = m[12];
+    this.y = m[13];
+    this.z = m[14];
+    this.heading = this.seatHeading = Math.atan2(-m[8], m[10]);
+    const { velocity: v } = this;
+    this.lift0 = this.y - s.stand - s.ground(this.x, this.z);
+    this.liftV = v.y - (s.ground(this.x + v.x * 0.1, this.z + v.z * 0.1) - s.ground(this.x, this.z)) / 0.1;
+    s.car.held = false;
+    this.seated = false;
+    if (mode === 'walk') {
+      this.driftX = this.velocity.x;
+      this.driftZ = this.velocity.z;
+      this.speed = 0;
+      this.offX = m[12] - s.exit.pts[0];
+      this.offZ = m[14] - s.exit.pts[1];
+      return;
+    }
+    if (mode === 'slip' && s.ramp) {
+      // The attendant leads him out of the way of the carriers.
+      const ramp = s.ramp(this.tau - s.tEnd);
+      this.leave = leaveRamp(ramp, true);
+      this.leave.turn = wrap(this.leave.heading - this.heading);
+      this.led = Math.abs(this.leave.turn) / TURN;
+      this.strip = ramp.strip;
+      return;
+    }
+    const late = (this.tau - s.tEnd) / (WINDOW * 0.8);
+    if (s.ramp) while (this.plans.length < 3) this.plans.push(leaveRamp(s.ramp((this.plans.length - 1) * WINDOW * 0.8)));
+    this.leave = this.plans[Math.max(0, Math.min(2, Math.round(late) + 1))] ?? null;
+    const turn = this.leave ? wrap(this.leave.heading - this.heading) : 0;
+    this.led = Math.max(RISE, Math.abs(turn) / TURN);
+    this.leave = this.leave && { ...this.leave, turn };
+  }
+
+  private getOff(h: number): void {
+    const { s } = this;
+    if (this.mode === 'walk') return this.walkOut(h);
+    const { kind } = s;
+    const slip = this.mode === 'slip';
+    // Slipping off the edge of the seat, or pushed gently by it.
+    const end = slip ? SLIP : kind === 'belt' ? 1.5 : pushOff(Math.abs(this.pose.speed));
+    this.speed += (end - this.speed) * Math.min(1, h / Math.max(h, (slip ? 0.6 : RISE) - this.t + h));
+    if (this.t <= this.led + 1e-6) this.heading = wrap(this.heading + ((this.leave?.turn ?? 0) * h) / this.led);
+    this.x += Math.sin(this.heading) * this.speed * h;
+    this.z -= Math.cos(this.heading) * this.speed * h;
+    if (this.t < this.led) return;
+    if (slip) {
+      this.along = this.strip?.(this.x, this.z, ASIDE) ? 0 : this.along + this.speed * h;
+      if (this.along < 0.6 && this.t < 9) return;
+    }
+    this.finish(slip);
+  }
+
+  /** On foot with the skis in the hand, out of the station to the snow. */
+  private walkOut(h: number): void {
+    const { s } = this;
+    const { pts } = s.exit;
+    const left = this.rest - this.along;
+    this.speed = Math.min(1.35, this.speed + 1.2 * h, Math.sqrt(2 * 1.2 * Math.max(0, left)) + 0.02);
+    this.along = Math.min(this.rest, this.along + this.speed * h);
+    let i = 1;
+    while (i < this.cum.length - 1 && this.cum[i] < this.along) i++;
+    const f = (this.along - this.cum[i - 1]) / (this.cum[i] - this.cum[i - 1] || 1);
+    // The carrier may be a little beside the planned spot and still moving.
+    const slow = Math.exp(-h / 0.35);
+    this.offX += this.driftX * h;
+    this.offZ += this.driftZ * h;
+    this.driftX *= slow;
+    this.driftZ *= slow;
+    const rest = 1 - smooth01(this.along / 4);
+    this.x = pts[i * 2 - 2] + (pts[i * 2] - pts[i * 2 - 2]) * f + this.offX * rest;
+    this.z = pts[i * 2 - 1] + (pts[i * 2 + 1] - pts[i * 2 - 1]) * f + this.offZ * rest;
+    let want = Math.atan2(pts[i * 2] - pts[i * 2 - 2], -(pts[i * 2 + 1] - pts[i * 2 - 1]));
+    if (left < 1) want = across(s.ground, this.x, this.z, want);
+    const off = wrap(want - this.heading);
+    this.heading = wrap(this.heading + Math.max(-2.4 * h, Math.min(2.4 * h, off)));
+    if (left < 0.02 && Math.abs(off) < 0.05) {
+      this.speed = 0;
+      this.finish(false);
+    }
+  }
+
+  private finish(fall: boolean): void {
+    const { s } = this;
     this.done = true;
     this.progress = 1;
     this.remaining = 0;
-    this.s.car.rider = -1;
-    this.s.car.held = false;
-    this.s.car.sway = 0;
-    this.s.release();
+    Object.assign(this.exit, { x: this.x, z: this.z, heading: this.heading, speed: this.speed, fall });
+    this.hint = this.ahead(12);
+    s.release();
+    s.car.rider = -1;
+    s.car.held = false;
+    s.car.sway = 0;
+  }
+
+  /** Heading to the point of the planned way `d` metres beyond the nearest one. */
+  private ahead(d: number): number {
+    const { pts, heading } = this.s.exit;
+    const n = pts.length / 2;
+    let k = 0;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const q = hypot2(pts[i * 2] - this.x, pts[i * 2 + 1] - this.z);
+      if (q < best) {
+        best = q;
+        k = i;
+      }
+    }
+    while (k < n - 1 && hypot2(pts[k * 2] - this.x, pts[k * 2 + 1] - this.z) < d) k++;
+    const dx = pts[k * 2] - this.x;
+    const dz = pts[k * 2 + 1] - this.z;
+    return hypot2(dx, dz) < 2 ? heading : Math.atan2(dx, -dz);
   }
 
   skip(): void {
-    if (this.done) return;
-    this.phase = 'exit';
-    this.seated = false;
-    this.along = this.cum[this.cum.length - 1];
-    this.finish();
+    const { s } = this;
+    if (this.done || this.phase === 'exit') return;
+    if (this.phase !== 'ride') {
+      if (!this.canSkip) return;
+      this.walking = s.me.hold = false;
+      s.queue.jump();
+      this.fresh = true;
+      this.update(0);
+      return;
+    }
+    // At least two carriers before the end, so that the arrival of those ahead can be watched.
+    if (!this.canSkip) return;
+    s.car.clock += s.tEnd - this.tau - this.lead;
+    s.queue.resume();
+    s.car.sway = this.swayV = 0;
+    this.go(0);
+    this.lastSpeed = Math.abs(this.pose.speed) * s.car.drive.rate;
     this.fresh = true;
     this.write(0);
-    this.velocity.x = Math.sin(this.exit.heading) * 2.5;
-    this.velocity.y = 0;
-    this.velocity.z = -Math.cos(this.exit.heading) * 2.5;
+    this.tell();
+  }
+
+  /** Seconds before the end of the ride to which a skip leads. */
+  private get lead(): number {
+    const { kind, car } = this.s;
+    return kind === 'belt' ? 7 : this.cabin ? LEAD : Math.max(LEAD, 2 * (car.loop?.headway ?? 0) + 0.3);
+  }
+
+  get canSkip(): boolean {
+    const { me, tEnd } = this.s;
+    if (this.phase === 'ride') return tEnd - this.tau > this.lead + 1;
+    return !this.done && (me.stage === 'line' || (me.stage === 'go' && this.s.queue.tau(me.arrival) > 6));
   }
 
   /** Rumble of the sheaves: a few millimetres at the beat of the wheels while the grip runs over a tower. */
   private rumble(): number {
+    const w = this.tower;
+    return (this.shake = w * w * (0.006 * Math.sin(this.tau * 62) + 0.004 * Math.sin(this.tau * 101)));
+  }
+
+  /** 1 while the grip is on the sheaves of a tower, 0 between the towers. */
+  get tower(): number {
+    if (this.phase !== 'ride') return 0;
     const t = this.s.towers;
     let near = 1e9;
     for (let i = 0; i < t.length; i++) near = Math.min(near, Math.abs(t[i] - this.tau));
-    const w = Math.max(0, 1 - near / 0.7);
-    return w * w * (0.006 * Math.sin(this.tau * 62) + 0.004 * Math.sin(this.tau * 101));
+    return Math.max(0, 1 - near / 0.7) * this.s.car.drive.rate;
   }
 
-  private seat() {
-    const { s, pose: p } = this;
-    const { car, terrain } = s;
-    let hx = p.hx;
-    let hz = p.hz;
-    let x = p.x;
-    let y = p.y;
-    let z = p.z;
-    if (s.kind === 'belt') {
-      const b = s.belt!;
-      const f = Math.max(0, Math.min(1, this.tau / this.tEnd));
-      const l = Math.hypot(b.x1 - b.x0, b.z1 - b.z0) || 1;
-      hx = (b.x1 - b.x0) / l;
-      hz = (b.z1 - b.z0) / l;
-      x = b.x0 + (b.x1 - b.x0) * f;
-      z = b.z0 + (b.z1 - b.z0) * f;
-      y = terrain.height(x, z) + s.stand;
-    } else if (s.kind === 'drag') {
-      // The rider trails behind the grip; the cord pulls forward and up.
-      x -= hx * 2.1;
-      z -= hz * 2.1;
-      y = terrain.height(x, z) + s.stand;
-      car.hip.x = x;
-      car.hip.y = y;
-      car.hip.z = z;
-      // A single rider stands on the left of the T, the stem passes the right shoulder.
-      if (s.lift.seats !== 1) {
-        x += hz * 0.3;
-        z -= hx * 0.3;
-      }
-    } else {
-      const th = car.sway;
-      const down = s.seatDrop;
-      const zz = Math.sin(th) * down;
-      // Local offset (right, back) plus the swing.
-      const ox = s.offset.x;
-      const oz = s.offset.z - zz;
-      x += -hz * ox - hx * oz;
-      z += hx * ox - hz * oz;
-      y -= Math.cos(th) * down;
-      if (s.kind === 'hang') y += this.rumble();
+  private tell(): void {
+    const { s, stance } = this;
+    const { queue, me } = s;
+    const left = s.tEnd - this.tau;
+    stance.phase = this.phase;
+    const on = this.tau - s.tStart;
+    if (this.cabin || s.kind === 'belt') this.aside = null;
+    // He leaves the standing chair at its end: from behind him the view would go through the chair.
+    else if (this.phase === 'exit' && this.mode === 'slip') {
+      const a = this.seatHeading - this.heading;
+      this.aside = Math.atan2(Math.sin(a), Math.cos(a));
     }
-    this.seatX = x;
-    this.seatY = y;
-    this.seatZ = z;
-    this.hx = hx;
-    this.hz = hz;
+    // Grows with the turn from the queue into the direction of the line, and goes back once the carrier has left the station.
+    else if (this.phase === 'board') this.aside = SIDE_VIEW * Math.max(0, Math.min(1, Math.atan2(this.spot.ha, -this.spot.hb) / (Math.PI / 2)));
+    else this.aside = this.phase === 'ride' && on < 9 ? (on < 1.5 ? SIDE_VIEW : 0) : null;
+    stance.sit = this.phase === 'exit' ? this.sit * (1 - smooth01(this.t / 0.55)) : this.sit;
+    stance.look = me.stage === 'go' ? me.s.lift.look : 0;
+    stance.stem = -abreast(s.lift, me.place);
+    stance.bar = this.phase === 'ride' && s.lift.type === 'chair_lift' ? smooth01((this.tau - s.tStart - 3) / 2.5) * smooth01((left - 4) / 2.5) : 0;
+    if (this.done) this.cue = null;
+    else if (this.phase === 'queue') this.cue = queue.gate ? 'gate' : queue.canPass ? 'fast' : 'queue';
+    else if (this.phase === 'board') this.cue = me.len - me.along > 0.3 ? 'gate' : 'line';
+    else if (this.phase === 'exit') this.cue = null;
+    else if (this.cabin) this.cue = left <= 0 ? 'doors' : null;
+    else if (this.missed) this.cue = 'stopped';
+    else if (s.kind === 'belt') this.cue = left < WINDOW ? 'now' : left < 5 ? 'belt' : null;
+    else if (left < WINDOW) this.cue = s.kind === 'drag' ? 'letgo' : 'now';
+    else if (left < 3.6) this.cue = this.input.go ? 'early' : s.kind === 'drag' ? 'drag' : 'ready';
+    else if (left < 11) this.cue = s.kind === 'drag' ? 'drag' : 'bar';
+    else this.cue = null;
   }
 
-  private write(dt: number) {
+  private write(dt: number): void {
     const { s } = this;
-    let x: number;
-    let y: number;
-    let z: number;
-    if (this.phase === 'exit') {
-      const { pts } = s.exit;
-      let i = 1;
-      while (i < this.cum.length - 1 && this.cum[i] < this.along) i++;
-      const f = (this.along - this.cum[i - 1]) / (this.cum[i] - this.cum[i - 1] || 1);
-      x = pts[i * 2 - 2] + (pts[i * 2] - pts[i * 2 - 2]) * f;
-      z = pts[i * 2 - 1] + (pts[i * 2 + 1] - pts[i * 2 - 1]) * f;
-      const { dirs } = this;
-      const tx = dirs[i * 2 - 2] + (dirs[i * 2] - dirs[i * 2 - 2]) * f;
-      const tz = dirs[i * 2 - 1] + (dirs[i * 2 + 1] - dirs[i * 2 - 1]) * f;
-      const l = Math.hypot(tx, tz) || 1;
-      const w = Math.min(1, this.along / 3);
-      this.hx += (tx / l - this.hx) * w;
-      this.hz += (tz / l - this.hz) * w;
-      // The carrier may let go a little beside the planned spot.
-      const rest = 1 - smooth01(this.along / 3);
-      x += (this.seatX - pts[0]) * rest;
-      z += (this.seatZ - pts[1]) * rest;
-      // From the platform down to the snow within the first metres.
-      const off = smooth01((this.along - s.deck) / 7);
+    const m = this.seat;
+    let x = this.x;
+    let y = this.y;
+    let z = this.z;
+    let hx: number;
+    let hz: number;
+    let c = 1;
+    let q = 0;
+    let sit = 0;
+    if (this.phase === 'ride') {
+      x = m[12];
+      y = m[13];
+      z = m[14];
+      hx = -m[8];
+      hz = -m[10];
+      const l = hypot2(hx, hz) || 1;
+      hx /= l;
+      hz /= l;
+      c = m[5];
+      q = -m[9];
+      sit = this.sit;
+    } else if (this.phase === 'exit') {
+      hx = Math.sin(this.heading);
+      hz = -Math.cos(this.heading);
       const g = s.ground(x, z);
-      y = Math.max(g, s.platform1 + (g - s.platform1) * off) + s.stand;
-      const from = smooth01(this.along / 1.5);
-      y = this.seatY + (y - this.seatY) * from;
-    } else {
-      this.seat();
-      x = this.seatX;
-      y = this.seatY;
-      z = this.seatZ;
-      const up = this.phase === 'board' ? 0 : smooth01((this.t - this.boardFor) / this.settle);
-      if (up < 1) {
-        const { spot, boardFor } = this;
-        // Shuffle over to the board, turn into the direction of travel and stand still until the carrier is there.
-        // Even pace with short ramps: the integral of a trapezoid with 0.3 s of speeding up and slowing down.
-        const T = Math.max(0.8, boardFor - 0.2);
-        const u = Math.min(T, this.t);
-        const R = 0.3;
-        const run = u < R ? (u * u) / (2 * R) : u > T - R ? T - R - ((T - u) * (T - u)) / (2 * R) : u - R / 2;
-        const w = run / (T - R);
-        const dx = spot.x - s.wait.x;
-        const dz = spot.z - s.wait.z;
-        const px = s.wait.x + dx * w;
-        const pz = s.wait.z + dz * w;
-        const l = Math.hypot(dx, dz);
-        const turn = l > 0.5 ? smooth01((w - 0.45) / 0.45) : 1;
-        const wx = (dx / (l || 1)) * (1 - turn) + spot.hx * turn;
-        const wz = (dz / (l || 1)) * (1 - turn) + spot.hz * turn;
-        const py = s.ground(px, pz) + (s.kind === 'belt' ? 0.02 : s.stand);
-        this.hx = wx + (this.hx - wx) * up;
-        this.hz = wz + (this.hz - wz) * up;
-        x = px + (x - px) * up;
-        y = py + (y - py) * up;
-        z = pz + (z - pz) * up;
+      if (this.mode === 'walk') {
+        // From the platform down to the snow within the first metres.
+        const off = smooth01((this.along - s.deck) / 7);
+        y = Math.max(g, s.platform1 + (g - s.platform1) * off) + s.stand;
+        y = m[13] + (y - m[13]) * smooth01(this.along / 1.5);
+      } else {
+        const T = s.kind === 'belt' ? 1.1 : 0.6;
+        const u = Math.min(1, this.t / T);
+        y = g + s.stand + this.lift0 * (1 - smooth01(u)) + this.liftV * T * u * (1 - u) * (1 - u);
       }
+      sit = s.lift.type === 'chair_lift' ? 1 - smooth01(this.t / 0.55) : 0;
+    } else {
+      if (!this.walking) {
+        s.queue.place(s.me, this.spot);
+        s.world(this.spot, this.at);
+        x = this.at.x;
+        z = this.at.z;
+        hx = this.at.hx;
+        hz = this.at.hz;
+      } else {
+        hx = Math.sin(this.heading);
+        hz = -Math.cos(this.heading);
+      }
+      y = s.floor(x, z) + s.stand;
     }
     const e = this.matrix.elements;
-    const l = 1 / (Math.hypot(this.hx, this.hz) || 1);
-    const hx = this.hx * l;
-    const hz = this.hz * l;
-    const th = this.phase === 'ride' && s.kind === 'hang' ? s.car.sway : 0;
-    const c = Math.cos(th);
-    const q = Math.sin(th);
     e[0] = -hz; e[1] = 0; e[2] = hx; e[3] = 0;
     e[4] = -hx * q; e[5] = c; e[6] = -hz * q; e[7] = 0;
     e[8] = -hx * c; e[9] = -q; e[10] = -hz * c; e[11] = 0;
     e[12] = x; e[13] = y; e[14] = z; e[15] = 1;
     if (this.done) {
-      // The last step only covers the rest of the way, so its length says nothing about the speed.
-      this.velocity.x = hx * this.glide;
-      this.velocity.z = hz * this.glide;
+      this.velocity.x = hx * this.speed;
+      this.velocity.z = hz * this.speed;
     } else if (dt > 0 && !this.fresh) {
       const k = 1 / dt;
-      this.velocity.x = (x - this.x) * k;
-      this.velocity.y = (y - this.y) * k;
-      this.velocity.z = (z - this.z) * k;
-    }
+      this.velocity.x = (x - this.lx) * k;
+      this.velocity.y = (y - this.shake - this.ly) * k;
+      this.velocity.z = (z - this.lz) * k;
+    } else if (this.fresh) this.velocity.x = this.velocity.y = this.velocity.z = 0;
     // On a slope the body stands square to the skis, as the physics sets it up afterwards.
     let pitch = 0;
-    if (this.phase === 'exit') {
+    if (this.phase === 'exit' && this.mode !== 'walk') {
       const a = s.ground(x - hx * 0.5, z - hz * 0.5) - s.ground(x + hx * 0.5, z + hz * 0.5);
-      pitch = Math.atan(a) * smooth01(this.along / (s.deck + 4));
+      pitch = Math.atan(a) * smooth01(this.t / this.led);
     }
     this.pitch = dt > 0 ? this.pitch + (pitch - this.pitch) * Math.min(1, dt / 0.12) : pitch;
-    const tall = STAND + (COM - STAND) * smooth01(this.along / (this.cum[this.cum.length - 1] || 1));
+    // On the skis the body sinks into its working height; who walks stays upright.
+    const f = this.phase === 'exit' && this.mode !== 'walk' ? smooth01(this.t / this.led) : 0;
+    const tall = STAND + (COM - STAND) * f;
+    const up = Math.cos(this.pitch) * tall - s.stand;
     this.com.x = x + hx * Math.sin(this.pitch) * tall;
-    this.com.y = y - s.stand + Math.cos(this.pitch) * tall;
+    this.com.y = y + up + (SEATED - up) * sit;
     this.com.z = z + hz * Math.sin(this.pitch) * tall;
     this.fresh = false;
-    this.x = x;
-    this.y = y;
-    this.z = z;
+    this.lx = x;
+    this.ly = y - this.shake;
+    this.lz = z;
+    // The person of the player keeps the place in line for the others.
+    s.me.x = x;
+    s.me.y = y - s.stand;
+    s.me.z = z;
+    s.me.hx = hx;
+    s.me.hz = hz;
     if (this.done) return;
-    const total = this.boardFor + this.tEnd - this.tStart + this.exitTime;
-    this.remaining = this.phase === 'exit' ? Math.max(0, (this.cum[this.cum.length - 1] - this.along) / (this.pace * 0.82)) : this.phase === 'board' ? this.boardFor - this.t + this.tEnd - this.tauBoard + this.exitTime : this.tEnd - this.tau + this.exitTime;
-    this.progress = Math.max(0, Math.min(1, 1 - this.remaining / total));
+    const way = s.tEnd - s.tStart;
+    this.remaining = this.phase === 'exit' ? 0 : this.phase === 'ride' ? Math.max(0, s.tEnd - this.tau) : way + Math.max(0, s.me.stage === 'go' ? s.queue.tau(s.me.arrival) : (s.queue.ahead + 1) * s.queue.c.period);
+    this.progress = this.phase === 'ride' ? Math.max(0, Math.min(1, (this.tau - s.tStart) / way)) : this.phase === 'exit' ? 1 : 0;
   }
+  /** Part of the height that is only rumble and no travel. */
+  private shake = 0;
+  private lx = 0;
+  private ly = 0;
+  private lz = 0;
 }
-
