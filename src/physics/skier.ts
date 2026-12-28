@@ -70,6 +70,8 @@ const ACC_YAW = 0.005;
 /** Contact time of the pole in a turn, s, and the torque with which it holds the trunk, N m. */
 const TAP_TIME = 0.2;
 const TAP_TORQUE = 80;
+/** Seconds for which the legs bend after a tap on the jump key, however short it was. */
+const TAP = 0.18;
 const LEG = { rest: 1.08, outside: 1.09, tuck: 0.74, crouch: 0.6, max: 1.17, min: 0.42 } as const;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -210,6 +212,10 @@ export class SkierSim {
   private jumpPush = 2;
   private hopLeft = 0;
   private jumpWas = false;
+  /** How far the legs bend for a jump while a step is still being finished, m. */
+  private dip = 0;
+  /** The jump key was down in the last step. */
+  private jumpKey = false;
   private readonly stroke = new Stroke();
   private readonly foot: Step = newStep();
   private poseBlend = 0;
@@ -738,6 +744,8 @@ export class SkierSim {
   private comeToRest(input: ControlInput, x: number, z: number): boolean {
     if (input.push || input.jump || this.jumpLeft > 0 || this.hopLeft > 0 || this.stroke.phase >= 0 || Math.abs(this.T.y) > 0.3) return false;
     const L = this.feet[0], R = this.feet[1];
+    /* A body on its way up from a jump or down from it is not at rest. */
+    if (Math.abs(this.vx * L.nx + this.vy * L.ny + this.vz * L.nz) > 0.4) return false;
     const hl = Math.atan2(L.fx, -L.fz), hr = Math.atan2(R.fx, -R.fz);
     const h = hl + Math.atan2(Math.sin(hr - hl), Math.cos(hr - hl)) / 2;
     this.steps.stuck = this.snowHold();
@@ -787,10 +795,16 @@ export class SkierSim {
     this.wedge = lp(this.wedge, st.slide > 0 ? 0 : wedgeIn, 0.14);
     this.tuck = lp(this.tuck, 0, 0.2);
     this.jumpWas = false;
+    if ((input.jump && !this.jumpKey) || (pose?.hop && this.poseBlend > 0.5 && this.hopLeft <= 0)) this.hopLeft = TAP;
+    this.jumpKey = input.jump;
+    /* While a foot is still in the air the legs bend already; the push follows as soon as both feet are down. */
+    const jump = input.jump || this.hopLeft > 0;
+    if (this.hopLeft > 0) this.hopLeft = Math.max(0.06, this.hopLeft - h);
+    this.dip = lp(this.dip, jump ? LEG.rest - LEG.tuck : 0, 0.14);
     /* Somebody or something pushes: the stance gives way. */
     if (this.fx !== 0 || this.fz !== 0) st.shift(clamp(this.fx * 0.0012, -0.8, 0.8) * h, clamp(this.fz * 0.0012, -0.8, 0.8) * h);
     if (this.tick % 32 === 0) st.stuck = this.snowHold();
-    const stays = st.step(h, input, steer, this.wedge, Math.max(L.snow.loose, R.snow.loose)) && !(pose?.hop && this.poseBlend > 0.5);
+    const stays = st.step(h, input, steer, this.wedge, Math.max(L.snow.loose, R.snow.loose), jump);
 
     let sx = 0, sy = 0, sz = 0, top = 1e9;
     for (let i = 0; i < 2; i++) {
@@ -839,7 +853,7 @@ export class SkierSim {
       sz += f.z * w;
     }
     /* The body stands plumb over the foot that holds, no higher than both legs reach. */
-    let ty = sy + LEG.rest - 0.02 - 0.05 * Math.max(L.lift, R.lift) / 0.1;
+    let ty = sy + LEG.rest - 0.02 - 0.05 * Math.max(L.lift, R.lift) / 0.1 - this.dip;
     for (const f of this.feet) {
       const dx = sx - f.x, dz = sz - f.z;
       top = Math.min(top, f.y + Math.sqrt(Math.max(0.2, 1.14 * 1.14 - dx * dx - dz * dz)));
@@ -899,6 +913,7 @@ export class SkierSim {
     if (stays) return;
     /* Off again: the dynamics take over the body and the feet as they are. */
     st.end();
+    this.dip = 0;
     this.lr = T.lean;
     this.lrd = 0;
     this.goOn(T.lean, 0);
@@ -1394,8 +1409,9 @@ export class SkierSim {
     let lenT: number = LEG.rest - 0.07 * sat(Math.abs(aLat) / G) - 0.03 * sat(speed / 20) - 0.1 * brake - 0.05 * wedge - 0.14 * Math.max(0, wedgeIn - wedge * wedge);
     lenT += (LEG.tuck - lenT) * this.tuck;
     if (pose && pb > 0) lenT += (LEG.rest + 0.08 - 0.45 * sat(pose.flexion) - lenT) * pb;
-    /* A hop seen by the camera is a short press of the jump key. */
-    if (pose && pose.hop && this.hopLeft <= 0 && this.jumpLeft <= 0) this.hopLeft = 0.18;
+    /* A hop seen by the camera is a tap on the jump key. */
+    if (this.jumpLeft <= 0 && ((input.jump && !this.jumpKey) || (pose && pose.hop && this.hopLeft <= 0))) this.hopLeft = TAP;
+    this.jumpKey = input.jump;
     this.hopLeft = Math.max(0, this.hopLeft - h);
     const wantJump = input.jump || this.hopLeft > 0;
     lenT += this.stroke.height();
@@ -1427,7 +1443,8 @@ export class SkierSim {
     const fade = sat((LEG.max - len) / 0.07) * (jumping ? 1 : 1 - 0.45 * sat((far - LEG.max + 0.05) / 0.05) * sat(farD / 0.1) * sat((1.3 - this.loadLp) / 0.4));
     /* A leaning skier does not give up the support of the outside leg to get lower. */
     const rising = sat(-Math.sign(lean) * leanV * 1.5 - 0.3);
-    const give = ff * (0.9 - 0.8 * sat((Math.abs(lean) - 0.15) / 0.5) * (1 - sat((len - 1) / 0.1)) * (1 - rising));
+    const sinks = 0.9 - 0.8 * sat((Math.abs(lean) - 0.15) / 0.5) * (1 - sat((len - 1) / 0.1)) * (1 - rising);
+    const give = ff * (this.hopLeft > 0 ? Math.max(0.65, sinks) : sinks);
     /* From edge to edge the body passes low over the skis: the legs fold so that it is not thrown up by standing upright. */
     this.stand = Math.min(this.stand + 0.6 * h, H + 0.06, LEG.max);
     /* The foot outside of a turn is further away than the middle of the feet; its knee stays bent, except at walking pace. */
@@ -1437,7 +1454,8 @@ export class SkierSim {
     let leg = ff + Math.max(-give, Mb * (wl * wl * (lenC - len) - 1.7 * wl * lenD));
     if (this.jumpLeft > 0) {
       this.jumpLeft -= h;
-      leg = this.jumpPush * M * gN * sat((LEG.max - 0.02 - len) / 0.05);
+      /* In a turn the legs carry more than the weight, and the push comes on top of it. */
+      leg = Math.max(this.jumpPush * M * gN, ff + (this.jumpPush - 1) * M * gN) * sat((LEG.max - 0.02 - len) / 0.05);
       if (len > LEG.max - 0.03) this.jumpLeft = 0;
     }
     leg = clamp(leg, 0.06 * M * G, strength) * fade;
@@ -1795,7 +1813,7 @@ export class SkierSim {
     this.ly = I[0] * wp * qy + I[1] * wy * uy + I[2] * wr * by;
     this.lz = I[0] * wp * qz + I[1] * wy * uz + I[2] * wr * bz;
     this.tuckAir = 0;
-    this.jumpLeft = 0;
+    this.jumpLeft = this.hopLeft = 0;
     this.stroke.reset();
     this.strides = 0;
   }
@@ -1815,6 +1833,7 @@ export class SkierSim {
     this.brake = lp(this.brake, 0, 0.1);
     this.wedge = lp(this.wedge, 0, 0.15);
     this.jumpWas = false;
+    this.jumpKey = input.jump;
 
     /* attitude: angular momentum is conserved, the posture sets the inertia */
     const spinIn = Math.abs(input.airYaw) + Math.abs(input.airPitch);

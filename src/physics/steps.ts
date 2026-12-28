@@ -204,9 +204,9 @@ export class Stepper {
 
   /**
    * Advances the steps. Returns false when the skier starts to glide: he pushes off with the poles, or stands on skis
-   * that point down the hill without a key that keeps him stepping.
+   * that point down the hill without a key that keeps him stepping. A jump waits until both feet are on the snow.
    */
-  step(dt: number, input: ControlInput, steer: number, wedge: number, loose: number): boolean {
+  step(dt: number, input: ControlInput, steer: number, wedge: number, loose: number, jump = input.jump): boolean {
     if (!input.back) this.backing = false;
     else if (!this.wasBack) this.backing = true;
     this.wasBack = input.back;
@@ -227,8 +227,8 @@ export class Stepper {
     if (this.swinging >= 0) this.fly(dt);
     this.sideslip(dt, input, steer, loose);
     if (this.slide > 0) wedge = 0;
-    if (this.swinging < 0 && (this.slide < 0.05 || input.push || input.jump)) {
-      const next = this.choose(input, steer, wedge);
+    if (this.swinging < 0 && (this.slide < 0.05 || input.push || jump)) {
+      const next = jump ? null : this.choose(input, steer, wedge);
       if (next === null) return false;
       this.start(next, steer, wedge, loose);
     }
@@ -244,7 +244,6 @@ export class Stepper {
     const slope = Math.acos(Math.min(1, this.n.ny));
     const climb = this.fy;
     const turn = this.turnReady && Math.abs(steer) > 0.3;
-    if (input.jump) return null;
     /* The second foot always follows the first. */
     if (this.second) return this.move;
     if (input.push) return climb < CLIMB ? null : slope < STEEP ? 'herringbone' : 'settle';
