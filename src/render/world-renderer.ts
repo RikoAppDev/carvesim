@@ -13,9 +13,10 @@ import {
   type IUniform,
   type Material,
 } from 'three';
-import type { Environment, QualityLevel, Resort, SkiState, V3 } from '../core/types';
+import type { Environment, QualityLevel, Resort, SkierState, SkiState, V3 } from '../core/types';
 import type { Terrain } from '../world/terrain';
 import { Clipmap } from './clipmap';
+import { ContactShade, type Standing } from './contact-shade';
 import { Cascades } from './csm';
 import { DetailTextures } from './detail';
 import { Daylight } from './environment';
@@ -27,6 +28,7 @@ import { Post } from './post';
 import { QUALITY, type QualitySettings } from './quality';
 import { createShared, SHADOW_LAYER } from './shared';
 import { Sky } from './sky';
+import { SkyLight } from './skylight';
 import { loadRock, SnowMaterial } from './snow-material';
 import { SunVisibility } from './sunvis';
 import { lakeLevels, TerrainData } from './terrain-data';
@@ -92,8 +94,11 @@ export class WorldRenderer {
   private resort: Resort | null = null;
   private data: TerrainData | null = null;
   private vis: SunVisibility | null = null;
+  private skylight: SkyLight | null = null;
   private clip: Clipmap | null = null;
   private tracks: Tracks | null = null;
+  private contact: ContactShade | null = null;
+  private standing: Standing | null = null;
   private snow: SnowMaterial | null = null;
   private ground: Group | null = null;
   private groundCaster: Mesh | null = null;
@@ -156,6 +161,7 @@ export class WorldRenderer {
     this.banks = banks;
     this.resort = resort;
     this.terrain = terrain;
+    this.standing = null;
     const url = import.meta.env.BASE_URL;
     [this.rock, this.treeMaps] = await Promise.all([
       this.rock ?? loadRock(url, 1024, this.q.anisotropy),
@@ -179,13 +185,16 @@ export class WorldRenderer {
     this.vis.bake();
     this.clip = new Clipmap(this.data, q.tiles, q.cell);
     this.tracks = new Tracks(r, q.trackSize, q.trackLevels, q.anisotropy);
+    this.contact = new ContactShade(r, q.contactSize);
+    this.contact.setStanding(this.standing);
     this.snow = new SnowMaterial(
-      { ...this.shared, ...this.data.uniforms, ...this.clip.uniforms, ...this.tracks.uniforms, ...this.detail.uniforms },
+      { ...this.shared, ...this.data.uniforms, ...this.clip.uniforms, ...this.tracks.uniforms, ...this.detail.uniforms, ...this.contact.uniforms },
       q.glints,
       this.debug,
     );
     this.snow.own.tRock.value = this.rock;
-    this.snow.own.uTreeLine.value = treeLine(resort, terrain);
+    const wood = (this.snow.own.uTreeLine.value = treeLine(resort, terrain));
+    this.skylight = new SkyLight(r, this.data, this.shared, wood);
     const lakes = lakeLevels(resort.rasters.far, resort.meta.far, 1100 - resort.meta.baseAltitude);
     this.snow.own.uLakes.value.set(lakes[0] ?? 1e6, lakes[1] ?? 1e6, lakes[2] ?? 1e6, lakes[3] ?? 1e6);
     this.ground = new Group();
@@ -230,8 +239,10 @@ export class WorldRenderer {
     this.snow?.caster.dispose();
     this.data?.dispose();
     this.vis?.dispose();
+    this.skylight?.dispose();
     this.clip?.dispose();
     this.tracks?.dispose();
+    this.contact?.dispose();
     this.data = null;
   }
 
@@ -269,6 +280,7 @@ export class WorldRenderer {
       this.visSun.copy(this.daylight.sun);
       this.vis.begin(this.daylight.sun);
       this.vis.complete();
+      this.skylight!.complete();
     }
     this.sunLight.position.copy(this.daylight.sun).multiplyScalar(100);
     this.sunLight.color.setRGB(1, 1, 1);
@@ -322,6 +334,18 @@ export class WorldRenderer {
   /** The print of a boot: middle, unit vector towards the toe, depth. */
   addPrint(x: number, z: number, fx: number, fz: number, depth: number, groomed: number): void {
     this.tracks?.print(x, z, fx, fz, depth, groomed);
+  }
+
+  /** Trees, posts and walls that shade the snow at their foot. */
+  setStanding(things: Standing): void {
+    this.standing = things;
+    this.contact?.setStanding(things);
+  }
+
+  /** Somebody who takes skylight from the snow in the next picture. */
+  addFigure(s: SkierState): void {
+    const d = Math.max(Math.abs(s.com.x - this.focus.x), Math.abs(s.com.z - this.focus.z));
+    if (d < 39) this.contact?.figure(s, this.terrain!.height(s.com.x, s.com.z), d);
   }
 
   addSpray(ski: SkiState, vel: V3): void {
@@ -380,7 +404,11 @@ export class WorldRenderer {
     s.uPix.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / cam.zoom / post.scene.height;
 
     this.gpu.begin('prepare');
-    if (this.daylight.tick(e[13])) this.scene.environment = this.sky.updateEnvironment();
+    if (this.daylight.tick(e[13])) {
+      this.scene.environment = this.sky.updateEnvironment();
+      this.skylight!.begin();
+    }
+    this.skylight!.tick(1);
     if (!vis.settled) vis.tick(2, this.dt);
     else if (this.visSun.distanceToSquared(this.daylight.sun) > 4e-6) {
       this.visSun.copy(this.daylight.sun);
@@ -394,6 +422,7 @@ export class WorldRenderer {
     const cz = nearSkier ? this.focus.z : e[14];
     const above = e[13] - terrain.height(e[12], e[14]);
     tracks.update(cx, cz, e[12], e[14]);
+    this.contact!.render(nearSkier ? this.focus : s.uCam.value);
     clip.grooves = tracks.total > 0;
     clip.update(cam, cx, cz, Math.max(0, above), 75, s.uPix.value);
     this.forest?.uniforms.uFocus.value.set(this.focus.x - e[12], this.focus.y - e[13], this.focus.z - e[14], this.reveal);
@@ -429,7 +458,7 @@ export class WorldRenderer {
     st.triangles = r.info.render.triangles;
     const ms = performance.now() - t0;
     st.cpuMs += (ms - st.cpuMs) * 0.08;
-    st.textureMB = ((this.forest?.bytes ?? 0) + data.bytes + vis.bytes + tracks.bytes + this.cascades.bytes + post.bytes + this.detail.bytes + 1024 * 1024 * 4 * 4 * 1.33) / 1048576;
+    st.textureMB = ((this.forest?.bytes ?? 0) + data.bytes + vis.bytes + this.skylight!.bytes + this.contact!.bytes + tracks.bytes + this.cascades.bytes + post.bytes + this.detail.bytes + 1024 * 1024 * 4 * 4 * 1.33) / 1048576;
     let g = 0;
     for (const k in this.gpu.ms) g += this.gpu.ms[k];
     st.gpuMs = g;

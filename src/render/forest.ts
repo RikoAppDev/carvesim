@@ -27,7 +27,7 @@ import { Pass } from './pass';
 import type { QualitySettings } from './quality';
 import type { Shared } from './shared';
 import type { WellSource } from './tracks';
-import { AZIMUTHS, bakeMaterial, cardCaster, cardMaterial, ELEVATIONS, meshCaster, meshMaterial } from './tree-material';
+import { AZIMUTHS, bakeMaterial, CARD_BLEND, CARD_FAR, cardCaster, cardMaterial, ELEVATIONS, farCardMaterial, meshCaster, meshMaterial } from './tree-material';
 import { buildTree, TREES } from './tree-mesh';
 import { treeHeight, treeSeed, treeVariant } from './tree-outline';
 
@@ -87,6 +87,7 @@ export class Forest {
   private readonly near: Lod[] = [];
   private readonly mid: Lod[] = [];
   private readonly cast: Lod[] = [];
+  private readonly chunks: { near: Mesh; far: Mesh; sphere: Sphere }[] = [];
   private readonly shape = TREES.map(() => new Vector2(1, 0.2));
   /** Trees that somebody rides into: foot (x, z) and present push of the boughs, m. */
   private readonly knocks = Array.from({ length: KNOCKS }, () => new Vector4());
@@ -117,6 +118,7 @@ export class Forest {
       uKnock: { value: this.knocks },
       uShape: { value: this.shape },
       uNear: { value: new Vector2(this.tMid, this.tMid * 0.16) },
+      uKeep: { value: q.treeFar },
       tCardC: { value: null },
       tCardN: { value: null },
     };
@@ -315,7 +317,8 @@ export class Forest {
     const index = new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
     const show = cardMaterial(this.uniforms);
     const cast = cardCaster(this.uniforms);
-    this.materials.push(show, cast);
+    const blend = farCardMaterial(this.uniforms);
+    this.materials.push(show, cast, blend);
     const size = Math.ceil(this.cols / CHUNKS);
     const t = this.trees;
     for (let cj = 0; cj < CHUNKS; cj++)
@@ -352,13 +355,21 @@ export class Forest {
         const caster = new Mesh(g, cast);
         caster.layers.set(cascadeLayer(1));
         caster.layers.enable(cascadeLayer(2));
-        this.meshes.push(mesh, caster);
+        const far = new Mesh(g, blend);
+        far.renderOrder = 7;
+        this.chunks.push({ near: mesh, far, sphere: g.boundingSphere });
+        this.meshes.push(mesh, far, caster);
       }
   }
 
   /** Gathers near trees. `planes` are camera-relative frustum side planes as in the clipmap. */
   update(camX: number, camZ: number, focusX: number, focusZ: number, sun: Vector3, planes: Float64Array): void {
     if (this.count === 0) return;
+    for (const c of this.chunks) {
+      const d = Math.hypot(c.sphere.center.x - camX, c.sphere.center.z - camZ);
+      c.near.visible = d - c.sphere.radius < CARD_FAR;
+      c.far.visible = d + c.sphere.radius > CARD_FAR - CARD_BLEND;
+    }
     for (const l of this.near) l.count = 0;
     for (const l of this.mid) l.count = 0;
     const t = this.trees;

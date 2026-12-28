@@ -215,7 +215,9 @@ function drifts(h: House) {
     const nx = (h.poly[j][1] - h.poly[i][1]) / L;
     const nz = (h.poly[j][0] - h.poly[i][0]) / L;
     const rows: number[][] = [];
-    for (const [ring, lift, tilt] of [[inner, 0.2, 0.22], [mid, 0.08, 0.16], [outer, -0.06, 0.04]] as const) {
+    // The wall takes a third of the sky from the snow at its foot, as in ContactShade.
+    for (const [ring, lift, tilt, open] of [[inner, 0.2, 0.22, 0.62], [mid, 0.08, 0.16, 0.66], [outer, -0.06, 0.04, 0.7]] as const) {
+      g.shade(open);
       const row: number[] = [];
       for (let e = 0; e <= k; e++) {
         const t = e / k;

@@ -1,10 +1,13 @@
-import { DoubleSide, GLSL3, RawShaderMaterial, type IUniform } from 'three';
+import { CustomBlending, DoubleSide, GLSL3, OneFactor, OneMinusSrcAlphaFactor, RawShaderMaterial, type IUniform } from 'three';
 import { PRECISION } from './pass';
 import { COMMON_GLSL, SHADOW_GLSL } from './shared';
 
 /** Impostor frames: azimuths across, elevations down, in degrees above the horizon. */
 export const AZIMUTHS = 12;
 export const ELEVATIONS = [0, 28, 62] as const;
+/** Beyond this distance crowns are only a few pixels wide and are blended, metres. */
+export const CARD_FAR = 640;
+export const CARD_BLEND = 120;
 
 /** Instance data shared by meshes and impostors: position and height; packed yaw, variant, tint, width. */
 const INSTANCE = /* glsl */ `
@@ -23,7 +26,7 @@ uniform vec3 uCam;
 const SHADE = /* glsl */ `
 /** How much snow lies on the branches, 0..1. */
 uniform float uTreeSnow;
-vec3 lightTree(vec3 alb, float snow, vec3 N, vec3 crown, float ao, float vis, float y, float svf){
+vec3 lightTree(vec3 alb, float snow, vec3 N, vec3 crown, float ao, float vis, float y, float svf, float far){
   vec3 L = uSunDir;
   float wrap = mix(0.32,0.12,snow);
   float nl = saturate1((dot(N,L)+wrap)/(1.0+wrap));
@@ -33,7 +36,7 @@ vec3 lightTree(vec3 alb, float snow, vec3 N, vec3 crown, float ao, float vis, fl
   vec3 Es = sunIrradiance(y)*(vis*(nl+thru)*mix(0.35,1.0,ao)*self);
   vec3 up = normalize(mix(crown,N,0.65)+vec3(0.0,0.15,0.0));
   float open = ao*svf*(0.55+0.45*N.y);
-  vec3 Ea = skyIrradiance(up)*open + uBounce*PI*(0.5-0.5*N.y)*0.55*ao*svf;
+  vec3 Ea = skyIrradiance(up)*open + mix(uBounceSky,uBounce,far)*PI*(0.5-0.5*N.y)*0.55*ao*svf;
   return alb*(1.0/PI)*(Es+Ea);
 }
 `;
@@ -199,7 +202,7 @@ void main(){
     vec2 cs = cascadeShadow(vRel+vCrown*0.05,vec3(0.0));
     vis = far*cloudShadow(xz,y)*mix(canopy,cs.x,cs.y);
   }
-  vec3 Lo = lightTree(alb, s, N, normalize(vCrown), ao, vis, y, mix(0.55,1.0,smoothstep(0.0,14.0,vAbove)));
+  vec3 Lo = lightTree(alb, s, N, normalize(vCrown), ao, vis, y, mix(0.55,1.0,smoothstep(0.0,14.0,vAbove)), far);
   outColor = vec4(aerial(Lo,vRel,0.35+0.65*far), clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
 }`;
 
@@ -236,6 +239,11 @@ uniform vec3 uSunDir;
 ${FRAMES}
 /** Where impostors begin, metres, and the blend length. */
 uniform vec2 uNear;
+/** Where cards are blended instead of masked, metres, and the length of the change. */
+#define FAR_AO 0.72
+/** Share of the trees that is drawn far away. */
+uniform float uKeep;
+const vec2 uFar = vec2(${CARD_FAR.toFixed(1)},${CARD_BLEND.toFixed(1)});
 out vec3 vF0;
 #ifndef CASTER
 out vec3 vF1;
@@ -244,6 +252,10 @@ flat out vec4 vYaw;
 flat out vec4 vSun;
 flat out vec3 vAirT, vAirL;
 out float vSvf;
+#ifdef FAR
+/** Light of the sun and of the surroundings, times 1 / pi. */
+out vec3 vSunE, vAmb;
+#endif
 #endif
 void main(){
   unpackInstance();
@@ -254,6 +266,21 @@ void main(){
   float wide = 0.82+0.36*iVar.w;
   float R = shape.y*H*wide;
   float dist = length(base.xz);
+#ifndef CASTER
+#ifdef FAR
+  vFade = smoothstep(uFar.x-uFar.y,uFar.x-0.5*uFar.y,dist);
+  // Each tree fades out at a distance of its own, and the rest covers for it.
+  float keep = mix(1.0,uKeep,smoothstep(700.0,1600.0,dist));
+  vFade *= 1.0-smoothstep(keep-0.1,keep,0.9*fract(iVar.x*7.3+iVar.z*3.1+iVar.w*5.7));
+  R /= mix(1.0,keep,0.8);
+#else
+  vFade = min(uNear.x > 0.0 ? smoothstep(uNear.x-uNear.y,uNear.x,dist)*2.0 : 2.0, smoothstep(uFar.x,uFar.x-0.5*uFar.y,dist)*2.0);
+#endif
+  // Most trees of a chunk belong to another range or stand outside the picture.
+  vec4 clip = projectionMatrix*vec4(mat3(viewMatrix)*(base+vec3(0.0,H*0.5,0.0)),1.0);
+  float edge = clip.w+H*max(projectionMatrix[0][0],projectionMatrix[1][1]);
+  if (vFade <= 0.0 || abs(clip.x) > edge || abs(clip.y) > edge){ gl_Position = vec4(0.0,0.0,2.0,0.0); return; }
+#endif
 #ifdef CASTER
   vec3 toEye = uSunDir;
 #else
@@ -283,7 +310,6 @@ void main(){
   vF1 = vec3((f1+st.x)/AZ, vF0.y, vF0.z);
   vBlend = smoothstep(0.3,0.7,fr);
   vAbove = (rel.y-base.y);
-  vFade = uNear.x > 0.0 ? smoothstep(uNear.x-uNear.y,uNear.x,dist)*2.0 : 2.0;
   vYaw = vec4(cos(yaw),sin(yaw),mix(0.75,1.2,iVar.z),mix(0.9,1.1,fract(iVar.z*9.7)));
   vec2 vs = visRaw(iPos.xz);
   vSun = vec4(smoothstep(1.0,-1.0,vs.x-H*0.08), vs.y, H, cloudShadow(iPos.xz,iPos.y));
@@ -293,7 +319,15 @@ void main(){
   vAirT = aerial(vec3(1.0),mid,lit)-vAirL;
   vSvf = mix(0.5,1.0,smoothstep(0.0,14.0,vAbove));
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*rel,1.0);
-  if (vFade <= 0.0) gl_Position = vec4(0.0,0.0,2.0,0.0);
+#ifdef FAR
+  // One view is enough here; each tree changes over at an angle of its own.
+  if (fr > 0.25+0.5*iVar.z) vF0.x = vF1.x;
+  // At this size a crown is a cone with a rough surface: light from the shape of the card alone.
+  vec3 N = normalize(right*(aCorner.x*0.9)+vec3(h.x*0.6,0.4,h.y*0.6));
+  float dl = dot(N,uSunDir);
+  vSunE = sunIrradiance(uCam.y)*(vSun.x*vSun.w/PI*FAR_AO*(max(0.0,(dl+0.22)/1.22)+max(0.0,-dl)*0.19)*smoothstep(-0.75,0.35,dl+0.2*uSunDir.y));
+  vAmb = (skyIrradiance(normalize(N+vec3(0.0,0.2,0.0)))*(0.55+0.45*N.y)+mix(uBounceSky,uBounce,vSun.x)*(PI*0.55*(0.5-0.5*N.y)))*(FAR_AO*vSvf/PI);
+#endif
 #endif
 }`;
 
@@ -304,16 +338,33 @@ flat in vec4 vYaw;
 flat in vec4 vSun;
 flat in vec3 vAirT, vAirL;
 uniform sampler2DArray tCardC, tCardN;
+#ifdef FAR
+in vec3 vSunE, vAmb;
+#endif
 out vec4 outColor;
 ${COMMON_GLSL}
 ${SHADE}
 float mipOf(vec2 uv, vec2 size){ vec2 x = dFdx(uv)*size, y = dFdy(uv)*size; return max(0.0,0.5*log2(max(dot(x,x),dot(y,y)))); }
+/** The small mip levels mix the feet of the next row of views into the top edge of a frame. */
+float inFrame(float lod){
+  return smoothstep(0.4,1.4,(1.0-fract(vF0.y*${ELEVATIONS.length}.0))*float(textureSize(tCardC,0).y)*exp2(-lod)/${ELEVATIONS.length}.0);
+}
 void main(){
+#ifdef FAR
+  // Trees of a few pixels are blended, with a soft edge. Averaging thins the crown out, which the exponent makes up for.
+  vec4 c = texture(tCardC,vF0);
+  float lod = mipOf(vF0.xy,vec2(textureSize(tCardC,0).xy));
+  float a = (1.0-pow(1.0-saturate1(c.a),1.0+0.30*min(lod,4.0)))*inFrame(lod)*vFade;
+  if (a < 0.004) discard;
+  vec3 alb = c.rgb*c.rgb/max(c.a*c.a,0.02);
+  alb *= mix(vec3(vYaw.z,vYaw.z*vYaw.w,vYaw.z),vec3(1.0),smoothstep(0.35,0.7,alb.g));
+  float canopy = 0.55*(1.0-0.9*smoothstep(-0.30*vSun.z,0.12*vSun.z,vSun.y-vAbove));
+  outColor = vec4((alb*(vSunE*canopy+vAmb)*vAirT+vAirL)*a, a);
+#else
   vec4 c = texture(tCardC,vF0), n = texture(tCardN,vF0);
   if (vBlend > 0.01){ c = mix(c,texture(tCardC,vF1),vBlend); n = mix(n,texture(tCardN,vF1),vBlend); }
   float lod = mipOf(vF0.xy,vec2(textureSize(tCardC,0).xy));
-  float a = c.a*(1.0+0.30*min(lod,4.0));
-  // Far trees are a few pixels wide: there coverage is an honest average, near ones get a crisp outline.
+  float a = c.a*(1.0+0.30*min(lod,4.0))*inFrame(lod);
   a = mix((a-0.42)/max(fwidth(a),1e-3)+0.5, a, smoothstep(0.8,2.5,lod));
   if (a < 0.06) discard;
   vec3 alb = c.rgb*c.rgb/max(c.a*c.a,0.02);
@@ -325,8 +376,9 @@ void main(){
   // Shade of the neighbours, and of the tree's own boughs, which a flat card cannot cast on itself.
   float canopy = (1.0-0.9*smoothstep(-0.30*vSun.z,0.12*vSun.z,vSun.y-vAbove))*mix(0.38,0.95,ao*ao);
   vec3 crown = normalize(N+vec3(0.0,0.2,0.0));
-  vec3 Lo = lightTree(alb, snow, N, crown, ao, vSun.x*canopy*vSun.w, uCam.y, vSvf);
+  vec3 Lo = lightTree(alb, snow, N, crown, ao, vSun.x*canopy*vSun.w, uCam.y, vSvf, vSun.x);
   outColor = vec4(Lo*vAirT+vAirL, clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
+#endif
 }`;
 
 const CARD_CASTER_FRAG = /* glsl */ `${PRECISION}
@@ -398,6 +450,13 @@ export function meshCaster(u: U): RawShaderMaterial {
 }
 export function cardMaterial(u: U): RawShaderMaterial {
   return new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: DoubleSide, alphaToCoverage: true });
+}
+/** Crowns narrower than a few pixels: true coverage instead of the few steps of the sample mask. */
+export function farCardMaterial(u: U): RawShaderMaterial {
+  return new RawShaderMaterial({
+    glslVersion: GLSL3, uniforms: u, vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: DoubleSide, defines: { FAR: 1 },
+    transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+  });
 }
 export function cardCaster(u: U): RawShaderMaterial {
   const m = new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: CARD_VERT, fragmentShader: CARD_CASTER_FRAG, side: DoubleSide, colorWrite: false, defines: { CASTER: 1 } });

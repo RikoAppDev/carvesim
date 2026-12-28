@@ -57,6 +57,10 @@ export class WorldRenderer {
   addTrack(id: number, ski: SkiState): void;
   /** Snow thrown up by an edge or a ski, driven by load and slip of the segments. */
   addSpray(ski: SkiState, vel: V3): void;
+  /** Trees, walls and posts that keep skylight from the snow. Once per resort. */
+  setStanding(things: Standing): void;
+  /** Somebody who keeps skylight from the snow in the next picture. Once per picture for everybody. */
+  addFigure(state: SkierState): void;
   update(dt: number, time: number, focus: V3): void;
   render(): void;
   readonly stats: { fps: number; cpuMs: number; drawCalls: number; triangles: number };
@@ -164,6 +168,23 @@ The falling body is an articulated tree of 16 rigid segments (`articulated.ts`),
 `node tools/physics/run.mjs ../character/garment` measures how deep trousers, boots and jacket go through each other in every movement.
 
 The skirt of the jacket is corrected in the vertex shader (`src/character/drape.ts`): it hangs from the hips, never sinks below the trousers under it, and goes with the thigh when the hip bends. A new shader for the jacket has to include the same rule, otherwise the trousers come through.
+
+## Light on the snow
+
+Snow in the shade shows nothing but skylight, so skylight has a direction, a horizon and bodies that block it:
+
+| file | purpose |
+|---|---|
+| `src/render/skylight.ts` | per place and colour channel the vector B = integral of L(w) w dw over the hemisphere above the slope: sky above the real horizon, lit slopes below it. The irradiance of any furrow is dot(B, n). Two grids of 400 x 400, refreshed in slices when the hour or the weather changes |
+| `src/render/contact-shade.ts` | share of the sky that bodies take from the snow: a texture array with windows of 8 m (player), 72 m (figures) and 336 m (trees, walls, posts), filled with closed-form occluders |
+| `src/render/snow-material.ts` | corduroy, seams, worn snow and tracks as slopes and openness; every place multiplies B by its openness and the contact shade |
+| `src/render/detail.ts` | tiled heights of the snow surface; the third layer is a piste after a day of skiing, laid along the fall line in patches |
+
+The snow shader uses all 16 texture units that WebGL2 guarantees. Something new has to share a texture with something that is there.
+
+`tGroom` holds the distance from the middle of the groomed run at each node: 15 bits in steps of 4 mm, 0 for none. The top bit marks the run that lies on top where two meet; its last pass ends in a clean edge.
+
+Trees beyond 640 m are blended with their true coverage instead of masked, because a crown there is only a few pixels wide.
 
 ## Budgets (2560 x 1440, quality high)
 

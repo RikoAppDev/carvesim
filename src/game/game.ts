@@ -278,6 +278,7 @@ export class Game {
     lifts.say = (key) => this.liftSays(key);
     const height = (x: number, z: number) => ground.height(x, z);
     const obstacles = new Obstacles(resort, height, lifts.solids, props.markers, props.bodies.list);
+    this.renderer.setStanding(obstacles);
     this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
     this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
     this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
@@ -1105,6 +1106,9 @@ export class Game {
       if (w.lifts.people) for (const o of w.lifts.people.states) all.push(o);
       this.crowd!.update(all, step, cam);
     }
+    if (av.object.visible) this.renderer.addFigure(s);
+    for (const r of this.rivals) this.renderer.addFigure(r.sim.state);
+    for (const o of this.seen) this.renderer.addFigure(o);
     if (this.phase === 'title') {
       this.titleCamera(cam, w);
       return;

@@ -121,6 +121,7 @@ export class Daylight {
     }
     const skyNow = skyE.add(moon).multiplyScalar(1 - overcast).add(deck.clone().multiplyScalar(Math.PI * overcast));
     s.uBounce.value.copy(sunH).multiplyScalar(this.direct * 0.6).add(skyNow).multiplyScalar(0.82 / Math.PI);
+    s.uBounceSky.value.copy(skyNow).multiplyScalar((0.82 * 0.85) / Math.PI);
 
     s.uAirSun.value.copy(full).multiplyScalar(this.direct);
     s.uAirMs.value

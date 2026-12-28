@@ -34,15 +34,18 @@ export class Pass {
   constructor(
     fragment: string,
     uniforms: Record<string, IUniform>,
-    opts: { blending?: Blending; defines?: Record<string, string | number> } = {},
+    opts: { blending?: Blending; defines?: Record<string, string | number>; outputs?: number } = {},
   ) {
     this.uniforms = uniforms;
+    // Further targets are written as outColor1, outColor2 ...
+    let out = 'layout(location=0) out vec4 outColor;';
+    for (let k = 1; k < (opts.outputs ?? 1); k++) out += ` layout(location=${k}) out vec4 outColor${k};`;
     this.material = new RawShaderMaterial({
       glslVersion: GLSL3,
       uniforms,
       defines: opts.defines ?? {},
       vertexShader: `${PRECISION}in vec3 position; out vec2 vUv; void main(){ vUv=position.xy*0.5+0.5; gl_Position=vec4(position.xy,0.0,1.0); }`,
-      fragmentShader: `${PRECISION}in vec2 vUv; out vec4 outColor;\n${fragment}`,
+      fragmentShader: `${PRECISION}in vec2 vUv; ${out}\n${fragment}`,
       depthTest: false,
       depthWrite: false,
       blending: opts.blending ?? NoBlending,

@@ -26,8 +26,13 @@ export function createShared() {
     /** Direct irradiance at base altitude + 0, 1200, 2400, 3600 m. */
     uSunE: { value: [new Vector3(), new Vector3(), new Vector3(), new Vector3()] },
     uSH: { value: Array.from({ length: 9 }, () => new Vector3()) },
-    /** Radiance of the snow around, as seen from above. */
+    /** Radiance of the snow around, as seen from above: in the sun and in the shade of a mountain. */
     uBounce: v3(),
+    uBounceSky: v3(),
+    /** Light of sky and surroundings over the land, see SkyLight. */
+    tAmb: tex(),
+    uAmbG: v4(0, 0, 1, 1),
+    uAmbF: v4(0, 0, 1, 1),
     /** Sun irradiance and isotropic radiance that light the air between camera and object. */
     uAirSun: v3(),
     uAirMs: v3(),
@@ -67,7 +72,7 @@ export const COMMON_GLSL = /* glsl */ `
 #define PI 3.141592653589793
 #endif
 #define CASCADES ${CASCADES}
-uniform vec3 uCam, uWind, uSunDir, uBounce, uAirSun, uAirMs, uCloudRad;
+uniform vec3 uCam, uWind, uSunDir, uBounce, uBounceSky, uAirSun, uAirMs, uCloudRad;
 uniform float uTime, uPix, uPeak, uVisMix;
 uniform vec3 uSunE[4];
 uniform vec3 uSH[9];

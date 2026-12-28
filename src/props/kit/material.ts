@@ -103,7 +103,7 @@ function worldAmbient(s: Shader) {
       // Lying snow has the slopes of the valley around it, as the terrain does with its sky-view factor.
       if (vKLayer==8) wOpen = 0.9;
       #endif
-      vec3 wE = skyIrradiance(wN)*wOpen + uBounce*PI*(1.0-wOpen*(0.5+0.5*wN.y))*mix(0.5,1.0,wFar);
+      vec3 wE = skyIrradiance(wN)*wOpen + mix(uBounceSky,uBounce,wFar)*PI*(1.0-wOpen*(0.5+0.5*wN.y));
       reflectedLight.indirectDiffuse = diffuseColor.rgb*(1.0-metalnessFactor)*RECIPROCAL_PI*wE;
       // The reflection map knows nothing of the shadow of the mountains.
       reflectedLight.indirectSpecular *= mix(0.55,1.0,wFar);

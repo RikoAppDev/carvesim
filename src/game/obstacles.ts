@@ -220,9 +220,9 @@ export class Obstacles {
   /** x, z, trunk radius, radius of the boughs near the snow, height. */
   readonly trees: Float32Array;
   private readonly forest: Grid;
-  private readonly fixed: Float32Array;
+  readonly fixed: Float32Array;
   private readonly fixedGrid: Grid;
-  private walls = new Float32Array(0);
+  readonly walls: Float32Array;
   private readonly wallGrid: Grid;
   private readonly houses: { poly: number[]; height: number }[] = [];
   private readonly markerGrid: Grid;

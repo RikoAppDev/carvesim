@@ -21,6 +21,9 @@ import type { Terrain } from '../world/terrain';
 import { Pass } from './pass';
 import { SURFACE_GLSL } from './surface-glsl';
 
+/** Width of one groomer pass, metres. */
+export const PASS_WIDTH = 5.2;
+
 /** GPU copies of the resort grids and textures derived from them. */
 export class TerrainData {
   readonly uniforms: Record<string, IUniform>;
@@ -213,20 +216,26 @@ void main(){
   outColor = vec4(svf, 0.5+0.9*c1, 0.5+1.5*c2, cov/8.0);
 }`;
 
+const NONE = 255;
+const RUNS = 127;
+/** Outer edge of the pass at the lateral distance a; the middle pass lies astride the centre line. */
+const passEdge = (a: number): number => (Math.max(0, Math.round(a / PASS_WIDTH - 0.5)) + 0.5) * PASS_WIDTH;
+
 /**
- * Lateral distance from the smoothed centre line of the nearest groomed piste, 2 mm steps around 32768,
- * 0 = no line. The groomer ridges are lines of equal lateral distance.
+ * Lateral distance from the smoothed centre line of a groomed piste, 4 mm steps around 16384 in the lower 15 bits,
+ * 0 = no line. The groomer ridges are lines of equal lateral distance. Where two runs meet, the longer one is groomed
+ * last and over whole passes, so the seam is the outer edge of its last pass; the top bit marks its nodes there.
  */
 function buildGroomCoordinate(resort: Resort): Uint8Array {
   const g = resort.meta.core;
   const dist = resort.rasters.pisteDist;
   const out = new Uint8Array(g.cols * g.rows * 2);
-  const best = new Uint16Array(g.cols * g.rows).fill(65535);
+  const best = new Uint8Array(g.cols * g.rows).fill(NONE);
   // The main run is groomed over its full width and side runs end at its border.
   const runs = resort.meta.pistes.filter((p) => p.groomed && p.line.length >= 6).sort((a, b) => b.line.length - a.line.length);
   for (let rank = 0; rank < runs.length; rank++) {
     const p = runs[rank];
-    const own = Math.min(79, rank);
+    const own = Math.min(RUNS - 1, rank);
     const n = p.line.length / 2;
     // A groomer drives wide arcs and does not follow every wiggle of a mapped line.
     const line = Float64Array.from(p.line);
@@ -248,7 +257,8 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
       if (i > n - 1) return line[(n - 1) * 2 + c] + (line[(n - 1) * 2 + c] - line[(n - 2) * 2 + c]) * (i - n + 1);
       return line[i * 2 + c];
     };
-    const half = Math.min(64, p.width / 2 + 14);
+    const inner = passEdge(p.width / 2 + 3);
+    const half = Math.max(inner, passEdge(Math.min(62, p.width / 2 + 14)));
     for (let k = -3; k < n + 2; k++) {
       const sub = 6;
       const px = new Float64Array(sub + 1);
@@ -292,16 +302,36 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
             }
           }
           const a = Math.abs(u);
-          const key = Math.round(((a < p.width / 2 + 3 ? own : 80) * 128 + a) * 6);
-          if (a > half || key >= best[o]) continue;
+          const key = a < inner ? own : RUNS + own;
+          if (a > half || key > best[o]) continue;
+          // Another stretch of the same line may be nearer.
+          if (key === best[o] && a >= Math.abs(out[o * 2] * 256 + out[o * 2 + 1] - 16384) * 0.004) continue;
           best[o] = key;
-          const v = Math.round(32768 + u * 500);
+          const v = Math.round(16384 + u * 250);
           out[o * 2] = v >> 8;
           out[o * 2 + 1] = v & 255;
         }
       }
     }
   }
+  // Nodes of the upper run within two cells of the lower one.
+  const c = g.cols;
+  for (let j = 2; j < g.rows - 2; j++)
+    for (let i = 2; i < c - 2; i++) {
+      const o = j * c + i;
+      const a = best[o];
+      if (a === NONE) continue;
+      for (const q of [o + 1, o + c, o + c + 1, o + c - 1]) {
+        const b = best[q];
+        if (b === NONE || a % RUNS === b % RUNS) continue;
+        const top = a < b ? o : q;
+        for (let y = -2; y <= 2; y++)
+          for (let x = -2; x <= 2; x++) {
+            const n = top + y * c + x;
+            if (n >= 0 && n < best.length && best[n] !== NONE && best[n] % RUNS === best[top] % RUNS) out[n * 2] |= 128;
+          }
+      }
+    }
   return out;
 }
 

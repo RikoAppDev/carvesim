@@ -1,18 +1,22 @@
 import { DataArrayTexture, GLSL3, LinearFilter, LinearMipmapLinearFilter, RawShaderMaterial, RepeatWrapping, RGBAFormat, UnsignedByteType, Vector2, Vector4, type IUniform } from 'three';
 import { CLIPMAP_GLSL } from './clipmap';
+import { CONTACT_GLSL } from './contact-shade';
+import { SKIED } from './detail';
 import { PRECISION } from './pass';
 import { COMMON_GLSL, SHADOW_GLSL } from './shared';
+import { SKYLIGHT_FRAG, SKYLIGHT_VERT } from './skylight';
 import { SURFACE_GLSL } from './surface-glsl';
+import { PASS_WIDTH } from './terrain-data';
 import { TRACKS_GLSL } from './tracks';
 
-/** Pitch of the groomer comb and width of one groomer pass, metres. */
+/** Pitch of the groomer comb, metres. */
 const RIDGE = 0.065;
-const PASS_WIDTH = 5.2;
 
 export const TERRAIN_VERT = /* glsl */ `${PRECISION}
 ${CLIPMAP_GLSL}
 ${SURFACE_GLSL}
 ${TRACKS_GLSL}
+${SKYLIGHT_VERT}
 uniform mat4 projectionMatrix, viewMatrix;
 uniform vec3 uCam;
 out vec3 vRel;
@@ -28,12 +32,14 @@ void main(){
   vec3 s = surfaceFor(w,c);
   vP = w;
   vG = s.yz;
+  skyField(w);
   vRel = vec3(r.x, s.x-uCam.y+trackHeight(w,r,c), r.y);
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
 }`;
 
 /** Prepared snow at the lift stations: a mesh of its own over the terrain. */
 const BANK_VERT = /* glsl */ `${PRECISION}
+${SKYLIGHT_VERT}
 uniform mat4 projectionMatrix, viewMatrix;
 uniform vec3 uCam;
 in vec3 position, normal;
@@ -45,6 +51,7 @@ out float vCover;
 void main(){
   vRel = position-uCam;
   vP = position.xz;
+  skyField(position.xz);
   vG = -normal.xz/normal.y;
   vCover = cover;
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
@@ -73,23 +80,27 @@ uniform vec4 uLakes;
 out vec4 outColor;
 ${COMMON_GLSL}
 ${SHADOW_GLSL}
+${SKYLIGHT_FRAG}
+${CONTACT_GLSL}
 ${TRACKS_GLSL}
 
 uint hashU(uvec2 p){ uint h = p.x*0x27d4eb2du ^ p.y*0x165667b1u; h = (h^(h>>15))*0x85ebca6bu; return h^(h>>13); }
 
-float groomAt(ivec2 i){ vec2 e = texelFetch(tGroom,i,0).rg; return e.r*65280.0+e.g*255.0; }
+/** Lateral coordinate of a node, metres; y: 0 no line, 1 line, 2 line that lies over another one close by. */
+vec2 groomAt(ivec2 i){
+  vec2 e = texelFetch(tGroom,i,0).rg;
+  float v = floor(e.r*255.0+0.5)*256.0+floor(e.g*255.0+0.5), top = step(32768.0,v);
+  v -= top*32768.0;
+  return vec2((v-16384.0)*0.004, v < 0.5 ? 0.0 : 1.0+top);
+}
 /**
- * Where two lines meet: the straight ridges of the nearest node, continued up to a ragged seam.
+ * Straight continuation of the line of node i up to p (grid units f): coordinate, gradient, validity.
  * The gradient of a distance has length 1, which tells the neighbours of the same line from those of another.
  */
-vec4 groomSeam(vec2 p){
-  vec2 f = (p-uCoreG.xy)*uCoreG.w;
-  vec2 rag = texture(tNoise,p/19.0).rg-0.5;
-  ivec2 i = ivec2(floor(f+0.5+rag*1.3));
-  float c = groomAt(i), x0 = groomAt(i-ivec2(1,0)), x1 = groomAt(i+ivec2(1,0)), y0 = groomAt(i-ivec2(0,1)), y1 = groomAt(i+ivec2(0,1));
-  if (c < 0.5) return vec4(0.0);
-  vec2 gx = vec2(x0 < 0.5 ? 9e9 : c-x0, x1 < 0.5 ? 9e9 : x1-c)*0.002*uCoreG.w;
-  vec2 gy = vec2(y0 < 0.5 ? 9e9 : c-y0, y1 < 0.5 ? 9e9 : y1-c)*0.002*uCoreG.w;
+vec4 groomFrom(ivec2 i, vec2 f){
+  vec2 c = groomAt(i), x0 = groomAt(i-ivec2(1,0)), x1 = groomAt(i+ivec2(1,0)), y0 = groomAt(i-ivec2(0,1)), y1 = groomAt(i+ivec2(0,1));
+  vec2 gx = vec2(x0.y < 0.5 ? 9e9 : c.x-x0.x, x1.y < 0.5 ? 9e9 : x1.x-c.x)*uCoreG.w;
+  vec2 gy = vec2(y0.y < 0.5 ? 9e9 : c.x-y0.x, y1.y < 0.5 ? 9e9 : y1.x-c.x)*uCoreG.w;
   vec2 g = vec2(0.0);
   float best = 1e9;
   for (int k=0;k<4;k++){
@@ -99,10 +110,38 @@ vec4 groomSeam(vec2 p){
   }
   if (best > 0.08) return vec4(0.0);
   g = normalize(g);
-  return vec4((c-32768.0)*0.002+dot(g,(f-vec2(i))/uCoreG.w), g, 1.0);
+  return vec4(c.x+dot(g,(f-vec2(i))/uCoreG.w), g, 1.0);
+}
+/**
+ * Where two runs meet: the ridges of the upper run end at the edge of its last pass, those of the lower one run up
+ * to it. seam: direction across the edge and distance from it, negative on the upper run.
+ */
+vec4 groomSeam(vec2 f, out vec3 seam){
+  seam = vec3(0.0,0.0,1e3);
+  ivec2 i = ivec2(floor(f+0.5)), ia = ivec2(-1), ib = ivec2(-1);
+  float da = 1e9, db = 1e9, ua = 0.0;
+  for (int k=0;k<9;k++){
+    ivec2 q = i+ivec2(k%3-1,k/3-1);
+    vec2 e = groomAt(q), t = vec2(q)-f;
+    float d = dot(t,t);
+    if (e.y > 1.5){ if (d < da){ da = d; ia = q; ua = e.x; } }
+    else if (e.y > 0.5 && d < db){ db = d; ib = q; }
+  }
+  vec4 a = vec4(0.0);
+  if (ia.x >= 0){
+    a = groomFrom(ia,f);
+    if (a.w > 0.0){
+      float s = abs(a.x)-(floor(abs(ua)/${PASS_WIDTH.toFixed(2)}+0.5)+0.5)*${PASS_WIDTH.toFixed(2)};
+      seam = vec3(a.yz*sign(a.x),s);
+      if (s < 0.0 || ib.x < 0) return a;
+    }
+  }
+  vec4 b = ib.x >= 0 ? groomFrom(ib,f) : vec4(0.0);
+  return b.w > 0.0 ? b : a;
 }
 /** Lateral groomer coordinate (x) with gradient (yz); w = 0 where no line exists. */
-vec4 groomLine(vec2 p){
+vec4 groomLine(vec2 p, out vec3 seam){
+  seam = vec3(0.0,0.0,1e3);
   vec2 f = (p-uCoreG.xy)*uCoreG.w;
   ivec2 i = ivec2(floor(f+0.5));
   vec2 t = f-vec2(i);
@@ -114,17 +153,48 @@ vec4 groomLine(vec2 p){
   for (int b=0;b<3;b++){
     vec3 s;
     for (int a=0;a<3;a++){
-      vec2 e = texelFetch(tGroom, i+ivec2(a-1,b-1), 0).rg;
-      float v = e.r*65280.0+e.g*255.0;
-      if (v < 0.5) ok = 0.0;
-      s[a] = (v-32768.0)*0.002;
+      vec2 e = groomAt(i+ivec2(a-1,b-1));
+      if (e.y < 0.5) ok = 0.0;
+      s[a] = e.x;
       lo = min(lo,s[a]); hi = max(hi,s[a]);
     }
     r += vec3(wy[b]*dot(s,wx), wy[b]*dot(s,dx), dy[b]*dot(s,wx));
   }
   r.yz *= uCoreG.w;
-  if (ok < 0.5 || hi-lo > 7.5 || abs(length(r.yz)-1.0) > 0.05) return groomSeam(p);
+  if (ok < 0.5 || hi-lo > 7.5 || abs(length(r.yz)-1.0) > 0.05) return groomSeam(f,seam);
   return vec4(r, 1.0);
+}
+
+/**
+ * Piste after a day of skiing: one tile, laid in a honeycomb of patches that are turned to the fall line at their
+ * place and shifted at random, so that neither a grid nor a repeat shows. xy: slope, z: openness, w: time of wear.
+ */
+vec4 skiedOut(vec2 p, vec2 dx, vec2 dy){
+  const float CELL = 3.4;
+  vec2 q = p/CELL;
+  vec2 k = vec2(q.x-0.57735027*q.y, 1.15470054*q.y), b = floor(k), f = k-b;
+  vec3 w = f.x+f.y < 1.0 ? vec3(1.0-f.x-f.y,f.x,f.y) : vec3(f.x+f.y-1.0,1.0-f.y,1.0-f.x);
+  vec2 v0 = f.x+f.y < 1.0 ? b : b+1.0, v1 = f.x+f.y < 1.0 ? b+vec2(1.0,0.0) : b+vec2(1.0,0.0), v2 = f.x+f.y < 1.0 ? b+vec2(0.0,1.0) : b+vec2(0.0,1.0);
+  vec3 s = w*w*w; s *= s;
+  s = max(s/(s.x+s.y+s.z)-0.04,0.0);
+  s /= s.x+s.y+s.z;
+  vec4 o = vec4(0.0);
+  for (int j=0;j<3;j++){
+    if (s[j] <= 0.0) continue;
+    vec2 v = j==0 ? v0 : j==1 ? v1 : v2;
+    vec2 c = vec2(v.x+0.5*v.y, 0.8660254*v.y)*CELL;
+    vec2 g = textureLod(tGrad,((c-uCoreG.xy)*uCoreG.w+0.5)/vec2(uCoreN),3.0).rg;
+    float l = length(g);
+    vec2 d = l > 0.02 ? -g/l : vec2(0.0,1.0);
+    uint h = hashU(uvec2(ivec2(v)));
+    vec2 rnd = vec2(h&1023u,(h>>10)&1023u)/1024.0;
+    vec2 n = vec2(d.y,-d.x);
+    vec2 e = p-c;
+    vec4 t = textureGrad(tDet,vec3(vec2(dot(e,n),dot(e,d))/${SKIED.toFixed(1)}+rnd,2.0),vec2(dot(dx,n),dot(dx,d))/${SKIED.toFixed(1)},vec2(dot(dy,n),dot(dy,d))/${SKIED.toFixed(1)});
+    vec2 gt = (t.rg*2.0-1.0)*1.35;
+    o += s[j]*vec4(gt.x*n+gt.y*d,t.b/0.8,t.a);
+  }
+  return o;
 }
 
 /** Sparkle of single crystals: one random facet per cell, cells anchored in the world and sized by the pixel. */
@@ -142,16 +212,13 @@ float glintLayer(vec2 p, float cell, vec3 H, vec3 N, float seed){
 }
 
 /**
- * Forest seen from afar: random grain fixed to the ground whose size follows the pixel but never falls below one
- * crown, so there is a tree-sized pattern at every distance and nothing finer than a pixel. x: tone, y: gaps, 0..1.
+ * Forest seen from afar: crowns and gaps fixed to the ground, averaged over the footprint of the pixel by the texture
+ * filter, so that the pattern fades with the distance instead of growing with it. x: tone, y: gaps, 0..1.
  */
-vec2 treeGrain(vec2 p, float foot){
-  float l = log2(max(foot*0.55,1.8)/1.8), l0 = floor(l), f = l-l0;
-  float s = 1.0/(1.8*1024.0*exp2(l0)); // grains are about three texels wide
-  vec2 a = vec2(textureLod(tNoise,p*s,0.0).a, textureLod(tNoise,p.yx*s+0.37,0.0).a);
-  vec2 b = vec2(textureLod(tNoise,p*s*0.5,0.0).a, textureLod(tNoise,p.yx*s*0.5+0.37,0.0).a);
-  // Interpolation lowers the contrast; the factor restores it.
-  return clamp(0.5+(mix(a,b,f)-0.5)*(1.25+1.2*f*(1.0-f)),0.0,1.0);
+vec2 treeGrain(vec2 p){
+  // A little sharper than the filter for the long axis of the footprint.
+  vec4 a = texture(tNoise,p/1900.0,-0.7), b = texture(tNoise,p.yx/1130.0+0.37,-0.7);
+  return clamp(0.5+0.9*vec2(a.a-0.5,b.a-0.5)+0.8*vec2(b.g-0.5,a.g-0.5),0.0,1.0);
 }
 
 /** Large-scale structure of a rock face: horizontal strata (x) and couloirs down the fall line (y), 0..1. */
@@ -243,13 +310,26 @@ void main(){
 
   // Undisturbed surface detail, as height gradients in the xz plane.
   vec2 D = vec2(0.0);
-  float ao = 1.0, polish = 0.0, wear = 0.0, passTone = 0.0;
+  float ao = 1.0, polish = 0.0, wear = 0.0, worn = 0.0, passTone = 0.0;
   vec4 trk = trackSurface(vP, vRel.xz, dx, dy);
   float keep = 1.0-saturate1(trk.w*1.15);
 
   if (groomed > 0.01){
-    wear = groomed*smoothstep(1.02-uSnow.x-0.22, 1.02-uSnow.x+0.22, nm.r*0.55+nz.g*0.45);
-    vec4 u = dist < 160.0 ? groomLine(vP) : vec4(0.0);
+    // The middle of a run is skied out first; along its border the corduroy lasts longest.
+    float busy = smoothstep(0.3,0.8,uSnow.x);
+    wear = groomed*saturate1(busy*(0.45+0.75*smoothstep(1.0,11.0,edge))+(nm.r*0.55+nz.g*0.45-0.5)*1.5*busy);
+    if (wear > 0.01 && foot < 0.22){
+      vec4 sk = skiedOut(vP,dx,dy);
+      // Tracks cut the corduroy one by one until nothing of it is left.
+      float cutUp = mix(smoothstep(1.0-wear-0.05,1.0-wear+0.05,max(sk.w,0.02)), wear, smoothstep(0.05,0.2,foot));
+      wear = groomed*max(cutUp,smoothstep(0.8,1.0,wear));
+      worn = wear*keep*smoothstep(0.22,0.12,foot);
+      D += sk.xy*worn;
+      ao *= mix(1.0,sk.z,worn);
+    }
+    vec3 seam;
+    // Nothing of the comb is left where the snow is cut up.
+    vec4 u = dist < 160.0 && wear < 0.98 ? groomLine(vP,seam) : vec4(0.0);
     if (u.w > 0.0){
       vec2 gu = u.yz;
       vec2 w = vec2(dot(gu,dx),dot(gu,dy));
@@ -258,15 +338,17 @@ void main(){
       float id = floor(lane);
       float ds = (0.5-abs(fract(lane)-0.5))*${PASS_WIDTH.toFixed(2)};
       vec2 rnd = fract(vec2(sin(id*12.9898)*43758.5453, sin(id*78.233)*24634.6345));
-      float amp = groomed*(1.0-wear*0.92)*(0.72+0.5*nm.g)*keep;
+      float amp = groomed*(1.0-wear)*(0.72+0.5*nm.g)*keep;
+      // At a seam the comb of the later pass has filled the ends of the older ridges with crumbs.
+      amp *= 1.0-0.85*exp(-pow((seam.z-0.05)/0.09,2.0));
       float ph = (u.x+rnd.x*0.05)*${(2 * Math.PI / RIDGE).toFixed(5)};
       float cw = fw/${RIDGE.toFixed(4)};
       float f1 = exp(-4.93*cw*cw), f2 = exp(-19.7*cw*cw);
       // Light spreads a centimetre or two inside snow and fills the furrows, so shading sees flatter ridges.
       float k = 0.0068*${(2 * Math.PI / RIDGE).toFixed(5)};
       D -= gu*(k*amp*(0.5*sin(ph)*f1+0.2*sin(2.0*ph)*f2));
-      ao *= 1.0-0.3*amp*f1*(0.5-0.5*cos(ph));
-      ao *= 1.0-0.07*amp*(1.0-f1);
+      ao *= 1.0-0.42*amp*f1*(0.5-0.5*cos(ph));
+      ao *= 1.0-0.10*amp*(1.0-f1);
       // Seam between passes: a thin crumbly windrow, and a slightly different tilt and sheen per pass.
       float sf = exp(-pow(fw/0.12,2.0));
       float sb = smoothstep(0.25,0.75,nm.g+0.25*(nm.r-0.5));
@@ -274,6 +356,11 @@ void main(){
       float sgn = fract(lane)<0.5 ? 1.0 : -1.0;
       D += gu*(sgn*-0.4*sr*exp(-sr*sr)*sf*amp*sb);
       D += gu*((rnd.y-0.5)*0.022)*groomed;
+      if (abs(seam.z) < 0.5){
+        // Overlap: the last pass of the upper run ends in a low, crumbly ridge.
+        float sx = (seam.z-0.03-0.05*(texture(tNoise,vP/1.9).g-0.5))/0.075;
+        D += seam.xy*(-0.42*sx*exp(-sx*sx)*sf*(0.55+0.9*texture(tNoise,vP/0.9).g)*groomed*(1.0-wear)*keep);
+      }
       passTone = (rnd.y-0.5)*0.03*(1.0-wear)*groomed;
     }
     polish = groomed*(0.25+0.5*uSnow.y)*(0.35+0.65*wear);
@@ -282,10 +369,10 @@ void main(){
   vec2 wd = uWindDir, wn = vec2(-uWindDir.y,uWindDir.x);
   vec2 q = vec2(dot(vP,wd),dot(vP,wn));
   vec2 qx = vec2(dot(dx,wd),dot(dx,wn)), qy = vec2(dot(dy,wd),dot(dy,wn));
-  float soft = keep*mix(1.0,0.16+0.75*wear,groomed);
+  float soft = keep*mix(1.0,0.16+0.10*wear,groomed);
   // Wind works on open and convex ground, forests keep their powder smooth.
   float exposed = wild*(1.0-forest)*saturate1(0.25+2.2*(aux.b-0.5)+1.1*(nz.r-0.42)+0.0002*(worldY-500.0));
-  if (foot < 0.6){
+  if (foot < 0.6 && worn < 0.9){
     vec4 d1 = textureGrad(tDet,vec3(q/4.0,1.0),qx/4.0,qy/4.0);
     vec2 g = (d1.ba*2.0-1.0)*0.42*(0.3+0.7*nm.g)*soft*(groomed>0.5?0.7:1.0);
     if (exposed > 0.01){
@@ -314,7 +401,7 @@ void main(){
   alb *= 1.0+passTone;
   alb *= mix(1.0,0.965,wear*nm.r) - 0.025*wild*nz.b*(1.0-uSnow.z);
   float litter = smoothstep(0.35,0.95,forest)*wild;
-  alb *= mix(vec3(1.0), vec3(0.8,0.79,0.76), litter*smoothstep(0.42,0.72,texture(tNoise,vP/2.3).g)*0.65);
+  if (litter > 0.0) alb *= mix(vec3(1.0), vec3(0.8,0.79,0.76), litter*smoothstep(0.42,0.72,textureGrad(tNoise,vP/2.3,dx/2.3,dy/2.3).g)*0.65);
 
   // Rock breaks through where the snow cannot hold.
   float conv = (aux.g-0.5)*2.2;
@@ -356,11 +443,12 @@ void main(){
     float below = uTreeLine-worldY+(nz.r-0.5)*260.0;
     if (below > 0.0){
       vec4 n1 = texture(tNoise,vP/2300.0), n2 = texture(tNoise,vP/640.0);
-      vec2 g = treeGrain(vP,foot);
+      vec2 g = treeGrain(vP);
       float w = n1.r*0.66+n2.g*0.22+nz.g*0.12+(g.y-0.5)*0.09;
       float want = 0.62*smoothstep(0.10,0.38,slope)*smoothstep(1.5,1.05,slope)*smoothstep(0.0,170.0,below);
       float th = 0.71-want*0.5;
-      float wood = smoothstep(th-0.012,th+0.02,w)*smoothstep(0.0,0.2,want)*(1.0-rock*0.75);
+      float soften = max(0.016,0.6*fwidth(w));
+      float wood = smoothstep(th-soften,th+soften,w)*smoothstep(0.0,0.2,want)*(1.0-rock*0.75);
       // Stands are open near their edge and close up inside.
       wood *= smoothstep(0.10,0.34,g.y+smoothstep(0.0,0.10,w-th)*0.30);
       // Painted crowns are for the distance only.
@@ -398,13 +486,14 @@ void main(){
   float nl = saturate1((dot(N,L)+wrap)/(1.0+wrap));
   nl *= smoothstep(-0.12,0.1,nlm);
   vec3 Es = sunIrradiance(worldY)*vis;
-  if (!core) aux.r = 0.5+0.5*Nm.y;
-  float svf = aux.r*mix(1.0,0.5,smoothstep(0.1,0.9,forest));
+  float shelter = mix(1.0,0.5,smoothstep(0.1,0.9,forest));
   float lum = alb.g;
-  float aoMs = ao/(1.0-lum*0.85*(1.0-ao));
-  vec3 up = normalize(mix(N,Nm,0.35));
-  // The surroundings of a slope in the shade are mostly in the shade as well.
-  vec3 Ea = skyIrradiance(up)*svf*aoMs + uBounce*PI*(1.0-aux.r*(0.5+0.5*up.y))*aoMs*mix(0.5,1.0,farV);
+  float aoMs = ao/(1.0-lum*0.7*(1.0-ao));
+  float svf = vAmbR.w*shelter;
+  float contact = contactLight(vP);
+  // Under the trees part of the shade is already in the shelter of the stand.
+  contact = mix(contact,1.0,0.5*smoothstep(0.1,0.9,forest));
+  vec3 Ea = fieldIrradiance(N)*(shelter*aoMs*contact);
   vec3 Lo = alb*(1.0/PI)*(Es*nl + Ea);
 
   float nv = saturate1(dot(N,V));
@@ -424,7 +513,7 @@ void main(){
   float dd = nh*nh*(a2-1.0)+1.0;
   float spec = a2/(PI*dd*dd)*F*0.25/max(0.12,max(dot(N,L),0.0)*0.5+nv*0.5);
   Lo += Es*(spec*snow*(0.15+0.85*ice)*saturate1(dot(N,L)*4.0));
-  Lo += skyIrradiance(reflect(-V,N))*(0.3183*Fv*ice*0.7*svf);
+  Lo += skyIrradiance(reflect(-V,N))*(0.3183*Fv*ice*0.7*svf*contact);
 
   if (water > 0.0){
     vec3 R = reflect(-V,N);
@@ -458,7 +547,7 @@ void main(){
 #ifdef DEBUG_VIEW
   if (DEBUG_VIEW==1) outColor = vec4(N*0.5+0.5,1.0);
   if (DEBUG_VIEW==2) outColor = vec4(vec3(vis),1.0);
-  if (DEBUG_VIEW==3) outColor = vec4(vec3(aux.r),1.0);
+  if (DEBUG_VIEW==3) outColor = vec4(fieldIrradiance(Nm)/skyIrradiance(vec3(0.0,1.0,0.0))*0.5,1.0);
   if (DEBUG_VIEW==4) outColor = vec4(groomed,forest,bump,1.0);
 #endif
 }`;
