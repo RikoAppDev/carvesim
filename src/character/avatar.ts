@@ -78,6 +78,8 @@ export class SkierAvatar {
   private add(name: string, g: BufferGeometry, m: Material): SkinnedMesh {
     const s = new SkinnedMesh(g, m);
     s.name = `skier-${name}`;
+    // Before the snow, whose shading costs the most, so that nothing is shaded behind a body.
+    s.renderOrder = -12;
     s.bindMode = DetachedBindMode;
     s.bind(this.skeleton, new Matrix4());
     s.boundingSphere = BOUNDS;

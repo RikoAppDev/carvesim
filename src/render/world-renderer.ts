@@ -1,10 +1,12 @@
 import {
   DirectionalLight,
   Group,
+  InstancedMesh,
   Mesh,
   NoToneMapping,
   PerspectiveCamera,
   Scene,
+  SkinnedMesh,
   Vector3,
   WebGLRenderer,
   WebGLRenderTarget,
@@ -13,20 +15,23 @@ import {
   type IUniform,
   type Material,
 } from 'three';
+import { forgetting, PICTURES, refill } from '../core/pictures';
+import { finish, pause, sliced, type Work } from '../core/slices';
 import type { Environment, QualityLevel, Resort, SkierState, SkiState, V3 } from '../core/types';
-import type { Terrain } from '../world/terrain';
+import { treeLine, type Terrain } from '../world/terrain';
 import { Clipmap } from './clipmap';
 import { ContactShade, type Standing } from './contact-shade';
 import { Cascades } from './csm';
 import { DetailTextures } from './detail';
 import { Daylight } from './environment';
 import { Forest, loadTreeMaps, type TreeMaps } from './forest';
-import { GpuTimer } from './gpu-timer';
+import { GpuTimer, GpuWatch } from './gpu-timer';
 import { Particles } from './particles';
+import { ready } from './pass';
 import { bindSharedUniforms, patchMaterial, type PatchOptions } from './patch';
 import { Post } from './post';
 import { QUALITY, type QualitySettings } from './quality';
-import { createShared, SHADOW_LAYER } from './shared';
+import { createShared, LEAN, SHADOW_LAYER } from './shared';
 import { Sky } from './sky';
 import { SkyLight } from './skylight';
 import { loadRock, SnowMaterial } from './snow-material';
@@ -53,25 +58,21 @@ const DEFAULT_ENV: Environment = {
   snow: { freshDepth: 0.35, temperature: -6, pisteHardness: 0.35 },
 };
 
-/** World height of the upper forest edge: from the mapped trees, or from the latitude of the resort without them. */
-function treeLine(resort: Resort, terrain: Terrain): number {
-  const t = resort.rasters.trees;
-  if (t.length < 4 * 2000) return 1950 - 130 * (Math.abs(resort.meta.lat) - 46.6) - resort.meta.baseAltitude;
-  const step = Math.max(1, Math.floor(t.length / 4 / 4000)) * 4;
-  const h: number[] = [];
-  for (let k = 0; k < t.length; k += step) h.push(terrain.height(t[k], t[k + 1]));
-  h.sort((a, b) => a - b);
-  return h[Math.floor(h.length * 0.95)];
-}
+/** The browser or its graphics card cannot draw the game. */
+export class NoGraphics extends Error {}
 
 export class WorldRenderer {
   readonly scene = new Scene();
   readonly camera: PerspectiveCamera;
   /** How far the boughs between the camera and the skier thin out, 0..1. */
   reveal = 0;
-  readonly renderer: WebGLRenderer;
+  renderer: WebGLRenderer;
   readonly stats: RenderStats = { fps: 0, cpuMs: 0, drawCalls: 0, triangles: 0, gpuMs: 0, textureMB: 0 };
-  readonly gpu: GpuTimer;
+  gpu: GpuTimer;
+  watch: GpuWatch;
+  /** The graphics card has let go of everything: nothing is drawn until `restore` is done. */
+  down = false;
+  private losses = 0;
   /** Sun, sky and valley fog; `daylight.valleyFog` may be set before setEnvironment. */
   readonly daylight: Daylight;
   /** Debug view of the terrain shader: 0 off, 1 normals, 2 sun, 3 sky view, 4 masks. */
@@ -80,12 +81,12 @@ export class WorldRenderer {
   private q: QualitySettings;
   private readonly shared = createShared();
   private readonly sunLight = new DirectionalLight(0xffffff, 1);
-  private readonly post: { v: Post };
+  private post: { v: Post };
   private readonly black = new WebGLRenderTarget(1, 1, { depthBuffer: false });
   private detail: DetailTextures;
   private cascades: Cascades;
   private particles: Particles;
-  private readonly sky: Sky;
+  private sky: Sky;
   private rock: DataArrayTexture | null = null;
   private treeMaps: TreeMaps | null = null;
   private forest: Forest | null = null;
@@ -113,11 +114,40 @@ export class WorldRenderer {
   private height = 1;
   private dpr = 1;
   private renderScale = 1;
-  private loading = false;
 
   constructor(canvas: HTMLCanvasElement, quality: QualityLevel) {
     this.q = QUALITY[quality];
-    this.renderer = new WebGLRenderer({
+    LEAN.on = this.q.lean;
+    PICTURES.share = this.q.pictures;
+    const r = (this.renderer = this.open(canvas));
+    this.camera = new PerspectiveCamera(58, 16 / 9, 0.15, 60000);
+    this.camera.position.set(0, 100, 0);
+    const gl = r.getContext() as WebGL2RenderingContext;
+    this.gpu = new GpuTimer(gl);
+    this.watch = new GpuWatch(gl);
+    this.daylight = new Daylight(this.shared);
+    this.detail = new DetailTextures(r, this.q.anisotropy);
+    this.shared.tNoise.value = this.detail.noise.texture;
+    this.cascades = this.shadows();
+    this.particles = new Particles(this.shared, this.q);
+    this.scene.add(...this.particles.sceneObjects);
+    this.sky = new Sky(r, this.shared);
+    this.scene.add(this.sky.mesh);
+    this.sunLight.position.set(0, 1, 0);
+    this.scene.add(this.sunLight, this.sunLight.target);
+    this.scene.matrixWorldAutoUpdate = false;
+    this.post = { v: new Post(r, this.q.bloom, this.q.lean, this.shared.uPack) };
+    bindSharedUniforms(this.shared as unknown as Record<string, IUniform>);
+    this.blacken();
+    this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, globalThis.devicePixelRatio || 1);
+  }
+
+  private open(canvas: HTMLCanvasElement): WebGLRenderer {
+    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    // Heights, tracks and light are baked into half floats, which practically every card with WebGL2 can draw into.
+    if (!gl || !(gl.isContextLost() || gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) throw new NoGraphics('no WebGL2 with half-float targets');
+    const r = new WebGLRenderer({
+      context: gl,
       canvas,
       antialias: false,
       alpha: false,
@@ -126,64 +156,58 @@ export class WorldRenderer {
       powerPreference: 'high-performance',
       reversedDepthBuffer: true,
     });
-    const r = this.renderer;
     r.toneMapping = NoToneMapping;
     r.autoClear = false;
     r.info.autoReset = false;
     r.debug.checkShaderErrors = import.meta.env.DEV;
     r.setPixelRatio(1);
-    this.camera = new PerspectiveCamera(58, 16 / 9, 0.15, 60000);
-    this.camera.position.set(0, 100, 0);
-    this.gpu = new GpuTimer(r.getContext() as WebGL2RenderingContext);
-    this.daylight = new Daylight(this.shared);
-    this.detail = new DetailTextures(r, this.q.anisotropy);
-    this.shared.tNoise.value = this.detail.noise.texture;
-    this.cascades = new Cascades(r, this.shared, this.q.shadowSize);
-    this.particles = new Particles(this.shared, this.q);
-    this.scene.add(...this.particles.sceneObjects);
-    this.sky = new Sky(r, this.shared);
-    this.scene.add(this.sky.mesh);
-    this.sunLight.position.set(0, 1, 0);
-    this.scene.add(this.sunLight, this.sunLight.target);
-    this.scene.matrixWorldAutoUpdate = false;
-    this.post = { v: new Post(r, this.q.bloom) };
-    bindSharedUniforms(this.shared as unknown as Record<string, IUniform>);
+    this.units(r);
+    return r;
+  }
+
+  private blacken(): void {
+    const r = this.renderer;
     r.setRenderTarget(this.black);
     r.setClearColor(0x000000, 0);
     r.clear();
-    this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, globalThis.devicePixelRatio || 1);
   }
 
-  /** `banks` is the prepared snow at the lift stations; see LiftSystem.banks. */
+  /** The library counts the maps of a material against the limit of one shader stage; the card allows more for both together. */
+  private units(r: WebGLRenderer): void {
+    const gl = r.getContext();
+    r.capabilities.maxTextures = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) as number;
+  }
+
+  private shadows(): Cascades {
+    const size = Math.min(this.q.shadowSize, Math.floor(this.renderer.capabilities.maxTextureSize / 3));
+    return new Cascades(this.renderer, this.shared, size, this.q.shadowEvery, this.q.lean);
+  }
+
+  /** `banks` is the prepared snow at the lift stations; see LiftSystem.banks. Call `prepare` when the scene is complete. */
   async setResort(resort: Resort, terrain: Terrain, banks: BufferGeometry | null = null): Promise<void> {
-    this.loading = true;
     this.banks?.dispose();
     this.banks = banks;
     this.resort = resort;
     this.terrain = terrain;
     this.standing = null;
-    [this.rock, this.treeMaps] = await Promise.all([
-      this.rock ?? loadRock(1024, this.q.anisotropy),
-      this.treeMaps ?? loadTreeMaps(this.q.anisotropy),
-    ]);
+    this.tracks?.clear();
+    if (!this.rock) [this.rock, this.treeMaps] = await Promise.all([loadRock(this.q.anisotropy), loadTreeMaps(this.q.anisotropy)]);
     this.daylight.setPlace(resort.meta.lat, resort.meta.baseAltitude);
-    this.build();
-    this.applyEnvironment(true);
-    await this.compile();
-    this.loading = false;
+    // While the context is lost, `restore` builds it.
+    if (!this.down) await this.rebuild();
   }
 
-  private build(): void {
+  private *build(): Work {
     const { resort, terrain, q } = this;
     if (!resort || !terrain) return;
     this.release();
     const r = this.renderer;
-    this.data = new TerrainData(r, resort, terrain, 4, q.anisotropy);
-    this.data.bake();
-    this.vis = new SunVisibility(r, this.data, this.shared, q.visCell);
-    this.vis.bake();
+    const old = this.tracks;
+    this.data = yield* TerrainData.make(r, resort, terrain, q.auxCell, q.anisotropy, q.grain);
+    this.vis = new SunVisibility(r, this.data, this.shared, q.visCell, q.farCell);
     this.clip = new Clipmap(this.data, q.tiles, q.cell);
-    this.tracks = new Tracks(r, q.trackSize, q.trackLevels, q.anisotropy);
+    this.tracks = new Tracks(r, q.trackSize, q.trackLevels, q.anisotropy, q.trackPieces);
+    if (old) this.tracks.inherit(old);
     this.contact = new ContactShade(r, q.contactSize);
     this.contact.setStanding(this.standing);
     this.snow = new SnowMaterial(
@@ -192,8 +216,13 @@ export class WorldRenderer {
       this.debug,
     );
     this.snow.own.tRock.value = this.rock;
+    yield;
     const wood = (this.snow.own.uTreeLine.value = treeLine(resort, terrain));
-    this.skylight = new SkyLight(r, this.data, this.shared, wood);
+    yield;
+    this.skylight = new SkyLight(r, this.data, this.shared, wood, q.skylight);
+    yield ready(r, [...this.data.passes, ...this.vis.passes, ...this.skylight.passes, ...this.post.v.passes]);
+    this.data.bake();
+    yield;
     const lakes = lakeLevels(resort.rasters.far, resort.meta.far, 1100 - resort.meta.baseAltitude);
     this.snow.own.uLakes.value.set(lakes[0] ?? 1e6, lakes[1] ?? 1e6, lakes[2] ?? 1e6, lakes[3] ?? 1e6);
     this.ground = new Group();
@@ -217,11 +246,14 @@ export class WorldRenderer {
     this.groundCaster.frustumCulled = false;
     this.groundCaster.layers.set(SHADOW_LAYER);
     this.snow.caster.allowOverride = false;
-    this.scene.add(this.ground, this.groundCaster);
+    this.scene.add(this.ground);
+    // On a small screen the fine folds of the ground show by their shading, not by the shadow they throw.
+    if (!q.lean) this.scene.add(this.groundCaster);
     if (this.treeMaps && resort.rasters.trees.length > 0) {
       const c = resort.meta.core;
       this.forest = new Forest(r, this.shared, q, this.treeMaps);
-      this.forest.setTrees(resort.rasters.trees, terrain, resort.meta.baseAltitude, c.x0, c.z0, (Math.max(c.cols, c.rows) - 1) * c.cell);
+      yield* this.forest.grow();
+      yield* this.forest.plant(resort.rasters.trees, terrain, resort.meta.baseAltitude, c.x0, c.z0, (Math.max(c.cols, c.rows) - 1) * c.cell);
       this.scene.add(...this.forest.meshes);
       this.tracks.setWells(this.forest.wells);
     }
@@ -245,14 +277,14 @@ export class WorldRenderer {
     this.data = null;
   }
 
-  /** Compiles and links every program and draws one hidden frame, so that skiing starts without hitches. */
-  private async compile(): Promise<void> {
+  /** Compiles and links the programs of everything in the scene and draws one hidden frame, so that skiing starts without hitches. */
+  async prepare(): Promise<void> {
     this.scene.updateMatrixWorld();
     const post = this.post.v;
-    await Promise.all([
-      this.renderer.compileAsync(this.scene, this.camera, this.scene),
-      this.particles.compile(this.renderer, this.camera, post.particles, post.scene.depthTexture!),
-    ]);
+    // The library builds other programs for a target than for the canvas.
+    this.renderer.setRenderTarget(post.scene);
+    const scene = this.renderer.compileAsync(this.scene, this.camera, this.scene);
+    await Promise.all([scene, this.cascades.prepare(), this.particles.compile(this.renderer, this.camera, post.particles, post.scene.depthTexture!)]);
     this.render();
   }
 
@@ -287,25 +319,113 @@ export class WorldRenderer {
 
   setQuality(level: QualityLevel): void {
     const q = QUALITY[level];
-    if (q === this.q) return;
+    const old = this.q;
+    if (q === old) return;
     this.q = q;
+    if (q.lean !== old.lean) {
+      LEAN.on = q.lean;
+      this.scene.traverse((o) => {
+        const m = (o as Mesh).material;
+        for (const k of Array.isArray(m) ? m : m ? [m] : []) k.needsUpdate = true;
+      });
+    }
+    for (const t of [this.rock, this.treeMaps?.color, this.treeMaps?.normal]) if (t) t.anisotropy = q.anisotropy;
+    if (q.pictures !== old.pictures) {
+      PICTURES.share = q.pictures;
+      void refill();
+    }
+    this.furnish();
+    if (this.resort) {
+      finish(this.build());
+      this.applyEnvironment(true);
+      void this.prepare();
+    }
+  }
+
+  /** Whether the level is the one for phones. */
+  get lean(): boolean {
+    return this.q.lean;
+  }
+
+  /** What belongs to the level and not to the resort, anew. */
+  private furnish(): void {
+    const { q, renderer: r } = this;
     this.detail.dispose();
-    this.detail = new DetailTextures(this.renderer, q.anisotropy);
+    this.detail = new DetailTextures(r, q.anisotropy);
     this.shared.tNoise.value = this.detail.noise.texture;
     this.cascades.dispose();
-    this.cascades = new Cascades(this.renderer, this.shared, q.shadowSize);
+    this.cascades = this.shadows();
     this.post.v.dispose();
-    this.post.v = new Post(this.renderer, q.bloom);
+    this.post.v = new Post(r, q.bloom, q.lean, this.shared.uPack);
     this.scene.remove(...this.particles.sceneObjects);
     this.particles.dispose();
     this.particles = new Particles(this.shared, q);
     this.scene.add(...this.particles.sceneObjects);
     this.resize(this.width, this.height, this.dpr, this.renderScale);
-    if (this.resort) {
-      this.build();
-      this.applyEnvironment(true);
-      void this.compile();
-    }
+  }
+
+  /**
+   * The context is lost. Whatever belonged to it is let go now: once there is a new one, the browser refuses to delete
+   * the old objects, and their keepers would stay in memory.
+   */
+  forget(): void {
+    this.down = true;
+    this.losses++;
+    forgetting(() => {
+      this.scene.traverse((o) => {
+        const { geometry, material } = o as Mesh;
+        geometry?.dispose();
+        if (o instanceof InstancedMesh) o.dispose();
+        else if (o instanceof SkinnedMesh) o.skeleton?.dispose();
+        for (const m of Array.isArray(material) ? material : material ? [material] : []) m.dispose();
+      });
+      this.release();
+      this.detail.dispose();
+      this.cascades.dispose();
+      this.particles.dispose();
+      this.post.v.dispose();
+      this.sky.dispose();
+      this.black.dispose();
+    });
+  }
+
+  /**
+   * Fills the graphics card again after it has lost everything. Nothing is downloaded: heights and tracks are in the
+   * page, pictures are unpacked or painted once more. With `canvas` the picture moves there, for a browser that never
+   * gives the old one back.
+   */
+  async restore(canvas?: HTMLCanvasElement): Promise<void> {
+    const { losses } = this;
+    if (canvas) {
+      this.renderer.dispose();
+      this.renderer = this.open(canvas);
+    } else this.units(this.renderer);
+    const r = this.renderer;
+    const gl = r.getContext() as WebGL2RenderingContext;
+    const { enabled } = this.gpu;
+    this.gpu = new GpuTimer(gl);
+    this.gpu.enabled = enabled;
+    this.watch = new GpuWatch(gl);
+    this.scene.remove(this.sky.mesh);
+    this.sky = new Sky(r, this.shared);
+    this.scene.add(this.sky.mesh);
+    this.blacken();
+    this.furnish();
+    await refill();
+    if (!this.resort) return;
+    await this.rebuild();
+    this.post.v.cut();
+    await pause();
+    if (losses === this.losses) await this.prepare();
+  }
+
+  private async rebuild(): Promise<void> {
+    const { losses } = this;
+    // Whatever is made after the context is lost would belong to nobody.
+    const on = () => losses === this.losses;
+    await sliced(this.build(), on);
+    await pause();
+    if (on()) this.applyEnvironment(true);
   }
 
   /**
@@ -319,9 +439,13 @@ export class WorldRenderer {
     this.renderScale = renderScale;
     const w = Math.max(1, Math.round(width * dpr));
     const h = Math.max(1, Math.round(height * dpr));
-    this.renderer.setSize(w, h, false);
     const s = Math.min(this.q.scale, Math.sqrt(this.q.maxPixels / (w * h))) * renderScale;
-    this.post.v.resize(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)), this.q.msaa, this.q.sprayScale);
+    const sw = Math.max(1, Math.round(w * s));
+    const sh = Math.max(1, Math.round(h * s));
+    // A second full-size pass would cost a phone more than the scene; its display enlarges for nothing.
+    if (this.q.lean) this.renderer.setSize(sw, sh, false);
+    else this.renderer.setSize(w, h, false);
+    this.post.v.resize(sw, sh, this.q.msaa, this.q.sprayScale);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -437,6 +561,8 @@ export class WorldRenderer {
 
     this.particles.prepare(cam, this.dt, this.focus);
     this.gpu.begin('scene');
+    s.uPack.value = this.q.lean ? 1 / this.daylight.key : 0;
+    post.scene.resolveDepthBuffer = !this.q.lean || this.particles.active;
     r.setRenderTarget(post.scene);
     r.clear(true, true, false);
     r.render(this.scene, cam);
@@ -451,13 +577,14 @@ export class WorldRenderer {
     post.settings.uWB.value.copy(this.daylight.whiteBalance);
     post.render(null, this.dt, this.particles.active, this.black);
     this.gpu.endFrame();
+    this.watch.mark();
 
     const st = this.stats;
     st.drawCalls = r.info.render.calls;
     st.triangles = r.info.render.triangles;
     const ms = performance.now() - t0;
     st.cpuMs += (ms - st.cpuMs) * 0.08;
-    st.textureMB = ((this.forest?.bytes ?? 0) + data.bytes + vis.bytes + this.skylight!.bytes + this.contact!.bytes + tracks.bytes + this.cascades.bytes + post.bytes + this.detail.bytes + 1024 * 1024 * 4 * 4 * 1.33) / 1048576;
+    st.textureMB = ((this.forest?.bytes ?? 0) + data.bytes + vis.bytes + this.skylight!.bytes + this.contact!.bytes + tracks.bytes + this.cascades.bytes + post.bytes + this.detail.bytes + (1024 * this.q.pictures) ** 2 * 4 * 6 * 1.33) / 1048576;
     let g = 0;
     for (const k in this.gpu.ms) g += this.gpu.ms[k];
     st.gpuMs = g;
@@ -472,6 +599,8 @@ export class WorldRenderer {
     this.post.v.dispose();
     this.black.dispose();
     this.rock?.dispose();
+    this.treeMaps?.color.dispose();
+    this.treeMaps?.normal.dispose();
     this.renderer.dispose();
   }
 }

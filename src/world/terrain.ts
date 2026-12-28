@@ -7,11 +7,23 @@ import type {
   SurfaceSample,
   TerrainSampler,
 } from '../core/types';
+import { ByteGrid, TILE, type HeightGrid } from './grids';
 import { drift, mogul, noise2, type NoiseSample } from './relief';
 import { ROCK_SLOPE, rockShare } from './rock';
 
 /** Width of the band at the core border in which the horizon grid takes over, metres. */
 export const CORE_BLEND = 120;
+
+/** World height of the upper forest edge: from the mapped trees, or from the latitude of the resort without them. */
+export function treeLine(resort: Resort, terrain: Pick<Terrain, 'height'>): number {
+  const t = resort.rasters.trees;
+  if (t.length < 4 * 2000) return 1950 - 130 * (Math.abs(resort.meta.lat) - 46.6) - resort.meta.baseAltitude;
+  const step = Math.max(1, Math.floor(t.length / 4 / 4000)) * 4;
+  const h: number[] = [];
+  for (let k = 0; k < t.length; k += step) h.push(terrain.height(t[k], t[k + 1]));
+  h.sort((a, b) => a - b);
+  return h[Math.floor(h.length * 0.95)];
+}
 /** The snow relief fades in over this distance from the core border, metres. */
 export const RELIEF_FADE = 60;
 /** Piste edge transition, metres outside and inside of the edge. */
@@ -27,8 +39,11 @@ interface Grad {
   dz: number;
 }
 
+/** The nodes around a point. */
+const NODES = new Float64Array(16);
+
 /** Uniform cubic B-spline on a regular grid: C2, so contact forces stay free of grid kinks. */
-export function bspline(data: Float32Array, g: GridMeta, x: number, z: number, out: Grad): Grad {
+export function bspline(data: Float32Array | HeightGrid, g: GridMeta, x: number, z: number, out: Grad): Grad {
   let fx = (x - g.x0) / g.cell;
   let fz = (z - g.z0) / g.cell;
   fx = fx < 1 ? 1 : fx > g.cols - 2.001 ? g.cols - 2.001 : fx;
@@ -37,6 +52,19 @@ export function bspline(data: Float32Array, g: GridMeta, x: number, z: number, o
   const iz = Math.floor(fz);
   const tx = fx - ix;
   const tz = fz - iz;
+  let base = 0;
+  let unit = 1;
+  if (data instanceof Float32Array)
+    for (let k = 0, o = (iz - 1) * g.cols + ix - 1; k < 16; k += 4, o += g.cols) {
+      NODES[k] = data[o];
+      NODES[k + 1] = data[o + 1];
+      NODES[k + 2] = data[o + 2];
+      NODES[k + 3] = data[o + 3];
+    }
+  else {
+    base = data.patch(ix, iz, NODES);
+    unit = 0.001;
+  }
   const tx2 = tx * tx;
   const tx3 = tx2 * tx;
   const ax0 = (1 - 3 * tx + 3 * tx2 - tx3) / 6;
@@ -52,12 +80,11 @@ export function bspline(data: Float32Array, g: GridMeta, x: number, z: number, o
   let v = 0;
   let dx = 0;
   let dz = 0;
-  let o = (iz - 1) * g.cols + ix - 1;
-  for (let r = 0; r < 4; r++, o += g.cols) {
-    const p0 = data[o];
-    const p1 = data[o + 1];
-    const p2 = data[o + 2];
-    const p3 = data[o + 3];
+  for (let r = 0; r < 4; r++) {
+    const p0 = NODES[r * 4];
+    const p1 = NODES[r * 4 + 1];
+    const p2 = NODES[r * 4 + 2];
+    const p3 = NODES[r * 4 + 3];
     const row = ax0 * p0 + ax1 * p1 + ax2 * p2 + ax3 * p3;
     const drow = bx0 * p0 + bx1 * p1 + bx2 * p2 + bx3 * p3;
     let w: number;
@@ -79,14 +106,14 @@ export function bspline(data: Float32Array, g: GridMeta, x: number, z: number, o
     dx += w * drow;
     dz += dw * row;
   }
-  out.v = v;
-  out.dx = dx / g.cell;
-  out.dz = dz / g.cell;
+  out.v = (base + v) * unit;
+  out.dx = (dx * unit) / g.cell;
+  out.dz = (dz * unit) / g.cell;
   return out;
 }
 
 /** Bilinear lookup of a byte raster with derivatives, in raw byte units. */
-function bilinear(data: Uint8Array, g: GridMeta, x: number, z: number, out: Grad): Grad {
+function bilinear(grid: ByteGrid, g: GridMeta, x: number, z: number, out: Grad): Grad {
   let fx = (x - g.x0) / g.cell;
   let fz = (z - g.z0) / g.cell;
   fx = fx < 0 ? 0 : fx > g.cols - 1.001 ? g.cols - 1.001 : fx;
@@ -95,11 +122,31 @@ function bilinear(data: Uint8Array, g: GridMeta, x: number, z: number, out: Grad
   const iz = Math.floor(fz);
   const tx = fx - ix;
   const tz = fz - iz;
-  const o = iz * g.cols + ix;
-  const a = data[o];
-  const b = data[o + 1];
-  const c = data[o + g.cols];
-  const d = data[o + g.cols + 1];
+  const u = ix % TILE;
+  const w = iz % TILE;
+  let a: number;
+  let b: number;
+  let c: number;
+  let d: number;
+  if (u < TILE - 1 && w < TILE - 1) {
+    const t = grid.tile(ix, iz);
+    if (t < 0) {
+      out.v = -1 - t;
+      out.dx = out.dz = 0;
+      return out;
+    }
+    const { data } = grid;
+    const o = t + w * TILE + u;
+    a = data[o];
+    b = data[o + 1];
+    c = data[o + TILE];
+    d = data[o + TILE + 1];
+  } else {
+    a = grid.at(ix, iz);
+    b = grid.at(ix + 1, iz);
+    c = grid.at(ix, iz + 1);
+    d = grid.at(ix + 1, iz + 1);
+  }
   const top = a + (b - a) * tx;
   const bot = c + (d - c) * tx;
   out.v = top + (bot - top) * tz;
@@ -112,14 +159,14 @@ export const DEFAULT_SNOW: SnowConditions = { freshDepth: 0.35, temperature: -6,
 
 export class Terrain implements TerrainSampler {
   readonly meta: ResortMeta;
-  readonly mogulMask: Uint8Array;
+  readonly mogulMask: ByteGrid;
   conditions: SnowConditions;
 
-  private readonly core: Float32Array;
+  private readonly core: HeightGrid;
   private readonly far: Float32Array;
-  private readonly pisteDist: Uint8Array;
-  private readonly pisteDir: Uint8Array;
-  private readonly canopy: Uint8Array;
+  private readonly pisteDist: ByteGrid;
+  private readonly pisteDir: ByteGrid;
+  readonly canopy: ByteGrid;
   private readonly maxX: number;
   private readonly maxZ: number;
   private readonly a: Grad = { v: 0, dx: 0, dz: 0 };
@@ -200,7 +247,7 @@ export class Terrain implements TerrainSampler {
     const i = Math.round((x - g.x0) / g.cell);
     const j = Math.round((z - g.z0) / g.cell);
     if (i < 0 || j < 0 || i >= g.cols || j >= g.rows) return 0;
-    return (this.pisteDir[j * g.cols + i] / 256) * Math.PI;
+    return (this.pisteDir.at(i, j) / 256) * Math.PI;
   }
 
   height(x: number, z: number): number {
@@ -228,7 +275,7 @@ export class Terrain implements TerrainSampler {
       ring += this.macro(x + c * 7, z + s * 7, this.a).v;
       const i = Math.round((x + c * 4 - g.x0) / g.cell);
       const j = Math.round((z + s * 4 - g.z0) / g.cell);
-      if (i >= 0 && j >= 0 && i < g.cols && j < g.rows) trees += Math.min(1, this.canopy[j * g.cols + i] / 24);
+      if (i >= 0 && j >= 0 && i < g.cols && j < g.rows) trees += Math.min(1, this.canopy.at(i, j) / 24);
     }
     return rockShare(x, y, z, gx, gz, (h - ring / 8) / 7, trees / 8, smooth(t));
   }
@@ -337,7 +384,7 @@ function friction(temp: number, hard: number): number {
   return 0.034 + 0.03 * cold * cold + 0.035 * wet - 0.008 * hard;
 }
 
-function buildMogulMask(meta: ResortMeta, pisteDist: Uint8Array): Uint8Array {
+function buildMogulMask(meta: ResortMeta, pisteDist: ByteGrid): ByteGrid {
   const g = meta.core;
   const mask = new Uint8Array(g.cols * g.rows);
   for (const p of meta.pistes) {
@@ -362,12 +409,12 @@ function buildMogulMask(meta: ResortMeta, pisteDist: Uint8Array): Uint8Array {
           const t = clamp01(((px - ax) * ex + (pz - az) * ez) / len2);
           const d = Math.hypot(px - ax - t * ex, pz - az - t * ez);
           const o = j * g.cols + i;
-          const free = clamp01((128 - pisteDist[o]) / 8);
+          const free = clamp01((128 - pisteDist.at(i, j)) / 8);
           const v = Math.round(255 * smooth(clamp01((half - d) / 3)) * free);
           if (v > mask[o]) mask[o] = v;
         }
       }
     }
   }
-  return mask;
+  return new ByteGrid(g, mask);
 }

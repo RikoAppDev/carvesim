@@ -2,6 +2,7 @@ import {
   BufferGeometry, CanvasTexture, DoubleSide, LinearMipmapLinearFilter, Material, Matrix4, Mesh, MeshStandardMaterial,
   Object3D, RepeatWrapping, SRGBColorSpace,
 } from 'three';
+import { letGo } from '../core/pictures';
 import type { V3 } from '../core/types';
 import { smoothLine, type CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
@@ -147,7 +148,7 @@ function netTexture(): CanvasTexture {
   t.colorSpace = SRGBColorSpace;
   t.minFilter = LinearMipmapLinearFilter;
   t.anisotropy = 8;
-  return t;
+  return letGo(t);
 }
 
 interface Gate {
@@ -204,7 +205,7 @@ export class Course {
     this.crowd = [false, true].map((cheer) =>
       lods(cheer ? 'fans' : 'spectators', [{ g: spectator(true, cheer), to: 45, cap: 180 }, { g: spectator(false, cheer), to: 420, cap: Math.round(300 * quality), cast: false }]));
 
-    const net = new MeshStandardMaterial({ map: netTexture(), vertexColors: true, transparent: true, side: DoubleSide, roughness: 0.75, depthWrite: false });
+    const net = new MeshStandardMaterial({ map: netTexture(), vertexColors: true, transparent: true, side: DoubleSide, forceSinglePass: true, roughness: 0.75, depthWrite: false });
     net.name = 'net';
     patch?.(net);
     this.netMesh = this.mesh(net, 'nets', false);
@@ -237,7 +238,7 @@ export class Course {
     this.dye.renderOrder = -1;
     this.solid = this.mesh(kit, 'course-structures', true);
     this.solid.geometry = emptySolid();
-    this.signs = new SignSheet(1024, 1024);
+    this.signs = new SignSheet(1024, 1024, true);
     BRANDS.forEach((b, i) => this.brand(i, b));
     const sm = this.signs.material(patch);
     sm.side = DoubleSide;

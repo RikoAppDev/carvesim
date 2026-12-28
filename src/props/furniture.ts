@@ -1,8 +1,10 @@
 import { Euler, Matrix4 } from 'three';
+import { finish, type Work } from '../core/slices';
 import type { Difficulty, Lift, Piste, Resort } from '../core/types';
 import { inCorral, makeCorral, type Corral } from '../lifts/corral';
 import { inZone, type StationZone } from '../lifts/layout';
 import type { Slope } from '../game/ground';
+import { CORE_BLEND, treeLine } from '../world/terrain';
 import type { Bodies } from './bodies';
 import { Geo, MATS, type Mat } from './kit/geo';
 import type { Pool } from './kit/pool';
@@ -479,7 +481,7 @@ export function placeSnowmaking(resort: Resort, terrain: Slope, place: Placer, p
 }
 
 /** Panorama board with relief, pistes and lifts at the busiest bottom stations. */
-export function placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo, signs: SignSheet, zones: StationZone[], bodies: Bodies): number {
+export function* placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo, signs: SignSheet, zones: StationZone[], bodies: Bodies): Work<number> {
   const rank = (l: Lift) => (l.type === 'gondola' || l.type === 'cable_car' ? 2 : l.type === 'chair_lift' ? 1 : 0);
   const lifts = resort.meta.lifts
     .map((l, i) => ({ l, i }))
@@ -487,7 +489,11 @@ export function placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo,
     .sort((a, b) => rank(b.l) - rank(a.l) || b.l.line.length - a.l.line.length)
     .slice(0, 6);
   if (!lifts.length) return 0;
-  const r = signs.label('map', 760, 500, (c, w, h) => drawMap(c, w, h, resort));
+  let land: Relief | null = yield* relief(resort, terrain, 760, 500 - HEAD);
+  const r = signs.label('map', 760, 500, (c, w, h) => {
+    drawMap(c, w, h, resort, land ?? finish(relief(resort, terrain, w, h - HEAD)));
+    land = null;
+  });
   let n = 0;
   for (const { i } of lifts) {
     const z = zones.find((q) => q.lift === i && !q.top)!;
@@ -527,7 +533,19 @@ export function placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo,
   return n;
 }
 
-function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Resort) {
+/** Title bar of the map, pixels. */
+const HEAD = 46;
+
+/** Shaded land under the map: the frame in metres and a picture that is stretched over it. */
+interface Relief {
+  cx: number;
+  cz: number;
+  /** Metres per pixel of the map. */
+  scale: number;
+  image: ImageData;
+}
+
+function* relief(resort: Resort, terrain: Slope, w: number, h: number): Work<Relief> {
   const { core } = resort.meta;
   const data = resort.rasters.core;
   let x0 = Infinity;
@@ -541,28 +559,31 @@ function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Reso
       z0 = Math.min(z0, p.line[i + 1]);
       z1 = Math.max(z1, p.line[i + 1]);
     }
-  const head = 46;
-  const scale = Math.max((x1 - x0 + 500) / w, (z1 - z0 + 500) / (h - head));
+  const scale = Math.max((x1 - x0 + 500) / w, (z1 - z0 + 500) / h);
   const cx = (x0 + x1) / 2;
   const cz = (z0 + z1) / 2;
-  const mx = (x: number) => w / 2 + (x - cx) / scale;
-  const my = (z: number) => head + (h - head) / 2 + (z - cz) / scale;
   const W = 380;
-  const H = Math.round(((h - head) / w) * W);
-  const im = c.createImageData(W, H);
-  const at = (i: number, j: number) => data[Math.max(0, Math.min(core.rows - 1, j)) * core.cols + Math.max(0, Math.min(core.cols - 1, i))];
+  const H = Math.round((h / w) * W);
+  const im = new ImageData(W, H);
+  // The land goes on beyond the fine grid with the coarse heights of the horizon.
+  const rim = Math.ceil(CORE_BLEND / core.cell) + 4;
+  const within = (i: number, j: number, r: number) => i >= r && j >= r && i < core.cols - r && j < core.rows - r;
+  const at = (i: number, j: number) => (within(i, j, rim) ? data.at(i, j) : terrain.height(core.x0 + i * core.cell, core.z0 + j * core.cell));
+  const line = treeLine(resort, terrain);
   const e = Math.max(1, Math.round((scale * w) / W / core.cell));
-  for (let v = 0; v < H; v++)
+  for (let v = 0; v < H; v++) {
+    if (v % 16 === 0) yield;
     for (let u = 0; u < W; u++) {
       const x = cx + (((u + 0.5) / W) * w - w / 2) * scale;
-      const z = cz + (((v + 0.5) / H) * (h - head) - (h - head) / 2) * scale;
+      const z = cz + (((v + 0.5) / H) * h - h / 2) * scale;
       const i = Math.round((x - core.x0) / core.cell);
       const j = Math.round((z - core.z0) / core.cell);
       const gx = (at(i + e, j) - at(i - e, j)) / (2 * e * core.cell);
       const gz = (at(i, j + e) - at(i, j - e)) / (2 * e * core.cell);
       const l = 1 / Math.hypot(gx, 1, gz);
       const s = Math.max(0, (gx * 0.55 + 0.62 + gz * 0.55) * l);
-      const forest = resort.rasters.canopy[Math.max(0, Math.min(core.rows - 1, j)) * core.cols + Math.max(0, Math.min(core.cols - 1, i))] > 0 ? 1 : 0;
+      // Without mapped trees: forest on the slopes below the tree line, valley floors open.
+      const forest = within(i, j, 0) ? resort.rasters.canopy.at(i, j) > 0 : Math.hypot(gx, gz) > 0.2 && at(i, j) < line + 90 * Math.sin(x * 0.009) * Math.cos(z * 0.011) - 60;
       const k = 0.45 + 0.6 * s;
       const o = (v * W + u) * 4;
       im.data[o] = (forest ? 105 : 236) * k + (forest ? 0 : 14);
@@ -570,12 +591,19 @@ function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Reso
       im.data[o + 2] = (forest ? 120 : 252) * k + (forest ? 0 : 16);
       im.data[o + 3] = 255;
     }
+  }
+  return { cx, cz, scale, image: im };
+}
+
+function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Resort, { cx, cz, scale, image }: Relief) {
+  const mx = (x: number) => w / 2 + (x - cx) / scale;
+  const my = (z: number) => HEAD + (h - HEAD) / 2 + (z - cz) / scale;
   const t = document.createElement('canvas');
-  t.width = W;
-  t.height = H;
-  t.getContext('2d')!.putImageData(im, 0, 0);
+  t.width = image.width;
+  t.height = image.height;
+  t.getContext('2d')!.putImageData(image, 0, 0);
   c.imageSmoothingQuality = 'high';
-  c.drawImage(t, 0, head, w, h - head);
+  c.drawImage(t, 0, HEAD, w, h - HEAD);
   const stroke = (l: number[], color: string, width: number, dash: number[] = []) => {
     c.beginPath();
     for (let i = 0; i < l.length; i += 2) c.lineTo(mx(l[i]), my(l[i + 1]));
@@ -599,7 +627,7 @@ function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Reso
   for (const p of resort.meta.places) {
     const x = mx(p.x);
     const y = my(p.z);
-    if (x < 30 || x > w - 30 || y < head + 12 || y > h - 10) continue;
+    if (x < 30 || x > w - 30 || y < HEAD + 12 || y > h - 10) continue;
     c.font = `600 ${p.kind === 'peak' ? 13 : 12}px ${FONT}`;
     c.lineWidth = 3;
     c.strokeStyle = 'rgba(255,255,255,0.9)';
@@ -609,7 +637,7 @@ function drawMap(c: CanvasRenderingContext2D, w: number, h: number, resort: Reso
     c.fillText(s, x, y - 7);
   }
   c.fillStyle = '#14395e';
-  c.fillRect(-2, -2, w + 4, head + 2);
+  c.fillRect(-2, -2, w + 4, HEAD + 2);
   c.fillStyle = '#fff';
-  fitText(c, resort.meta.name, w / 2, head / 2 + 1, w - 60, 28, 700);
+  fitText(c, resort.meta.name, w / 2, HEAD / 2 + 1, w - 60, 28, 700);
 }

@@ -50,6 +50,11 @@ export class WorldRenderer {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
   setResort(resort: Resort, terrain: Terrain): Promise<void>;
+  /** Compiles everything in the scene and draws one hidden picture. Last step of building a resort. */
+  prepare(): Promise<void>;
+  /** The graphics card has let go of the context: at the moment of the loss, and as soon as there is a new one. */
+  forget(): void;
+  restore(canvas?: HTMLCanvasElement): Promise<void>;
   setEnvironment(env: Environment): void;
   setQuality(q: QualityLevel): void;
   resize(width: number, height: number, dpr: number): void;
@@ -116,6 +121,8 @@ Sounds that happen once (landing, a ski set down, bindings, knocks of a fall, li
 | `src/world/load.ts` | unpacks the grids in workers while other files still arrive |
 | `tools/build/` | names with hashes, page with its styles inside, `guard.js` and `start.js`, which fetch a broken page or program again |
 | `tools/check/slow.mjs` | serves `dist` over a slow or shaky line with the headers of `vercel.json` |
+
+Building a resort takes seconds of processor time on a phone, so everything long is a generator (`Work` in `src/core/slices.ts`) that yields every few milliseconds: grids, land textures, trees, lifts, houses, signs. `sliced` drives it while the page answers in between, `finish` runs it at once. A new builder that takes more than about 10 ms on a laptop has to yield too. Programs are compiled side by side before their first use (`ready` in `src/render/pass.ts`, `WorldRenderer.prepare`). `Game.alone` keeps building a resort and filling a new context apart.
 
 The title stands in front of a picture (`#backdrop`) until the resort behind it is built. `Game.bring` is the only way to a resort: a start joins the download that is on its way, another resort stops it and keeps what has arrived. Promises of downloads never fail; `files.trouble` tells the menus that the line is gone.
 
@@ -232,11 +239,41 @@ Snow in the shade shows nothing but skylight, so skylight has a direction, a hor
 | `src/render/snow-material.ts` | corduroy, seams, worn snow and tracks as slopes and openness; every place multiplies B by its openness and the contact shade |
 | `src/render/detail.ts` | tiled heights of the snow surface; the third layer is a piste after a day of skiing, laid along the fall line in patches |
 
-The snow shader uses all 16 texture units that WebGL2 guarantees. Something new has to share a texture with something that is there.
+The snow shader uses 15 of the 16 texture units that WebGL2 guarantees for one shader stage. The 32 units for both stages together are what `WorldRenderer.units` tells the library to count against. Something new has to share a texture with something that is there.
 
 `tGroom` holds the distance from the middle of the groomed run at each node: 15 bits in steps of 4 mm, 0 for none. The top bit marks the run that lies on top where two meet; its last pass ends in a clean edge.
 
 Trees beyond 640 m are blended with their true coverage instead of masked, because a crown there is only a few pixels wide.
+
+## Phones
+
+The level `mobile` (`src/render/quality.ts`) is chosen by itself on touch devices (`firstLevel` in `src/render/power.ts`). Their chips draw in tiles and share memory and heat with the processor, so what counts is pixels, bytes per pixel and loads and stores of targets, not triangles.
+
+| Subject | Rule |
+|---|---|
+| Picture | 0.7 million pixels at most, 1.46 per point of a 390 x 844 screen, the canvas has the same size, ten bits per colour (`packHdr`, `uPack`), four samples resolved inside the tile, no enlarging pass |
+| Targets | shadow maps have 16 bits and no colours (`depthOnly` in `Cascades`). No pass calls `invalidateFramebuffer`: the browser clears the canvas itself, and ANGLE on Metal, which is what Safari and Chrome on a Mac draw with, ends the pass at each call, which costs more than the fetch it saves |
+| Heights | 16 bits with base and step per block of 8 x 8 (`HeightGrid`, `R16UI` in the shader): 1 to 3 mm. Bytes that repeat live in `ByteGrid` |
+| Memory of the page | whatever has reached the graphics card is let go of. `onlyOnCard(texture, fill)` in `src/core/pictures.ts` keeps a function that makes it again, `onlyOnGpu` does the same for houses |
+| Houses | outer shapes in far blocks, everything else only around the camera (`Buildings.update`) |
+| Shadows | `Cascades` collects casters in a flat list by kind; each kind has its own depth material, because the library builds the key of a program anew when one material changes between single, instanced and skinned meshes |
+
+No extension is taken for granted. Without targets of 32-bit floats the sweep of the mountain shadow writes the bits of floats as integers; no texture of 32-bit floats is ever filtered by the card; without `EXT_clip_control` depth runs the usual way; without WebGL2 or any float target `src/ui/lost.ts` says so instead of an empty page.
+
+`Pace` in `src/render/power.ts` is the regulator. It learns the pace of the display (30 to 165 Hz, also when it changes), compares it with the work of processor and graphics card for one picture (`GpuWatch` measures the latter with fences where there is no timer query), and takes away 6 % of each side, or other skiers when the processor is what cannot follow. After the first 14 s it takes at most one step in 20 s; a step that has failed twice is never tried again.
+
+A lost context: `Game.drop` stops the run and shows the message, `WorldRenderer.forget` lets go of all objects at once, because the browser refuses to delete them once there is a new context; shared things that may be outside the scene at that moment register with `letGo`. `Game.mend` fills the new one from what is in the page, without a download, tracks included. If the browser never gives the context back, the button moves the game to a new canvas.
+
+With `?debug` the game shows level, step, resolution, pictures per second, work of processor and graphics card, losses and memory.
+
+| Part (390 x 844 at 3 device pixels) | Budget |
+|---|---|
+| Shaded pixels over all passes | 3 million |
+| Texture reads | 23 million |
+| Loads and stores of targets | 30 MB |
+| Main thread at a fourth of a laptop's speed | 10 ms, 14 ms for 95 % |
+| Page and graphics card together | 350 MB, 500 MB while loading |
+| Longest task while loading, at a fourth of the speed | 0.5 s |
 
 ## Budgets (2560 x 1440, quality high)
 

@@ -9,6 +9,7 @@ import {
   Object3D,
   PerspectiveCamera,
 } from 'three';
+import { forInstances } from './material';
 
 /** Matches SHADOW_LAYER in src/render/shared.ts: objects on this layer are drawn into the shadow cascades. */
 const SHADOW_LAYER = 1;
@@ -101,7 +102,9 @@ export class Lods {
     let r = 0;
     for (const l of levels) {
       const g = l.geometry;
-      const mesh = new InstancedMesh(g, l.material ?? material, l.cap);
+      const worn = forInstances(l.material ?? material);
+      if (Array.isArray(worn)) worn.forEach((_, i) => g.addGroup(0, Infinity, i));
+      const mesh = new InstancedMesh(g, worn, l.cap);
       mesh.instanceMatrix.setUsage(DynamicDrawUsage);
       const t = new InstancedBufferAttribute(new Float32Array(l.cap * 4), 4);
       t.setUsage(DynamicDrawUsage);

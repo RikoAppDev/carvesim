@@ -63,3 +63,51 @@ export class GpuTimer {
     }
   }
 }
+
+/** Pictures between two looks at the graphics card. */
+const LOOKS = 7;
+
+/**
+ * Time from the last command of a picture until the graphics card is done with it, ms. Unlike the timer above it works
+ * in every browser; it also counts the wait for the picture before, which is what tells that the card cannot follow.
+ */
+export class GpuWatch {
+  private readonly gl: WebGL2RenderingContext;
+  private open = false;
+  private count = 0;
+  private ms = NaN;
+
+  constructor(gl: WebGL2RenderingContext) {
+    this.gl = gl;
+  }
+
+  /** After the last command of a picture. */
+  mark(): void {
+    if (this.open || ++this.count % LOOKS) return;
+    const { gl } = this;
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) return;
+    gl.flush();
+    this.open = true;
+    const from = performance.now();
+    const look = () => {
+      const ms = performance.now() - from;
+      const done = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED;
+      if (!done && ms < 250 && !gl.isContextLost()) {
+        setTimeout(look, 1);
+        return;
+      }
+      gl.deleteSync(fence);
+      this.open = false;
+      if (done) this.ms = ms;
+    };
+    setTimeout(look, 1);
+  }
+
+  /** The latest time that was not yet asked for, or NaN. */
+  take(): number {
+    const { ms } = this;
+    this.ms = NaN;
+    return ms;
+  }
+}

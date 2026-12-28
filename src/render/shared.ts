@@ -7,6 +7,24 @@ export const CASCADES = 3;
 /** Half width of each shadow cascade, metres. */
 export const SHADOW_RADIUS = [13, 62, 260] as const;
 
+/** Set by the renderer before any material is made: shaders for the level `mobile`, see QualitySettings.lean. */
+export const LEAN = { on: false };
+export const leanDefines = (): Record<string, number> => (LEAN.on ? { LEAN: 1 } : {});
+
+/**
+ * Colours of the scene in ten bits: x/(1+x) of the radiance relative to sunlit snow, under a root. Snow in the sun
+ * gets steps of half a percent, and even the disc of the sun has room. Edges are averaged on the same scale.
+ */
+export const PACK_GLSL = /* glsl */ `
+/** 1 / radiance of sunlit snow, 0 = the target holds plain radiance. */
+uniform float uPack;
+vec3 packHdr(vec3 c){
+  if (uPack <= 0.0) return c;
+  vec3 x = max(c,vec3(0.0))*uPack;
+  return sqrt(x/(1.0+x));
+}
+`;
+
 const v3 = () => ({ value: new Vector3() });
 const v4 = (x = 0, y = 0, z = 0, w = 0) => ({ value: new Vector4(x, y, z, w) });
 const f = (value = 0) => ({ value });
@@ -17,6 +35,7 @@ export function createShared() {
   return {
     uCam: v3(),
     uTime: f(),
+    uPack: f(),
     /** Angle of one pixel, rad. */
     uPix: f(0.001),
     /** Brightest radiance a surface may reach: mirror images of the sun would otherwise overflow into squares. */
@@ -79,6 +98,7 @@ uniform vec3 uSH[9];
 uniform vec4 uAirR, uAirM, uAirF, uVeil, uCloud, uVisG, uVisF;
 uniform sampler2D tSkyR, tSkyM, tNoise;
 ${SKY_LOOKUP_GLSL}
+${PACK_GLSL}
 float saturate1(float x){ return clamp(x,0.0,1.0); }
 /** Removes invalid values and limits highlights. */
 vec3 sane(vec3 c){
@@ -137,6 +157,21 @@ vec3 aerial(vec3 L, vec3 rel, float lit){
 `;
 
 /** Sun visibility: mountains, forest, clouds and near shadow cascades. Fragment or vertex stage. */
+const CLOUD_GLSL = /* glsl */ `float cloudShadow(vec2 xz, float y){
+  if (uCloud.w <= 0.0) return 1.0;
+  vec2 p = xz + uSunDir.xz/max(uSunDir.y,0.08)*(2600.0-y) - uWind.xz*uTime*3.0;
+  float n = textureLod(tNoise, p/9000.0, 0.0).r*0.7 + textureLod(tNoise, p/2700.0, 0.0).g*0.3;
+  return 1.0-uCloud.w*smoothstep(0.62-0.35*uCloud.x, 0.78-0.3*uCloud.x, n);
+}
+`;
+/** The shadow of the clouds changes over hundreds of metres, so a value per vertex is enough. */
+export const CLOUD_VERT = /* glsl */ `
+uniform vec3 uSunDir, uWind;
+uniform vec4 uCloud;
+uniform float uTime;
+uniform sampler2D tNoise;
+out float vCloud;
+${CLOUD_GLSL}`;
 export const SHADOW_GLSL = /* glsl */ `
 uniform highp sampler2DArray tVis;
 uniform sampler2D tVisFar;
@@ -154,13 +189,7 @@ vec2 visRaw(vec2 xz){
   }
   return textureLod(tVisFar,(xz-uVisF.xy)*uVisF.zw,0.0).rg;
 }
-float cloudShadow(vec2 xz, float y){
-  if (uCloud.w <= 0.0) return 1.0;
-  vec2 p = xz + uSunDir.xz/max(uSunDir.y,0.08)*(2600.0-y) - uWind.xz*uTime*3.0;
-  float n = textureLod(tNoise, p/9000.0, 0.0).r*0.7 + textureLod(tNoise, p/2700.0, 0.0).g*0.3;
-  return 1.0-uCloud.w*smoothstep(0.62-0.35*uCloud.x, 0.78-0.3*uCloud.x, n);
-}
-/** Large-scale sun visibility at a height above ground, without the near cascades. */
+${CLOUD_GLSL}/** Large-scale sun visibility at a height above ground, without the near cascades. */
 float farSun(vec2 xz, float above, out float canopy){
   vec2 s = visRaw(xz);
   canopy = 1.0-0.88*smoothstep(-1.5, 2.5, s.y-above);
@@ -170,6 +199,12 @@ float shadowTap(vec2 uv, float z){ return texture(tShadow, vec3(uv,z)); }
 /** 3x3 bilinear comparison taps: a 4-texel wide tent. */
 float shadowPcf(vec3 c){
   vec2 t = uShadowT;
+#ifdef LEAN
+  float s = shadowTap(c.xy+t*vec2(0.9,0.35),c.z)+shadowTap(c.xy-t*vec2(0.9,0.35),c.z);
+  // Fully lit or fully shaded on both sides: most of the ground.
+  if (s < 0.001 || s > 1.999) return s*0.5;
+  return 0.25*(s+shadowTap(c.xy+t*vec2(-0.35,0.9),c.z)+shadowTap(c.xy+t*vec2(0.35,-0.9),c.z));
+#else
   float s = shadowTap(c.xy+t*1.2,c.z)+shadowTap(c.xy-t*1.2,c.z)
       +shadowTap(c.xy+vec2(t.x,-t.y)*1.2,c.z)+shadowTap(c.xy+vec2(-t.x,t.y)*1.2,c.z);
   // Fully lit or fully shaded: the inner taps would not change the result.
@@ -178,6 +213,7 @@ float shadowPcf(vec3 c){
   s += (shadowTap(c.xy+vec2(t.x,0.0)*1.25,c.z)+shadowTap(c.xy-vec2(t.x,0.0)*1.25,c.z)
       +shadowTap(c.xy+vec2(0.0,t.y)*1.25,c.z)+shadowTap(c.xy-vec2(0.0,t.y)*1.25,c.z))*0.125;
   return s;
+#endif
 }
 const float SHADOW_R[CASCADES] = float[](${SHADOW_RADIUS.map((r) => r.toFixed(1)).join(',')});
 /**

@@ -7,22 +7,50 @@ import {
   LinearMipmapLinearFilter,
   NearestFilter,
   RedFormat,
+  RedIntegerFormat,
   RGBAFormat,
   RGFormat,
   UnsignedByteType,
+  UnsignedShortType,
   Vector2,
   Vector4,
   WebGLRenderTarget,
   type IUniform,
   type WebGLRenderer,
 } from 'three';
+import type { Work } from '../core/slices';
 import type { GridMeta, Resort } from '../core/types';
+import type { ByteGrid, HeightGrid } from '../world/grids';
 import type { Terrain } from '../world/terrain';
 import { Pass } from './pass';
 import { SURFACE_GLSL } from './surface-glsl';
 
 /** Width of one groomer pass, metres. */
 export const PASS_WIDTH = 5.2;
+
+/** What the processor works out for the textures. */
+interface Parts {
+  bounds: HeightBounds;
+  /** Grid of the masks, slopes and grooming. */
+  fine: GridMeta;
+  mask: Uint8Array;
+  groom: Uint8Array;
+  low: { data: Float32Array; grid: GridMeta };
+}
+
+function* workOut(resort: Resort, terrain: Terrain, grain: number): Work<Parts> {
+  const { core, far } = resort.meta;
+  const r = resort.rasters;
+  const bounds = yield* HeightBounds.make(r.core, core, r.far, far, terrain.mogulMask, r.canopy);
+  const fine: GridMeta = { ...core, cols: Math.floor((core.cols - 1) / grain) + 1, rows: Math.floor((core.rows - 1) / grain) + 1, cell: core.cell * grain };
+  const mask = new Uint8Array(fine.cols * fine.rows * 4);
+  for (let j = 0; j < fine.rows; j++) {
+    if (j % 32 === 0) yield;
+    for (const [k, d] of [r.pisteDist, r.pisteDir, r.canopy, terrain.mogulMask].entries()) d.row(j * grain, mask, j * fine.cols * 4 + k, 4, grain);
+  }
+  const groom = yield* buildGroomCoordinate(resort, fine, grain);
+  return { bounds, fine, mask, groom, low: yield* smoothGrid(r.core, core, 8) };
+}
 
 /** GPU copies of the resort grids and textures derived from them. */
 export class TerrainData {
@@ -38,45 +66,43 @@ export class TerrainData {
   private readonly aux: WebGLRenderTarget;
   private readonly textures: DataTexture[] = [];
   private readonly gradPass: Pass;
+  private readonly auxPass: Pass;
   private drift = -1;
 
-  constructor(
+  /** `grain`: nodes of the height grid per texel of the masks and slopes, 1 or 2. */
+  static *make(renderer: WebGLRenderer, resort: Resort, terrain: Terrain, auxCell: number, anisotropy: number, grain: number): Work<TerrainData> {
+    return new TerrainData(renderer, resort, terrain, auxCell, anisotropy, yield* workOut(resort, terrain, grain));
+  }
+
+  private constructor(
     private readonly renderer: WebGLRenderer,
     resort: Resort,
     private readonly terrain: Terrain,
     auxCell: number,
     anisotropy: number,
+    { bounds, fine, mask, groom: lines, low: lo }: Parts,
   ) {
     const { core, far } = resort.meta;
     const r = resort.rasters;
     this.core = core;
     this.far = far;
-    this.bounds = new HeightBounds(r.core, core, r.far, far, terrain.mogulMask, r.canopy);
-
-    const n = core.cols * core.rows;
-    const mask = new Uint8Array(n * 4);
-    for (let k = 0, o = 0; k < n; k++, o += 4) {
-      mask[o] = r.pisteDist[k];
-      mask[o + 1] = r.pisteDir[k];
-      mask[o + 2] = r.canopy[k];
-      mask[o + 3] = terrain.mogulMask[k];
-    }
+    this.bounds = bounds;
     const heights = (d: Float32Array, g: GridMeta) => {
       const t = new DataTexture(d, g.cols, g.rows, RedFormat, FloatType);
       t.minFilter = t.magFilter = NearestFilter;
       this.track(t, d.byteLength);
       return t;
     };
-    const maskTex = new DataTexture(mask, core.cols, core.rows, RGBAFormat, UnsignedByteType);
+    const maskTex = new DataTexture(mask, fine.cols, fine.rows, RGBAFormat, UnsignedByteType);
     maskTex.minFilter = LinearMipmapLinearFilter;
     maskTex.magFilter = LinearFilter;
     maskTex.generateMipmaps = true;
     this.track(maskTex, mask.byteLength * 1.33);
 
-    const groom = new DataTexture(buildGroomCoordinate(resort), core.cols, core.rows, RGFormat, UnsignedByteType);
+    const groom = new DataTexture(lines, fine.cols, fine.rows, RGFormat, UnsignedByteType);
     groom.minFilter = groom.magFilter = NearestFilter;
     groom.unpackAlignment = 1;
-    this.track(groom, n * 2);
+    this.track(groom, lines.byteLength);
 
     const grad = (g: GridMeta) => {
       const t = new WebGLRenderTarget(g.cols, g.rows, {
@@ -91,7 +117,7 @@ export class TerrainData {
       this.bytes += g.cols * g.rows * 4 * 1.33;
       return t;
     };
-    this.gradCore = grad(core);
+    this.gradCore = grad(fine);
     this.gradFar = grad(far);
     const aw = Math.ceil(((core.cols - 1) * core.cell) / auxCell);
     const ah = Math.ceil(((core.rows - 1) * core.cell) / auxCell);
@@ -105,7 +131,6 @@ export class TerrainData {
     this.bytes += aw * ah * 4 * 1.33;
 
     const grid = (g: GridMeta) => new Vector4(g.x0, g.z0, g.cell, 1 / g.cell);
-    const lo = smoothGrid(r.core, core, 8);
     const stacked = new Float32Array(far.cols * (far.rows + lo.grid.rows));
     stacked.set(r.far);
     for (let j = 0; j < lo.grid.rows; j++) {
@@ -113,13 +138,15 @@ export class TerrainData {
       stacked.set(row, (far.rows + j) * far.cols);
     }
     this.uniforms = {
-      tCore: { value: heights(r.core, core) },
+      ...this.pack(r.core),
       tFar: { value: heights(stacked, { ...far, rows: far.rows + lo.grid.rows }) },
       uLoG: { value: grid(lo.grid) },
       uLoN: { value: new Vector2(Math.min(lo.grid.cols, far.cols), lo.grid.rows) },
       tMask: { value: maskTex },
       tGroom: { value: groom },
       uCoreG: { value: grid(core) },
+      uMaskG: { value: grid(fine) },
+      uMaskN: { value: new Vector2(fine.cols, fine.rows) },
       uFarG: { value: grid(far) },
       uCoreN: { value: new Vector2(core.cols, core.rows) },
       uFarN: { value: new Vector2(far.cols, far.rows) },
@@ -129,12 +156,13 @@ export class TerrainData {
       tAux: { value: this.aux.texture },
     };
 
+    this.auxPass = new Pass(AUX_FRAG, { ...this.uniforms, uAuxCell: { value: new Vector2(this.aux.width, this.aux.height) } });
     this.gradPass = new Pass(
       `${SURFACE_GLSL}
       uniform int uWhich;
       void main(){
         vec2 c = gl_FragCoord.xy-0.5;
-        vec2 p = uWhich==0 ? uCoreG.xy+c*uCoreG.z : uFarG.xy+c*uFarG.z;
+        vec2 p = uWhich==0 ? uMaskG.xy+c*uMaskG.z : uFarG.xy+c*uFarG.z;
         vec3 s = uWhich==0 ? surfaceAt(p) : sfSpline(tFar,uFarG,uFarN,p);
         outColor = vec4(s.yz,0.0,1.0);
       }`,
@@ -142,11 +170,36 @@ export class TerrainData {
     );
   }
 
+  private pack(d: HeightGrid): Record<string, IUniform> {
+    const base = new Float32Array(d.base.length * 2);
+    for (let k = 0; k < d.base.length; k++) {
+      base[k * 2] = d.base[k];
+      base[k * 2 + 1] = d.step[k] * 0.001;
+    }
+    const node = new DataTexture(d.low, d.cols, d.rows, RedIntegerFormat, UnsignedShortType);
+    node.internalFormat = 'R16UI';
+    node.unpackAlignment = 2;
+    const block = new DataTexture(base, d.across, d.down, RGFormat, FloatType);
+    for (const t of [node, block]) t.minFilter = t.magFilter = NearestFilter;
+    this.track(node, d.low.byteLength);
+    this.track(block, base.byteLength);
+    return { tCore: { value: node }, tBase: { value: block } };
+  }
+
+  /** The page keeps no copy: everything here can be made again from the grids of the resort. */
   private track(t: DataTexture, bytes: number): void {
     t.wrapS = t.wrapT = ClampToEdgeWrapping;
     t.needsUpdate = true;
+    const { width, height } = t.image;
+    t.onUpdate = () => {
+      t.image = { data: null as unknown as Uint8Array<ArrayBuffer>, width, height };
+    };
     this.textures.push(t);
     this.bytes += bytes;
+  }
+
+  get passes(): Pass[] {
+    return [this.gradPass, this.auxPass];
   }
 
   /** Computes the derived textures. Called once per resort, before the first frame. */
@@ -154,9 +207,8 @@ export class TerrainData {
     this.gradPass.uniforms.uWhich.value = 1;
     this.gradPass.render(this.renderer, this.gradFar);
     this.updateRelief(true);
-    const aux = new Pass(AUX_FRAG, { ...this.uniforms, uAuxCell: { value: new Vector2(this.aux.width, this.aux.height) } });
-    aux.renderBands(this.renderer, this.aux, 8);
-    aux.dispose();
+    this.auxPass.renderBands(this.renderer, this.aux, 8);
+    this.auxPass.dispose();
   }
 
   /** The gradient texture contains the relief, so it follows the amount of fresh snow. */
@@ -174,7 +226,7 @@ export class TerrainData {
     this.gradCore.dispose();
     this.gradFar.dispose();
     this.aux.dispose();
-    this.gradPass.dispose();
+    for (const p of this.passes) p.dispose();
   }
 }
 
@@ -184,7 +236,7 @@ uniform vec2 uAuxCell;
 float hAt(vec2 p){ return sfMacro(p, sfBorder(p)).x; }
 float nearH(vec2 p){
   vec2 lo = uCoreG.xy, hi = uCoreG.xy+vec2(uCoreN-1)*uCoreG.z;
-  if (all(greaterThan(p,lo)) && all(lessThan(p,hi))) return texelFetch(tCore, ivec2((p-uCoreG.xy)*uCoreG.w+0.5),0).r;
+  if (all(greaterThan(p,lo)) && all(lessThan(p,hi))) return sfNode(ivec2((p-uCoreG.xy)*uCoreG.w+0.5));
   return texelFetch(tFar, clamp(ivec2((p-uFarG.xy)*uFarG.w+0.5),ivec2(0),uFarN-1),0).r;
 }
 void main(){
@@ -209,7 +261,7 @@ void main(){
     vec2 d = vec2(cos(an),sin(an));
     c1 += hAt(p+d*7.0);
     c2 += hAt(p+d*30.0);
-    cov += min(1.0, texture(tMask,(p+d*4.0-uCoreG.xy)*uCoreG.w/vec2(uCoreN)).b*255.0/24.0);
+    cov += min(1.0, texture(tMask,(p+d*4.0-uMaskG.xy)*uMaskG.w/vec2(uMaskN)).b*255.0/24.0);
   }
   c1 = (h-c1/8.0)/7.0;
   c2 = (h-c2/8.0)/30.0;
@@ -226,9 +278,10 @@ const passEdge = (a: number): number => (Math.max(0, Math.round(a / PASS_WIDTH -
  * 0 = no line. The groomer ridges are lines of equal lateral distance. Where two runs meet, the longer one is groomed
  * last and over whole passes, so the seam is the outer edge of its last pass; the top bit marks its nodes there.
  */
-function buildGroomCoordinate(resort: Resort): Uint8Array {
-  const g = resort.meta.core;
+function* buildGroomCoordinate(resort: Resort, g: GridMeta, grain: number): Work<Uint8Array> {
   const dist = resort.rasters.pisteDist;
+  // The lines go on far enough beyond the edge to give the last ridge its neighbours.
+  const least = grain > 1 ? 98 : 108;
   const out = new Uint8Array(g.cols * g.rows * 2);
   const best = new Uint8Array(g.cols * g.rows).fill(NONE);
   // The main run is groomed over its full width and side runs end at its border.
@@ -260,6 +313,7 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
     const inner = passEdge(p.width / 2 + 3);
     const half = Math.max(inner, passEdge(Math.min(62, p.width / 2 + 14)));
     for (let k = -3; k < n + 2; k++) {
+      if (k % 8 === 0) yield;
       const sub = 6;
       const px = new Float64Array(sub + 1);
       const pz = new Float64Array(sub + 1);
@@ -283,7 +337,7 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
       for (let j = j0; j <= j1; j++) {
         for (let i = i0; i <= i1; i++) {
           const o = j * g.cols + i;
-          if (dist[o] < 108) continue;
+          if (dist.at(i * grain, j * grain) < least) continue;
           const x = g.x0 + i * g.cell;
           const z = g.z0 + j * g.cell;
           let d2 = 1e9;
@@ -316,7 +370,8 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
   }
   // Nodes of the upper run within two cells of the lower one.
   const c = g.cols;
-  for (let j = 2; j < g.rows - 2; j++)
+  for (let j = 2; j < g.rows - 2; j++) {
+    if (j % 32 === 0) yield;
     for (let i = 2; i < c - 2; i++) {
       const o = j * c + i;
       const a = best[o];
@@ -332,6 +387,7 @@ function buildGroomCoordinate(resort: Resort): Uint8Array {
           }
       }
     }
+  }
   return out;
 }
 
@@ -349,8 +405,22 @@ export function lakeLevels(d: Float32Array, g: GridMeta, highest: number): numbe
   return [...area].filter((a) => a[1] > 4e5).sort((a, b) => b[1] - a[1]).slice(0, 4).map((a) => a[0]);
 }
 
+/** Rows of a grid one at a time; the last sixteen stay as they are. */
+function rowsOf(d: Float32Array | HeightGrid, cols: number): (j: number) => Float32Array {
+  if (d instanceof Float32Array) return (j) => d.subarray(j * cols, (j + 1) * cols);
+  const kept = Array.from({ length: 16 }, () => ({ j: -1, row: new Float32Array(cols) }));
+  return (j) => {
+    const k = kept[j & 15];
+    if (k.j !== j) {
+      k.j = j;
+      d.row(j, k.row);
+    }
+    return k.row;
+  };
+}
+
 /** Every n-th node of a grid with tent weights over n nodes to each side. */
-function smoothGrid(d: Float32Array, g: GridMeta, n: number): { data: Float32Array; grid: GridMeta } {
+function* smoothGrid(d: HeightGrid, g: GridMeta, n: number): Work<Parts['low']> {
   const cols = Math.floor((g.cols - 1) / n) + 1;
   const rows = Math.floor((g.rows - 1) / n) + 1;
   const half = new Float32Array(cols * g.rows);
@@ -366,8 +436,14 @@ function smoothGrid(d: Float32Array, g: GridMeta, n: number): { data: Float32Arr
     }
     return s / w;
   };
-  for (let j = 0; j < g.rows; j++) for (let i = 0; i < cols; i++) half[j * cols + i] = run(d, j * g.cols, 1, i, g.cols);
+  const rowOf = rowsOf(d, g.cols);
+  for (let j = 0; j < g.rows; j++) {
+    if (j % 32 === 0) yield;
+    const row = rowOf(j);
+    for (let i = 0; i < cols; i++) half[j * cols + i] = run(row, 0, 1, i, g.cols);
+  }
   const data = new Float32Array(cols * rows);
+  yield;
   for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) data[j * cols + i] = run(half, i, cols, j, g.rows);
   return { data, grid: { cols, rows, cell: g.cell * n, x0: g.x0, z0: g.z0 } };
 }
@@ -381,26 +457,34 @@ interface BoundsLevel {
 }
 
 /** Curvature bound per block. The second derivative of a cubic B-spline interpolates the second differences. */
-function curvature(d: Float32Array, g: GridMeta, block: number, cols: number, rows: number, bumps?: Uint8Array, trees?: Uint8Array): Float32Array {
+function* curvature(d: Float32Array | HeightGrid, g: GridMeta, block: number, cols: number, rows: number, bumps?: ByteGrid, trees?: ByteGrid): Work<Float32Array> {
   const out = new Float32Array(cols * rows);
   const wood = new Uint8Array(cols * rows);
   const s = 1 / (g.cell * g.cell);
   const n = g.cols;
+  const rowOf = rowsOf(d, n);
+  const bump = new Uint8Array(n);
+  const wooded = new Uint8Array(n);
   for (let j = 1; j < g.rows - 1; j++) {
+    if (j % 32 === 0) yield;
+    const up1 = rowOf(j - 1);
+    const mid = rowOf(j);
+    const down1 = rowOf(j + 1);
+    bumps?.row(j, bump);
+    trees?.row(j, wooded);
     const bj = Math.floor(j / block);
     // A node on the seam belongs to both blocks.
     const up = j % block === 0;
     for (let i = 1; i < n - 1; i++) {
-      const o = j * n + i;
-      const h = 2 * d[o];
+      const h = 2 * mid[i];
       let k =
-        (Math.abs(d[o - 1] - h + d[o + 1]) +
-          Math.abs(d[o - n] - h + d[o + n]) +
-          0.5 * Math.abs(d[o + n + 1] - d[o + n - 1] - d[o - n + 1] + d[o - n - 1])) * s;
-      if (bumps && bumps[o] > 0) k += 1;
+        (Math.abs(mid[i - 1] - h + mid[i + 1]) +
+          Math.abs(up1[i] - h + down1[i]) +
+          0.5 * Math.abs(down1[i + 1] - down1[i - 1] - up1[i + 1] + up1[i - 1])) * s;
+      if (bump[i] > 0) k += 1;
       const b = bj * cols + ((i / block) | 0);
       if (k > out[b]) out[b] = k;
-      if (trees && trees[o] > 0) wood[b] = 1;
+      if (wooded[i] > 0) wood[b] = 1;
       if (i % block === 0 && k > out[b - 1]) out[b - 1] = k;
       if (up && k > out[b - cols]) out[b - cols] = k;
       if (up && i % block === 0 && k > out[b - cols - 1]) out[b - cols - 1] = k;
@@ -410,46 +494,45 @@ function curvature(d: Float32Array, g: GridMeta, block: number, cols: number, ro
   return out;
 }
 
+/** Range of heights per block, with two nodes around it. */
+function ranges(d: Float32Array, g: GridMeta, block: number, cols: number, rows: number): { lo: Float32Array; hi: Float32Array } {
+  const lo = new Float32Array(cols * rows).fill(1e9);
+  const hi = new Float32Array(cols * rows).fill(-1e9);
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < cols; i++) {
+      const o = j * cols + i;
+      for (let z = Math.max(0, j * block - 2); z <= Math.min(g.rows - 1, (j + 1) * block + 2); z++)
+        for (let x = Math.max(0, i * block - 2); x <= Math.min(g.cols - 1, (i + 1) * block + 2); x++) {
+          const v = d[z * g.cols + x];
+          if (v < lo[o]) lo[o] = v;
+          if (v > hi[o]) hi[o] = v;
+        }
+    }
+  return { lo, hi };
+}
+
 /** Minimum and maximum height and curvature per block, as a pyramid, for culling and the choice of mesh density. */
 export class HeightBounds {
   private readonly levels: BoundsLevel[] = [];
   private readonly farLevels: BoundsLevel[] = [];
-  private readonly core: GridMeta;
 
-  constructor(core: Float32Array, cg: GridMeta, far: Float32Array, fg: GridMeta, bumps: Uint8Array, trees: Uint8Array) {
-    this.core = cg;
-    this.build(core, cg, 8, this.levels, bumps, trees);
-    this.build(far, fg, 4, this.farLevels);
+  private constructor(private readonly core: GridMeta) {}
+
+  static *make(core: HeightGrid, cg: GridMeta, far: Float32Array, fg: GridMeta, bumps: ByteGrid, trees: ByteGrid): Work<HeightBounds> {
+    const b = new HeightBounds(cg);
+    yield* b.build(core, cg, 8, b.levels, bumps, trees);
+    yield* b.build(far, fg, 4, b.farLevels);
+    return b;
   }
 
-  private build(d: Float32Array, g: GridMeta, block: number, out: BoundsLevel[], bumps?: Uint8Array, trees?: Uint8Array): void {
+  private *build(d: Float32Array | HeightGrid, g: GridMeta, block: number, out: BoundsLevel[], bumps?: ByteGrid, trees?: ByteGrid): Work {
     let cols = Math.ceil(g.cols / block);
     let rows = Math.ceil(g.rows / block);
-    let lo = new Float32Array(cols * rows).fill(1e9);
-    let hi = new Float32Array(cols * rows).fill(-1e9);
-    let curve = curvature(d, g, block, cols, rows, bumps, trees);
-    for (let j = 0; j < rows; j++) {
-      const zs = Math.max(0, j * block - 2);
-      const ze = Math.min(g.rows - 1, (j + 1) * block + 2);
-      for (let i = 0; i < cols; i++) {
-        const xs = Math.max(0, i * block - 2);
-        const xe = Math.min(g.cols - 1, (i + 1) * block + 2);
-        let a = 1e9;
-        let b = -1e9;
-        for (let z = zs; z <= ze; z++) {
-          let o = z * g.cols + xs;
-          for (let x = xs; x <= xe; x++, o++) {
-            const v = d[o];
-            if (v < a) a = v;
-            if (v > b) b = v;
-          }
-        }
-        lo[j * cols + i] = a;
-        hi[j * cols + i] = b;
-      }
-    }
+    let { lo, hi } = d instanceof Float32Array ? ranges(d, g, block, cols, rows) : d;
+    let curve = yield* curvature(d, g, block, cols, rows, bumps, trees);
     let cell = g.cell * block;
     for (;;) {
+      yield;
       out.push({ g: { cols, rows, cell, x0: g.x0, z0: g.z0 }, lo, hi, curve });
       if (cols <= 2 && rows <= 2) break;
       const c2 = Math.ceil(cols / 2);

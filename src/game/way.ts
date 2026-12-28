@@ -42,6 +42,8 @@ export interface Way {
   aim: number;
 }
 
+const NONE = new Float32Array(0);
+
 /**
  * Finds the quickest safe way on foot to a groomed run: A* on a 2 m raster, with the time that a walker needs as the cost.
  * The work is spread over many frames.
@@ -54,15 +56,16 @@ export class WayFinder {
   spent = 0;
 
   private work: Generator<void, Way | null> | null = null;
-  private readonly g = new Float32Array(N * N);
-  private readonly h = new Float32Array(N * N);
-  private readonly slope = new Float32Array(N * N);
-  private readonly sink = new Float32Array(N * N);
+  /** The rasters are there only during a search. */
+  private g = NONE;
+  private h = NONE;
+  private slope = NONE;
+  private sink = NONE;
   /** Share by which a raster point lies among branches. */
-  private readonly brush = new Float32Array(N * N);
-  private readonly from = new Int8Array(N * N);
+  private brush = NONE;
+  private from = new Int8Array(0);
   /** 0 not looked at, 1 open, 2 closed ground, 3 finished. */
-  private readonly mark = new Uint8Array(N * N);
+  private mark = new Uint8Array(0);
   private readonly far = new Float32Array(M * M);
   private readonly heapKey: number[] = [];
   private readonly heapCell: number[] = [];
@@ -90,12 +93,28 @@ export class WayFinder {
     this.way = null;
     this.spent = 0;
     this.state = 'busy';
+    this.rasters(N * N);
     this.work = this.search();
   }
 
   cancel(): void {
     this.state = 'idle';
+    this.end();
+  }
+
+  private end(): void {
     this.work = null;
+    if (this.g.length) this.rasters(0);
+  }
+
+  private rasters(n: number): void {
+    this.g = new Float32Array(n);
+    this.h = new Float32Array(n);
+    this.slope = new Float32Array(n);
+    this.sink = new Float32Array(n);
+    this.brush = new Float32Array(n);
+    this.from = new Int8Array(n);
+    this.mark = new Uint8Array(n);
   }
 
   /** Works for about `budget` milliseconds. Returns true when the search is finished. */
@@ -108,7 +127,7 @@ export class WayFinder {
       if (r.done) {
         this.way = r.value;
         this.state = 'done';
-        this.work = null;
+        this.end();
       }
       now = performance.now();
     } while (this.state === 'busy' && now - t < budget);

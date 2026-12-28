@@ -30,7 +30,6 @@ import { PRECISION } from './pass';
 
 /** Edge length of the world square covered by each level, metres. */
 export const TRACK_SIZE = [24, 96, 384] as const;
-const CAPACITY = 200_000;
 /** Floats per stored piece; see the vertex shader for the layout. */
 const F = 16;
 const CELL = 8;
@@ -218,17 +217,17 @@ export type WellSource = (x0: number, z0: number, x1: number, z1: number, put: (
 export class Tracks {
   readonly uniforms: Record<string, IUniform>;
   bytes = 0;
-  /** Total number of pieces ever stored; the ring keeps the last CAPACITY. */
+  /** Total number of pieces ever stored; the ring keeps the last `room`. */
   total = 0;
 
-  private readonly store = new Float32Array(CAPACITY * F);
-  private readonly next = new Int32Array(CAPACITY).fill(-1);
-  private readonly prev = new Int32Array(CAPACITY).fill(-1);
-  private readonly bucket = new Int32Array(CAPACITY).fill(-1);
-  private readonly head = new Int32Array(BUCKETS).fill(-1);
-  private readonly found = new Int32Array(CAPACITY);
+  private store: Float32Array;
+  private next: Int32Array;
+  private prev: Int32Array;
+  private bucket: Int32Array;
+  private head = new Int32Array(BUCKETS).fill(-1);
+  private readonly found: Int32Array;
   private readonly levels: Level[] = [];
-  private readonly skis = new Map<number, SkiMemory>();
+  private skis = new Map<number, SkiMemory>();
   private readonly camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly rects = new Float64Array(8);
   private readonly scratch = new Float32Array(F);
@@ -242,7 +241,13 @@ export class Tracks {
     size: number,
     levels: number,
     anisotropy: number,
+    private readonly room: number,
   ) {
+    this.store = new Float32Array(room * F);
+    this.next = new Int32Array(room).fill(-1);
+    this.prev = new Int32Array(room).fill(-1);
+    this.bucket = new Int32Array(room).fill(-1);
+    this.found = new Int32Array(room);
     for (let l = 0; l < levels; l++) this.levels.push(this.makeLevel(TRACK_SIZE[l], size, anisotropy));
     const tex = (l: number) => this.levels[Math.min(l, levels - 1)].target.texture;
     const world = (l: number) => TRACK_SIZE[Math.min(l, levels - 1)];
@@ -298,6 +303,19 @@ export class Tracks {
     scene.matrixWorldAutoUpdate = false;
     scene.add(mesh);
     return { size, texel: size / px, snap: size / 16, target, geometry, buffer, data, count: 0, x0: 0, z0: 0, valid: false, drawn: 0, scene, uniforms };
+  }
+
+  /** Goes on with the pieces of others, whose textures are gone. */
+  inherit(old: Tracks): void {
+    if (old.room !== this.room) return;
+    this.store = old.store;
+    this.next = old.next;
+    this.prev = old.prev;
+    this.bucket = old.bucket;
+    this.head = old.head;
+    this.skis = old.skis;
+    this.total = old.total;
+    this.invalidate();
   }
 
   setWells(source: WellSource | null): void {
@@ -471,7 +489,7 @@ export class Tracks {
     ax: number, az: number, bx: number, bz: number, lax: number, laz: number, lbx: number, lbz: number,
     da: number, db: number, skid: number, flags: number, loose: number, s: number,
   ): void {
-    const k = this.total % CAPACITY;
+    const k = this.total % this.room;
     if (this.bucket[k] >= 0) this.unlink(k);
     const o = k * F;
     const d = this.store;
@@ -526,9 +544,9 @@ export class Tracks {
       const due = this.total > l.drawn && this.frame % (i === 0 ? 1 : i === 1 ? 2 : 6) === 0;
       if (moved) this.scroll(l, x0, z0);
       if (due) {
-        const from = Math.max(l.drawn, this.total - CAPACITY);
+        const from = Math.max(l.drawn, this.total - this.room);
         (l.uniforms.uRect.value as Vector4).set(l.x0, l.z0, l.x0 + l.size, l.z0 + l.size);
-        for (let n = from; n < this.total; n++) this.emit(l, n % CAPACITY, l.x0, l.z0, l.x0 + l.size, l.z0 + l.size);
+        for (let n = from; n < this.total; n++) this.emit(l, n % this.room, l.x0, l.z0, l.x0 + l.size, l.z0 + l.size);
         l.drawn = this.total;
         this.flush(l, true);
       } else if (moved) {
@@ -607,11 +625,11 @@ export class Tracks {
       }
     if (n > 0) {
       // Oldest first, so that later tracks cut through earlier ones.
-      const start = this.total > CAPACITY ? this.total % CAPACITY : 0;
+      const start = this.total > this.room ? this.total % this.room : 0;
       const list = this.found.subarray(0, n);
-      for (let k = 0; k < n; k++) list[k] = (list[k] - start + CAPACITY) % CAPACITY;
+      for (let k = 0; k < n; k++) list[k] = (list[k] - start + this.room) % this.room;
       list.sort();
-      for (let k = 0; k < n; k++) this.emit(l, (list[k] + start) % CAPACITY, x0, z0, x1, z1);
+      for (let k = 0; k < n; k++) this.emit(l, (list[k] + start) % this.room, x0, z0, x1, z1);
     }
     this.flush(l, false);
   }

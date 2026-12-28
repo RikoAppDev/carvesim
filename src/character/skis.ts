@@ -1,4 +1,5 @@
-import { BufferAttribute, BufferGeometry, CanvasTexture, SRGBColorSpace } from 'three';
+import { BufferAttribute, BufferGeometry, type CanvasTexture } from 'three';
+import { painted } from '../core/pictures';
 import { Z, outfitOf, suitOf } from './outfits';
 import { B, SKI_BONES, SKI_S } from './solver';
 import type { PoseSolver } from './solver';
@@ -190,107 +191,95 @@ export function mark(g: CanvasRenderingContext2D, x: number, y: number, s: numbe
 /** Top sheet of the pair: one graphic that runs across both skis. Canvas: x across (left ski, right ski), y tip at 0. */
 export function topSheet(outfit: number, race: boolean, shape: SkiShape): CanvasTexture {
   const W = 512, H = 2048;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const g = c.getContext('2d')!;
-  const o = outfitOf(outfit), s = suitOf(outfit);
-  const [a, b, d] = race ? [s.body, s.yoke, s.stripe] : o.ski;
-  g.fillStyle = a;
-  g.fillRect(0, 0, W, H);
-  // fine brushed grain below the lacquer
-  for (let i = 0; i < 1400; i++) {
-    g.fillStyle = `rgba(${i % 2 ? '255,255,255' : '0,0,0'},${0.012 + 0.02 * ((i * 37) % 10) / 10})`;
-    g.fillRect((i * 97.3) % W, (i * 311.7) % H, 1, 60 + ((i * 53) % 260));
-  }
-  const kind = race ? 'split' : o.graphic;
-  const poly = (col: string, p: number[]) => {
-    g.fillStyle = col;
-    g.beginPath();
-    for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]);
-    g.fill();
-  };
-  if (kind === 'peaks') {
-    poly(b, [0, 640, 90, 500, 170, 580, 270, 380, 350, 500, 430, 430, W, 560, W, 0, 0, 0]);
-    poly(d, [0, 700, 90, 560, 170, 640, 270, 440, 350, 560, 430, 490, W, 620, W, 600, 430, 470, 350, 540, 270, 420, 170, 620, 90, 540, 0, 680]);
-    poly(b, [0, H, 0, 1720, 130, 1640, 260, 1760, 390, 1610, W, 1700, W, H]);
-  } else if (kind === 'split') {
-    for (const x of [0, 256]) {
-      const m = x ? -1 : 1, e = x ? W : 0;
-      poly(b, [e, 0, e + m * 150, 0, e + m * 150, 620, e + m * 60, 860, e, 900]);
-      poly(d, [e + m * 150, 0, e + m * 166, 0, e + m * 166, 626, e + m * 70, 884, e, 926, e, 900, e + m * 60, 860, e + m * 150, 620]);
-      poly(b, [e, 1500, e + m * 130, 1640, e + m * 130, H, e, H]);
-      poly(d, [e, 1470, e + m * 146, 1632, e + m * 146, H, e + m * 130, H, e + m * 130, 1640, e, 1500]);
+  return painted(W, H, (g) => {
+    const o = outfitOf(outfit), s = suitOf(outfit);
+    const [a, b, d] = race ? [s.body, s.yoke, s.stripe] : o.ski;
+    g.fillStyle = a;
+    g.fillRect(0, 0, W, H);
+    // fine brushed grain below the lacquer
+    for (let i = 0; i < 1400; i++) {
+      g.fillStyle = `rgba(${i % 2 ? '255,255,255' : '0,0,0'},${0.012 + 0.02 * ((i * 37) % 10) / 10})`;
+      g.fillRect((i * 97.3) % W, (i * 311.7) % H, 1, 60 + ((i * 53) % 260));
     }
-  } else if (kind === 'bands') {
-    for (let i = 0; i < 9; i++) {
-      const y = 150 + i * 62;
-      poly(i % 3 === 2 ? d : b, [0, y + 90, W, y - 90, W, y - 90 + 40 - i * 3.4, 0, y + 90 + 40 - i * 3.4]);
+    const kind = race ? 'split' : o.graphic;
+    const poly = (col: string, p: number[]) => {
+      g.fillStyle = col;
+      g.beginPath();
+      for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]);
+      g.fill();
+    };
+    if (kind === 'peaks') {
+      poly(b, [0, 640, 90, 500, 170, 580, 270, 380, 350, 500, 430, 430, W, 560, W, 0, 0, 0]);
+      poly(d, [0, 700, 90, 560, 170, 640, 270, 440, 350, 560, 430, 490, W, 620, W, 600, 430, 470, 350, 540, 270, 420, 170, 620, 90, 540, 0, 680]);
+      poly(b, [0, H, 0, 1720, 130, 1640, 260, 1760, 390, 1610, W, 1700, W, H]);
+    } else if (kind === 'split') {
+      for (const x of [0, 256]) {
+        const m = x ? -1 : 1, e = x ? W : 0;
+        poly(b, [e, 0, e + m * 150, 0, e + m * 150, 620, e + m * 60, 860, e, 900]);
+        poly(d, [e + m * 150, 0, e + m * 166, 0, e + m * 166, 626, e + m * 70, 884, e, 926, e, 900, e + m * 60, 860, e + m * 150, 620]);
+        poly(b, [e, 1500, e + m * 130, 1640, e + m * 130, H, e, H]);
+        poly(d, [e, 1470, e + m * 146, 1632, e + m * 146, H, e + m * 130, H, e + m * 130, 1640, e, 1500]);
+      }
+    } else if (kind === 'bands') {
+      for (let i = 0; i < 9; i++) {
+        const y = 150 + i * 62;
+        poly(i % 3 === 2 ? d : b, [0, y + 90, W, y - 90, W, y - 90 + 40 - i * 3.4, 0, y + 90 + 40 - i * 3.4]);
+      }
+      poly(b, [0, 1740, W, 1600, W, H, 0, H]);
+      poly(d, [0, 1716, W, 1576, W, 1588, 0, 1728]);
+    } else {
+      const f = g.createLinearGradient(0, 0, 0, 900);
+      f.addColorStop(0, b);
+      f.addColorStop(0.35, b);
+      f.addColorStop(1, a);
+      g.fillStyle = f;
+      g.fillRect(0, 0, W, 900);
+      for (let i = 0; i < 26; i++) {
+        g.fillStyle = d;
+        g.globalAlpha = 0.5 * (1 - i / 26);
+        g.fillRect(0, 60 + i * 30, W, 7 - i * 0.25);
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = b;
+      g.fillRect(0, 1780, W, H - 1780);
     }
-    poly(b, [0, 1740, W, 1600, W, H, 0, H]);
-    poly(d, [0, 1716, W, 1576, W, 1588, 0, 1728]);
-  } else {
-    const f = g.createLinearGradient(0, 0, 0, 900);
-    f.addColorStop(0, b);
-    f.addColorStop(0.35, b);
-    f.addColorStop(1, a);
-    g.fillStyle = f;
-    g.fillRect(0, 0, W, 900);
-    for (let i = 0; i < 26; i++) {
-      g.fillStyle = d;
-      g.globalAlpha = 0.5 * (1 - i / 26);
-      g.fillRect(0, 60 + i * 30, W, 7 - i * 0.25);
-    }
-    g.globalAlpha = 1;
-    g.fillStyle = b;
-    g.fillRect(0, 1780, W, H - 1780);
-  }
-  const light = (hex: string) => parseInt(hex.slice(1, 3), 16) * 0.3 + parseInt(hex.slice(3, 5), 16) * 0.59 + parseInt(hex.slice(5, 7), 16) * 0.11 > 120;
-  const ink = light(a) ? '#17191c' : '#f1f0ea';
-  g.fillStyle = kind === 'peaks' || kind === 'fade' ? (light(b) ? '#17191c' : '#f1f0ea') : ink;
-  for (const x of [128, 384]) mark(g, x, 330, 74);
-  g.fillStyle = ink;
-  g.font = '700 34px "Helvetica Neue", Arial, sans-serif';
-  for (const x of [128, 384]) {
-    g.save();
-    g.translate(x + 12, 1400);
-    g.rotate(-Math.PI / 2);
-    g.textAlign = 'center';
-    g.fillText(`${Math.round(shape.length * 100)}`, 0, 0);
-    g.font = '500 17px "Helvetica Neue", Arial, sans-serif';
-    g.fillText(`${Math.round(halfWidth(shape, shape.length / 2 - 0.125) * 2000)}-${Math.round(shape.waist * 1000)}-${Math.round(halfWidth(shape, -shape.length / 2 + 0.05) * 2000)}  R${shape.radius}`, 0, 26);
+    const light = (hex: string) => parseInt(hex.slice(1, 3), 16) * 0.3 + parseInt(hex.slice(3, 5), 16) * 0.59 + parseInt(hex.slice(5, 7), 16) * 0.11 > 120;
+    const ink = light(a) ? '#17191c' : '#f1f0ea';
+    g.fillStyle = kind === 'peaks' || kind === 'fade' ? (light(b) ? '#17191c' : '#f1f0ea') : ink;
+    for (const x of [128, 384]) mark(g, x, 330, 74);
+    g.fillStyle = ink;
     g.font = '700 34px "Helvetica Neue", Arial, sans-serif';
-    g.restore();
-  }
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
+    for (const x of [128, 384]) {
+      g.save();
+      g.translate(x + 12, 1400);
+      g.rotate(-Math.PI / 2);
+      g.textAlign = 'center';
+      g.fillText(`${Math.round(shape.length * 100)}`, 0, 0);
+      g.font = '500 17px "Helvetica Neue", Arial, sans-serif';
+      g.fillText(`${Math.round(halfWidth(shape, shape.length / 2 - 0.125) * 2000)}-${Math.round(shape.waist * 1000)}-${Math.round(halfWidth(shape, -shape.length / 2 + 0.05) * 2000)}  R${shape.radius}`, 0, 26);
+      g.font = '700 34px "Helvetica Neue", Arial, sans-serif';
+      g.restore();
+    }
+  });
 }
 
 /** Start bib: front on the left half, back on the right half. */
 export function bibSheet(outfit: number, number: number): CanvasTexture {
   const W = 1024, H = 512, s = suitOf(outfit);
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const g = c.getContext('2d')!;
-  g.fillStyle = s.bib;
-  g.fillRect(0, 0, W, H);
-  for (const x of [0, 512]) {
-    g.fillStyle = s.ink;
-    g.fillRect(x, 0, 512, 26);
-    g.fillRect(x, 452, 512, 60);
+  return painted(W, H, (g) => {
     g.fillStyle = s.bib;
-    mark(g, x + 256, 484, 38);
-    g.fillStyle = s.ink;
-    g.font = '800 250px "Helvetica Neue", Arial, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(`${number}`, x + 256, 262, 330);
-  }
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
+    g.fillRect(0, 0, W, H);
+    for (const x of [0, 512]) {
+      g.fillStyle = s.ink;
+      g.fillRect(x, 0, 512, 26);
+      g.fillRect(x, 452, 512, 60);
+      g.fillStyle = s.bib;
+      mark(g, x + 256, 484, 38);
+      g.fillStyle = s.ink;
+      g.font = '800 250px "Helvetica Neue", Arial, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(`${number}`, x + 256, 262, 330);
+    }
+  });
 }

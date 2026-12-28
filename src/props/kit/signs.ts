@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, Matrix4, Mesh, MeshStandardMaterial, SRGBColorSpace } from 'three';
+import { onlyOnCard, PICTURES } from '../../core/pictures';
 import type { Patch } from './material';
 
 export type Draw = (c: CanvasRenderingContext2D, w: number, h: number) => void;
@@ -33,10 +34,10 @@ export function writeDisc(e: ArrayLike<number>, y: number, d: number, half: numb
 
 /** Text and pictures on boards: one texture, one mesh. */
 export class SignSheet {
-  readonly canvas: HTMLCanvasElement;
-  private readonly cx: CanvasRenderingContext2D;
+  private cx: CanvasRenderingContext2D;
+  private share = 1;
   private readonly labels = new Map<string, { r: Rect; x: number; y: number; w: number; h: number; draw: Draw }>();
-  private readonly textures: CanvasTexture[] = [];
+  private readonly texture: CanvasTexture;
   private x = 2;
   private y = 2;
   private row = 0;
@@ -44,23 +45,49 @@ export class SignSheet {
   private nor: number[] = [];
   private uv: number[] = [];
 
-  constructor(readonly w: number, readonly h: number) {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = w;
-    this.canvas.height = h;
-    this.cx = this.canvas.getContext('2d')!;
+  /** `keep` holds the picture in the page as well, for a sheet that changes again and again. */
+  constructor(readonly w: number, readonly h: number, keep = false) {
+    this.cx = this.open();
+    const t = (this.texture = new CanvasTexture(this.cx.canvas));
+    t.colorSpace = SRGBColorSpace;
+    t.anisotropy = 8;
+    onlyOnCard(t, () => this.again());
+    if (keep) t.onUpdate = null;
     // A canvas does not wait for web fonts: paint again once the typeface has arrived.
     if (!document.fonts.check(PROBE))
       void document.fonts.load(PROBE).then((f) => {
         if (!f.length) return;
-        for (const l of this.labels.values()) this.paint(l);
-        for (const t of this.textures) t.needsUpdate = true;
+        this.again();
+        this.texture.needsUpdate = true;
       }, () => undefined);
+  }
+
+  private open(): CanvasRenderingContext2D {
+    const c = document.createElement('canvas');
+    this.share = PICTURES.share;
+    c.width = this.w * this.share;
+    c.height = this.h * this.share;
+    return c.getContext('2d')!;
+  }
+
+  /** All labels on a new sheet. */
+  private again(): void {
+    this.cx = this.open();
+    for (const l of this.labels.values()) this.paint(l);
+    this.texture.image = this.cx.canvas;
+  }
+
+  /** Draws one label, or all of them when the page has given the sheet back. */
+  private draw(l: { x: number; y: number; w: number; h: number; draw: Draw }): void {
+    if (this.cx.canvas.width) this.paint(l);
+    else this.again();
+    this.texture.needsUpdate = true;
   }
 
   private paint({ x, y, w, h, draw }: { x: number; y: number; w: number; h: number; draw: Draw }) {
     const c = this.cx;
     c.save();
+    c.scale(this.share, this.share);
     c.translate(x, y);
     c.beginPath();
     c.rect(-1, -1, w + 2, h + 2);
@@ -78,8 +105,7 @@ export class SignSheet {
     if (old) {
       if (again) {
         old.draw = draw;
-        this.paint(old);
-        for (const t of this.textures) t.needsUpdate = true;
+        this.draw(old);
       }
       return old.r;
     }
@@ -92,8 +118,7 @@ export class SignSheet {
     const r = { u0: this.x / this.w, v0: 1 - (this.y + h) / this.h, u1: (this.x + w) / this.w, v1: 1 - this.y / this.h };
     const l = { r, x: this.x, y: this.y, w, h, draw };
     this.labels.set(key, l);
-    this.paint(l);
-    for (const t of this.textures) t.needsUpdate = true;
+    this.draw(l);
     this.x += w + 4;
     this.row = Math.max(this.row, h);
     return r;
@@ -132,12 +157,9 @@ export class SignSheet {
   }
 
   material(patch?: Patch): MeshStandardMaterial {
-    const t = new CanvasTexture(this.canvas);
-    t.colorSpace = SRGBColorSpace;
-    t.anisotropy = 8;
-    this.textures.push(t);
-    const m = new MeshStandardMaterial({ map: t, roughness: 0.5, alphaTest: 0.5 });
+    const m = new MeshStandardMaterial({ map: this.texture, roughness: 0.5, alphaTest: 0.5 });
     m.name = 'signs';
+    m.addEventListener('dispose', () => this.texture.dispose());
     patch?.(m);
     return m;
   }

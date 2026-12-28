@@ -24,7 +24,7 @@ import { SEG_STRIDE, type Environment, type SkiState, type V3 } from '../core/ty
 import type { Terrain } from '../world/terrain';
 import { PRECISION } from './pass';
 import type { QualitySettings } from './quality';
-import { COMMON_GLSL, SHADOW_GLSL, type Shared } from './shared';
+import { COMMON_GLSL, PACK_GLSL, SHADOW_GLSL, type Shared } from './shared';
 
 /** Throw: x, y, z, birth; vx, vy, vz, amount; softness. */
 const THROW = 9;
@@ -81,6 +81,7 @@ uniform vec2 uTexel;
 flat in vec2 vProj;
 in vec4 vCol;
 out vec4 outColor;
+${PACK_GLSL}
 /** Distance of the scene along the view axis behind this fragment. */
 float sceneDepth(){ return vProj.y/(textureLod(tDepth,gl_FragCoord.xy*uTexel,0.0).r+vProj.x); }
 `;
@@ -122,6 +123,7 @@ void main(){
   float sun = sunTap(rel,0.4);
   float glint = 1.0+1.5*step(0.97,g.y)*sun;
   vCol = vec4(iceSun(rel,sun)*1.1*glint+iceSky(sun), cover*smoothstep(life,life*0.6,age)*smoothstep(0.5,1.7,dist));
+  vCol.rgb = packHdr(vCol.rgb);
   vSt = aCorner;
   gl_Position = projectionMatrix*vec4(view,1.0);
 }`;
@@ -213,7 +215,7 @@ void main(){
   // Light is lost on the way through the cloud, so the side turned to the sun is brighter.
   float through = cloud(vSt+vSunS.xy*0.35);
   float shade = mix(1.0,exp(-1.5*through*min(vCol.a*2.0,1.0)),0.5);
-  outColor = vec4((vCol.rgb*shade+vSky)*a,a);
+  outColor = vec4(packHdr(vCol.rgb*shade+vSky)*a,a);
 }`;
 
 const FLAKE_VERT = /* glsl */ `${HEAD}
@@ -243,6 +245,7 @@ void main(){
   float mu = dot(normalize(rel),uSunDir);
   vec3 amb = (skyIrradiance(vec3(0.0,1.0,0.0))*0.65+uBounce*PI*0.35)/PI;
   vCol = vec4(amb*1.5+sunIrradiance(uCam.y)*(0.12+0.3*min(miePhase(mu,0.7),1.5)), cover*edge*uFall.x*smoothstep(0.25,1.2,dist));
+  vCol.rgb = packHdr(vCol.rgb);
   vSt = aCorner;
   gl_Position = projectionMatrix*vec4(view,1.0);
 }`;
@@ -602,6 +605,7 @@ export class Particles {
   /** Links the programs before the first spray appears. */
   async compile(renderer: WebGLRenderer, camera: PerspectiveCamera, target: WebGLRenderTarget, depth: DepthTexture): Promise<void> {
     for (const m of [this.grainMesh, this.puffMesh, this.flakeMesh]) m.visible = true;
+    renderer.setRenderTarget(target);
     await renderer.compileAsync(this.scene, camera, this.scene);
     this.draw(renderer, camera, target, depth);
   }

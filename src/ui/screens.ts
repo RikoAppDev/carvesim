@@ -641,7 +641,7 @@ export function settingsScreen(a: App): Screen {
       field(t('rules'), t('rules_help'), toggle(t('rules'), s.rules, (v) => a.change({ rules: v }))),
       field(t('telemetry'), t('telemetry_help'), toggle(t('telemetry'), s.telemetry, (v) => a.change({ telemetry: v }))),
       h('h2', null, t('set_picture')),
-      field(t('quality'), t(touchOnly() ? 'quality_help_touch' : 'quality_help'), segmented(t('quality'), opt('q_', ['low', 'medium', 'high', 'ultra'] as const), s.quality, (v) => a.change({ quality: v }))),
+      field(t('quality'), t(touchOnly() ? 'quality_help_touch' : 'quality_help'), segmented(t('quality'), opt('q_', ['mobile', 'low', 'medium', 'high', 'ultra'] as const), s.quality, (v) => a.change({ quality: v }))),
       field(t('resolution'), t('resolution_help'), slider(t('resolution'), { min: 50, max: 100, step: 5, value: Math.round(s.resolution * 100), format: pct }, (v) => a.change({ resolution: v / 100 }))),
       field(t('reduced'), t('reduced_help'), toggle(t('reduced'), s.reducedMotion, (v) => a.change({ reducedMotion: v }))),
       full,

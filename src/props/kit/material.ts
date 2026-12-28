@@ -1,4 +1,5 @@
 import {
+  BackSide,
   Color,
   DataArrayTexture,
   DoubleSide,
@@ -15,10 +16,12 @@ import {
   UnsignedByteType,
   Vector3,
   type IUniform,
+  type Side,
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from 'three';
 import { fetchImage } from '../../core/files';
+import { onlyOnCard, PICTURES } from '../../core/pictures';
 
 const SIZE = 512;
 const LAYERS = 12;
@@ -64,13 +67,22 @@ function finish(t: DataArrayTexture, srgb: boolean) {
 export const KIT_FILES = ['models/props/kit_albedo.webp', 'models/props/kit_normal.webp'] as const;
 
 async function strip(file: string, srgb: boolean): Promise<DataArrayTexture> {
-  const bmp = await fetchImage(file, { premultiplyAlpha: 'none' });
-  const cv = new OffscreenCanvas(SIZE, SIZE * LAYERS);
-  const cx = cv.getContext('2d', { willReadFrequently: true })!;
-  cx.drawImage(bmp, 0, 0);
-  bmp.close();
-  const px = cx.getImageData(0, 0, SIZE, SIZE * LAYERS).data;
-  return finish(new DataArrayTexture(new Uint8Array(px.buffer), SIZE, SIZE, LAYERS), srgb);
+  const load = async () => {
+    const bmp = await fetchImage(file, { premultiplyAlpha: 'none' });
+    const s = SIZE * PICTURES.share;
+    const cv = new OffscreenCanvas(s, s * LAYERS);
+    const cx = cv.getContext('2d', { willReadFrequently: true })!;
+    cx.imageSmoothingQuality = 'high';
+    // One by one, so that no layer runs into the next.
+    for (let k = 0; k < LAYERS; k++) cx.drawImage(bmp, 0, k * SIZE, SIZE, SIZE, 0, k * s, s, s);
+    bmp.close();
+    return { data: new Uint8Array(cx.getImageData(0, 0, s, s * LAYERS).data.buffer), width: s, height: s, depth: LAYERS };
+  };
+  const t = finish(new DataArrayTexture(null, 1, 1, LAYERS), srgb);
+  t.image = await load();
+  return onlyOnCard(t, async () => {
+    t.image = await load();
+  });
 }
 
 /** Loads the texture arrays once; until then materials show their average colour. */
@@ -354,18 +366,41 @@ function kitShader(s: Shader) {
     );
 }
 
-/** One material for everything solid; surface and colour come from the vertices. */
-export function solidMaterial(patch?: Patch, facade = false): MeshStandardMaterial {
-  void loadKit();
-  const m = new MeshStandardMaterial({ side: FrontSide });
-  m.name = facade ? 'kit-facade' : 'kit';
-  m.defines = { ...m.defines, KIT_SOLID: '', ...(facade ? { KIT_FACADE: '' } : {}) };
-  hook(m, facade ? 'kit-facade' : 'kit', kitShader, patch);
+const WORN = new WeakMap<Material, Material | Material[]>();
+
+/**
+ * What instances wear in place of `m`. three builds the key of a program anew at every change of one material between
+ * single and instanced meshes and between the two sides of glass, so each of them has its own.
+ */
+export const forInstances = (m: Material): Material | Material[] => WORN.get(m) ?? m;
+
+function wear<T extends Material>(m: T, inst: Material | Material[]): T {
+  WORN.set(m, inst);
+  m.addEventListener('dispose', () => {
+    for (const k of Array.isArray(inst) ? inst : [inst]) k.dispose();
+  });
   return m;
 }
 
-/** Tinted safety glass: clear when looked through, mirror-like at grazing angles. */
+/** One material for everything solid; surface and colour come from the vertices. */
+export function solidMaterial(patch?: Patch, facade = false): MeshStandardMaterial {
+  void loadKit();
+  const make = () => {
+    const m = new MeshStandardMaterial({ side: FrontSide });
+    m.name = facade ? 'kit-facade' : 'kit';
+    m.defines = { ...m.defines, KIT_SOLID: '', ...(facade ? { KIT_FACADE: '' } : {}) };
+    hook(m, facade ? 'kit-facade' : 'kit', kitShader, patch);
+    return m;
+  };
+  return wear(make(), make());
+}
+
+/** Tinted safety glass: clear when looked through, mirror-like at grazing angles. Its far side is drawn before the near one. */
 export function glassMaterial(patch?: Patch): MeshStandardMaterial {
+  return wear(glass(DoubleSide, patch), [glass(BackSide, patch), glass(FrontSide, patch)]);
+}
+
+function glass(side: Side, patch?: Patch): MeshStandardMaterial {
   const m = new MeshStandardMaterial({
     color: new Color(0x10181c),
     roughness: 0.06,
@@ -373,7 +408,7 @@ export function glassMaterial(patch?: Patch): MeshStandardMaterial {
     transparent: true,
     opacity: 0.3,
     depthWrite: false,
-    side: DoubleSide,
+    side,
   });
   m.name = 'kit-glass';
   hook(
@@ -399,7 +434,7 @@ export function glassMaterial(patch?: Patch): MeshStandardMaterial {
 
 /** Ropes and cables: strips that turn to the camera, never thinner than a pixel, fading instead of flickering. */
 export function ropeMaterial(patch?: Patch): MeshStandardMaterial {
-  const m = new MeshStandardMaterial({ color: 0x3b3e40, roughness: 0.5, metalness: 0.55, transparent: true, side: DoubleSide });
+  const m = new MeshStandardMaterial({ color: 0x3b3e40, roughness: 0.5, metalness: 0.55, transparent: true, side: DoubleSide, forceSinglePass: true });
   m.name = 'kit-rope';
   hook(
     m,

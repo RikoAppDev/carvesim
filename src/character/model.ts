@@ -3,6 +3,7 @@ import {
   NearestMipmapNearestFilter, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture, UnsignedByteType,
 } from 'three';
 import { fetchFile, fetchImage } from '../core/files';
+import { letGo, onlyOnCard, PICTURES } from '../core/pictures';
 import { unpackMesh } from '../core/mesh-pack';
 
 interface MeshHeader {
@@ -43,14 +44,17 @@ export function loadModel(): Promise<CharacterModel> {
   pending ??= (async () => {
     const [bin, zones, normal, weave, face] = await Promise.all([
       fetchFile(SKIER_FILES[0]).then(unpackMesh),
-      ...SKIER_FILES.slice(1).map((f) => fetchImage(f, { imageOrientation: 'flipY', premultiplyAlpha: 'none' })),
+      zoneTexture(SKIER_FILES[1]),
+      picture(SKIER_FILES[2], false, false),
+      picture(SKIER_FILES[3], true, false),
+      picture(SKIER_FILES[4], false, true),
     ]);
     model = {
       meshes: parse(bin),
-      zones: zoneTexture(zones),
-      normal: picture(normal, false, false),
-      weave: picture(weave, true, false),
-      face: picture(face, false, true),
+      zones,
+      normal,
+      weave,
+      face,
     };
     return model;
   })().catch((e) => {
@@ -60,16 +64,28 @@ export function loadModel(): Promise<CharacterModel> {
   return pending;
 }
 
-function picture(img: ImageBitmap, repeat: boolean, colour: boolean): Texture {
-  const t = new Texture(img as unknown as HTMLImageElement);
+/** Unpacks a file with its rows upside down, as the coordinates want it. */
+async function unpacked(file: string, share = 1): Promise<ImageBitmap> {
+  const options: ImageBitmapOptions = { imageOrientation: 'flipY', premultiplyAlpha: 'none' };
+  const img = await fetchImage(file, options);
+  if (share === 1) return img;
+  const small = await createImageBitmap(img, { resizeWidth: img.width * share, resizeHeight: img.height * share, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  img.close();
+  return small;
+}
+
+async function picture(file: string, repeat: boolean, colour: boolean): Promise<Texture> {
+  const load = () => unpacked(file, PICTURES.share) as Promise<unknown> as Promise<HTMLImageElement>;
+  const t = new Texture(await load());
   t.flipY = false;
   t.wrapS = t.wrapT = repeat ? RepeatWrapping : ClampToEdgeWrapping;
   t.minFilter = LinearMipmapLinearFilter;
   t.magFilter = LinearFilter;
   t.anisotropy = 8;
   t.colorSpace = colour ? SRGBColorSpace : NoColorSpace;
-  t.needsUpdate = true;
-  return t;
+  return onlyOnCard(t, async () => {
+    t.image = await load();
+  });
 }
 
 /**
@@ -77,11 +93,13 @@ function picture(img: ImageBitmap, repeat: boolean, colour: boolean): Texture {
  * Indices cannot be averaged: every mip level takes the most common index of its four parents and the mean of their
  * signed edge distances, so that panel edges stay smooth lines at every level.
  */
-function zoneTexture(img: ImageBitmap): Texture {
+async function zoneLevels(file: string): Promise<{ data: Uint8Array<ArrayBuffer>; width: number; height: number }[]> {
+  const img = await unpacked(file);
   const n = img.width;
   const c = new OffscreenCanvas(n, n);
   const g = c.getContext('2d', { willReadFrequently: true })!;
   g.drawImage(img, 0, 0);
+  img.close();
   const px = g.getImageData(0, 0, n, n).data;
   const top = new Uint8Array(n * n * 2);
   for (let i = 0; i < n * n; i++) { top[i * 2] = px[i * 4]; top[i * 2 + 1] = px[i * 4 + 1]; }
@@ -104,14 +122,22 @@ function zoneTexture(img: ImageBitmap): Texture {
     mipmaps.push({ data: o, width: s, height: s });
     level = o;
   }
-  const t = new DataTexture(mipmaps[0].data, n, n, RGFormat, UnsignedByteType);
-  t.mipmaps = mipmaps as unknown as typeof t.mipmaps;
+  return mipmaps.slice(-Math.log2(PICTURES.share));
+}
+
+async function zoneTexture(file: string): Promise<Texture> {
+  const t = new DataTexture(null, 1, 1, RGFormat, UnsignedByteType);
+  const fill = async () => {
+    const levels = await zoneLevels(file);
+    t.image = levels[0];
+    t.mipmaps = levels as unknown as typeof t.mipmaps;
+  };
+  await fill();
   t.generateMipmaps = false;
   t.minFilter = NearestMipmapNearestFilter;
   t.magFilter = NearestFilter;
   t.unpackAlignment = 1;
-  t.needsUpdate = true;
-  return t;
+  return onlyOnCard(t, fill);
 }
 
 function parse(buf: ArrayBuffer): Record<MeshName, PartMesh> {
@@ -173,7 +199,7 @@ export function partGeometry(name: MeshName, parts?: readonly string[]): BufferG
       }
       g.setIndex(new BufferAttribute(Uint16Array.from(idx), 1));
     }
-    cache.set(key, g);
+    cache.set(key, letGo(g));
   }
   return g;
 }

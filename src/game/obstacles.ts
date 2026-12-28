@@ -1,3 +1,4 @@
+import { finish, type Work } from '../core/slices';
 import type { Impact, Resort } from '../core/types';
 import { replaced, stationZones } from '../lifts/layout';
 import { BODY } from '../props/bodies';
@@ -140,6 +141,28 @@ class Grid {
   }
 }
 
+/** Trunk and lowest boughs of every tree. */
+export function* stems(resort: Resort, height: (x: number, z: number) => number): Work<Float32Array> {
+  const src = resort.rasters.trees;
+  const n = src.length / 4;
+  const t = new Float32Array(n * TREE);
+  for (let i = 0; i < n; i++) {
+    if (i % 1000 === 0) yield;
+    const x = src[i * 4];
+    const z = src[i * 4 + 1];
+    const h = treeHeight(src[i * 4 + 2]);
+    const a = treeSeed(src[i * 4 + 3], i);
+    const v = treeVariant(a, x, z, h, resort.meta.baseAltitude + height(x, z));
+    const w = treeWidth(a);
+    t[i * TREE] = x;
+    t[i * TREE + 1] = z;
+    t[i * TREE + 2] = trunkRadius(v, h, w, 0.9);
+    t[i * TREE + 3] = boughs(v, h, w, LOW, HIGH);
+    t[i * TREE + 4] = h;
+  }
+  return t;
+}
+
 /** Distance of a point from a segment. */
 function apart(x: number, z: number, ax: number, az: number, bx: number, bz: number): number {
   const ex = bx - ax;
@@ -238,31 +261,16 @@ export class Obstacles {
   private readonly pole: MarkerHit = { index: -1, side: 0 };
   private readonly caught: NetHit = { run: null, u: 0, d: 0, nx: 1, nz: 0 };
 
-  /** `posts`: x, z, radius of towers and machinery; `bodies`: lists of `Bodies`. */
+  /** `height` of the ground or the finished `stems`; `posts`: x, z, radius of towers and machinery; `bodies`: lists of `Bodies`. */
   constructor(
     resort: Resort,
-    height: (x: number, z: number) => number,
+    height: ((x: number, z: number) => number) | Float32Array,
     posts: ArrayLike<number> = [],
     private readonly markers: MarkerField = { count: 0, at: new Float32Array(0), up: new Uint8Array(0) },
     ...bodies: ArrayLike<number>[]
   ) {
-    const src = resort.rasters.trees;
-    const n = src.length / 4;
-    const t = (this.trees = new Float32Array(n * TREE));
-    for (let i = 0; i < n; i++) {
-      const x = src[i * 4];
-      const z = src[i * 4 + 1];
-      const h = treeHeight(src[i * 4 + 2]);
-      const a = treeSeed(src[i * 4 + 3], i);
-      const v = treeVariant(a, x, z, h, resort.meta.baseAltitude + height(x, z));
-      const w = treeWidth(a);
-      t[i * TREE] = x;
-      t[i * TREE + 1] = z;
-      t[i * TREE + 2] = trunkRadius(v, h, w, 0.9);
-      t[i * TREE + 3] = boughs(v, h, w, LOW, HIGH);
-      t[i * TREE + 4] = h;
-    }
-    this.forest = new Grid(10, n, (i) => {
+    const t = (this.trees = height instanceof Float32Array ? height : finish(stems(resort, height)));
+    this.forest = new Grid(10, t.length / TREE, (i) => {
       box[0] = box[2] = t[i * TREE];
       box[1] = box[3] = t[i * TREE + 1];
     });

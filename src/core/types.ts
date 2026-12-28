@@ -4,6 +4,8 @@
  * Heading 0 looks along -Z (north) and grows clockwise seen from above: fwd = (sin h, 0, -cos h).
  */
 
+import type { ByteGrid, HeightGrid } from '../world/grids';
+
 export interface V3 {
   x: number;
   y: number;
@@ -116,15 +118,15 @@ export interface ResortMeta {
 /** Raw rasters as delivered by the pipeline; see docs/DATA-FORMAT.md. */
 export interface ResortRasters {
   /** Core elevation (y, metres), ResortMeta.core grid. */
-  core: Float32Array;
+  core: HeightGrid;
   /** Horizon elevation, ResortMeta.far grid. */
   far: Float32Array;
   /** Core grid. Signed distance to the piste edge: (v - 128) * 0.25 m, positive inside. */
-  pisteDist: Uint8Array;
+  pisteDist: ByteGrid;
   /** Core grid. Grooming direction: v / 256 * PI, angle of the undirected line in the XZ plane, atan2(z, x). */
-  pisteDir: Uint8Array;
+  pisteDir: ByteGrid;
   /** Core grid. 0 = no forest, else mean canopy height in 0.25 m. */
-  canopy: Uint8Array;
+  canopy: ByteGrid;
   /** Trees: x, z, height, seed (0..1), four floats each. */
   trees: Float32Array;
 }
@@ -393,6 +395,6 @@ export interface Environment {
   snow: SnowConditions;
 }
 
-export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
+export type QualityLevel = 'mobile' | 'low' | 'medium' | 'high' | 'ultra';
 
 export const RAGDOLL_POINTS = 15;

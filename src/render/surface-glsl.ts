@@ -6,25 +6,59 @@ import { RELIEF_GLSL } from '../world/relief';
  * snow relief. All functions return vec3(height, d/dx, d/dz).
  */
 export const SURFACE_GLSL = /* glsl */ `
-uniform sampler2D tCore, tFar, tMask;
+/** HeightGrid: lower 16 bits of the heights in steps; for every 8 x 8 nodes the lowest height in steps and the step in metres. */
+uniform highp usampler2D tCore;
+uniform sampler2D tBase, tFar, tMask;
 /** x0, z0, cell, 1/cell */
-uniform vec4 uCoreG, uFarG;
-uniform ivec2 uCoreN, uFarN;
+uniform vec4 uCoreG, uFarG, uMaskG;
+uniform ivec2 uCoreN, uFarN, uMaskN;
 uniform float uDrift;
 ${RELIEF_GLSL}
 /** x0, z0, cell, 1/cell of the smoothed core grid, which is stored in tFar below the far grid. */
 uniform vec4 uLoG;
 uniform ivec2 uLoN;
+/** Height of one node of the core. */
+float sfNode(ivec2 i){
+  vec2 b = texelFetch(tBase,i>>3,0).rg;
+  return (b.x+float((texelFetch(tCore,i,0).r-uint(int(b.x)))&65535u))*abs(b.y);
+}
+/** Weights of a cubic B-spline and of its slope. */
+void sfWeights(float u, out vec4 w, out vec4 d){
+  float u2 = u*u, u3 = u2*u;
+  w = vec4(1.0-3.0*u+3.0*u2-u3, 4.0-6.0*u2+3.0*u3, 1.0+3.0*u+3.0*u2-3.0*u3, u3)/6.0;
+  d = vec4(-(1.0-2.0*u+u2), 3.0*u2-4.0*u, 1.0+2.0*u-3.0*u2, u2)*0.5;
+}
+vec3 sfCore(vec2 p){
+  vec2 f = clamp((p-uCoreG.xy)*uCoreG.w, vec2(1.0), vec2(uCoreN)-2.001);
+  vec2 fi = floor(f);
+  ivec2 i = ivec2(fi)-1;
+  vec4 wx, wz, dx, dz;
+  sfWeights(f.x-fi.x,wx,dx);
+  sfWeights(f.y-fi.y,wz,dz);
+  vec3 r = vec3(0.0);
+  vec2 b = texelFetch(tBase,(i+1)>>3,0).rg;
+  float zero = b.x*b.y, unit = b.y;
+  uvec4 o = uvec4(-uint(int(b.x)));
+  // Beside a high wall the steps differ from block to block.
+  bool mixed = b.y < 0.0;
+  if (mixed){ zero = sfNode(i+1); unit = 1.0; }
+  for (int k=0;k<4;k++){
+    vec4 s;
+    if (mixed) s = vec4(sfNode(i+ivec2(0,k)), sfNode(i+ivec2(1,k)), sfNode(i+ivec2(2,k)), sfNode(i+ivec2(3,k)))-zero;
+    else s = vec4((uvec4(texelFetch(tCore,i+ivec2(0,k),0).r, texelFetch(tCore,i+ivec2(1,k),0).r,
+                         texelFetch(tCore,i+ivec2(2,k),0).r, texelFetch(tCore,i+ivec2(3,k),0).r)+o)&65535u);
+    float a = dot(s,wx);
+    r += vec3(wz[k]*a, wz[k]*dot(s,dx), dz[k]*a);
+  }
+  return vec3(r.x*unit+zero, r.yz*(unit*uCoreG.w));
+}
 vec3 sfSpline(sampler2D t, vec4 g, ivec2 n, ivec2 origin, vec2 p){
   vec2 f = clamp((p-g.xy)*g.w, vec2(1.0), vec2(n)-2.001);
   vec2 fi = floor(f);
   ivec2 i = ivec2(fi)-1+origin;
-  vec2 u = f-fi;
-  vec2 u2 = u*u, u3 = u2*u;
-  vec4 wx = vec4(1.0-3.0*u.x+3.0*u2.x-u3.x, 4.0-6.0*u2.x+3.0*u3.x, 1.0+3.0*u.x+3.0*u2.x-3.0*u3.x, u3.x)/6.0;
-  vec4 wz = vec4(1.0-3.0*u.y+3.0*u2.y-u3.y, 4.0-6.0*u2.y+3.0*u3.y, 1.0+3.0*u.y+3.0*u2.y-3.0*u3.y, u3.y)/6.0;
-  vec4 dx = vec4(-(1.0-2.0*u.x+u2.x), 3.0*u2.x-4.0*u.x, 1.0+2.0*u.x-3.0*u2.x, u2.x)*0.5;
-  vec4 dz = vec4(-(1.0-2.0*u.y+u2.y), 3.0*u2.y-4.0*u.y, 1.0+2.0*u.y-3.0*u2.y, u2.y)*0.5;
+  vec4 wx, wz, dx, dz;
+  sfWeights(f.x-fi.x,wx,dx);
+  sfWeights(f.y-fi.y,wz,dz);
   vec3 r = vec3(0.0);
   float base = texelFetch(t, i+1, 0).r;
   for (int k=0;k<4;k++){
@@ -48,18 +82,18 @@ vec3 sfBorder(vec2 p){
 }
 vec3 sfMacro(vec2 p, vec3 bd){
   float inset = 3.0*uCoreG.z;
-  if (bd.x >= ${CORE_BLEND.toFixed(1)}+inset) return sfSpline(tCore,uCoreG,uCoreN,p);
+  if (bd.x >= ${CORE_BLEND.toFixed(1)}+inset) return sfCore(p);
   vec3 f = sfSpline(tFar,uFarG,uFarN,p);
   if (bd.x <= inset) return f;
   float t = (bd.x-inset)/${CORE_BLEND.toFixed(1)};
   float w = t*t*(3.0-2.0*t);
   float dw = 6.0*t*(1.0-t)/${CORE_BLEND.toFixed(1)};
-  vec3 c = sfSpline(tCore,uCoreG,uCoreN,p)-f;
+  vec3 c = sfCore(p)-f;
   return f + c*w + vec3(0.0, c.x*dw*bd.yz);
 }
 /** Bilinear mask bytes: value and derivatives of piste distance (r) and mogul mask (a). */
 void sfMask(vec2 p, out vec3 dist, out vec3 bump){
-  vec2 f = clamp((p-uCoreG.xy)*uCoreG.w, vec2(0.0), vec2(uCoreN)-1.001);
+  vec2 f = clamp((p-uMaskG.xy)*uMaskG.w, vec2(0.0), vec2(uMaskN)-1.001);
   vec2 fi = floor(f);
   ivec2 i = ivec2(fi);
   vec2 t = f-fi;
@@ -69,8 +103,8 @@ void sfMask(vec2 p, out vec3 dist, out vec3 bump){
   vec2 d = texelFetch(tMask,i+ivec2(1,1),0).ra*255.0;
   vec2 top = a+(b-a)*t.x, bot = c+(d-c)*t.x;
   vec2 v = top+(bot-top)*t.y;
-  vec2 dx = ((b-a)*(1.0-t.y)+(d-c)*t.y)*uCoreG.w;
-  vec2 dz = (bot-top)*uCoreG.w;
+  vec2 dx = ((b-a)*(1.0-t.y)+(d-c)*t.y)*uMaskG.w;
+  vec2 dz = (bot-top)*uMaskG.w;
   dist = vec3((v.x-128.0)*0.25, dx.x*0.25, dz.x*0.25);
   bump = vec3(v.y, dx.y, dz.y)/255.0;
 }

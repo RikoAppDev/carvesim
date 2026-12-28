@@ -1,4 +1,5 @@
 import { Group, Material, Mesh, type Camera, type Object3D } from 'three';
+import { finish, type Work } from '../core/slices';
 import type { QualityLevel, Resort, V3 } from '../core/types';
 import type { CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
@@ -19,7 +20,7 @@ import type { NetRun } from './nets';
 import { Rescue } from './rescue';
 import { inside } from './plan';
 
-const QSCALE: Record<QualityLevel, number> = { low: 0.5, medium: 0.75, high: 1, ultra: 1.4 };
+const QSCALE: Record<QualityLevel, number> = { mobile: 0.4, low: 0.5, medium: 0.75, high: 1, ultra: 1.4 };
 
 export class Props {
   /** Resolves when the textures are in place. */
@@ -28,25 +29,26 @@ export class Props {
   /** Everything solid along the pistes as it is drawn: signs, boards, snow guns and lances. */
   readonly bodies = new Bodies();
   /** The same as circles: x, z, radius. */
-  readonly solids: Float32Array;
+  solids!: Float32Array;
   /** Marker poles at the edges of the pistes. */
   readonly markers = new Markers();
   /** Sled and crossed skis for an accident on the piste. */
-  readonly rescue: Rescue;
+  rescue!: Rescue;
+  /** Builds everything; done already unless the caller wanted to do it `later`, in slices. */
+  readonly raising: Work;
   private readonly height: (x: number, z: number) => number;
   private readonly root = new Group();
   private readonly view: View;
   private readonly kit: Material;
   private readonly facade: Material;
-  private readonly buildings: Buildings;
-  private readonly course: Course;
+  private buildings!: Buildings;
+  private course!: Course;
   private readonly lods: Lods[] = [];
   private readonly pools: Pool[] = [];
   private readonly statics: Mesh[] = [];
 
   /** `snow` is what everything stands on: the mountain with the levelled snow around the lift stations. */
-  constructor(parent: Object3D, resort: Resort, terrain: Terrain, snow: Slope, opts: { patch?: Patch; quality: QualityLevel }) {
-    const t0 = performance.now();
+  constructor(parent: Object3D, private readonly resort: Resort, private readonly terrain: Terrain, private readonly snow: Slope, private readonly opts: { patch?: Patch; quality: QualityLevel; later?: boolean }) {
     this.ready = loadKit();
     this.view = new View(QSCALE[opts.quality]);
     this.root.name = 'props';
@@ -55,14 +57,26 @@ export class Props {
     this.kit = solidMaterial(opts.patch);
     this.facade = solidMaterial(opts.patch, true);
     this.height = (x, z) => snow.height(x, z);
+    this.raising = this.raise();
+    if (!opts.later) finish(this.raising);
+  }
+
+  private *raise(): Work {
+    const { resort, terrain, snow, opts } = this;
+    const t0 = performance.now();
     const zones = stationZones(resort);
     const signs = new SignSheet(2048, 2048);
     const g = new Geo(20000);
 
-    this.buildings = new Buildings(this.root, this.facade, resort, terrain, zones, signs);
+    this.buildings = new Buildings(this.root, this.facade, resort, terrain, zones);
+    yield* this.buildings.outline(signs);
     this.stats.buildings = this.buildings.count;
     const place = new Placer(resort, snow, zones);
-    this.stats.signs = placeMaps(resort, snow, place, g, signs, zones, this.bodies) + placeSigns(resort, snow, place, g, signs, this.bodies);
+    yield;
+    this.stats.signs = yield* placeMaps(resort, snow, place, g, signs, zones, this.bodies);
+    yield;
+    this.stats.signs += placeSigns(resort, snow, place, g, signs, this.bodies);
+    yield;
     const pool = (name: string, levels: { g: Geo; to: number; cap: number; cast?: boolean }[]) => {
       const l = new Lods(this.root, this.kit, levels.map((q) => ({ geometry: q.g.build(), to: q.to, cap: q.cap, cast: q.cast })), name);
       this.lods.push(l);
@@ -73,6 +87,7 @@ export class Props {
     const marker = pool('marker', [{ g: markerNear(), to: 70, cap: 160 }, { g: markerFar(), to: 750, cap: 1400, cast: false }]);
     placeMarkers(resort, snow, place, marker, signs, this.markers);
     this.stats.markers = this.markers.count;
+    yield;
     const pools = {
       marker,
       lance: pool('lance', [{ g: lance(true), to: 110, cap: 40 }, { g: lance(false), to: 1300, cap: 500, cast: false }]),
@@ -81,11 +96,13 @@ export class Props {
     this.stats.snowmakers = placeSnowmaking(resort, snow, place, pools, this.bodies);
     this.solids = this.bodies.circles();
     for (const p of this.pools) p.finish();
+    yield;
 
     if (g.nv) this.add(new Mesh(g.build(), this.kit), 'furniture', true);
     const sheet = signs.mesh(signs.material(opts.patch), 'signs');
     this.add(sheet, 'signs', false);
     this.markers.finish(marker, sheet);
+    yield;
     this.course = new Course(this.root, this.kit, opts.patch, snow, QSCALE[opts.quality], occupied(resort));
     this.rescue = new Rescue(this.root, this.kit, (x, z, o) => snow.surface(x, z, o));
     this.stats.buildMs = performance.now() - t0;
@@ -147,6 +164,11 @@ export class Props {
     this.buildings.update(v);
     this.course.update(dt, focus, v);
     this.stats.ms = performance.now() - t0;
+  }
+
+  /** The graphics card has forgotten everything, and some of it is no longer in the page. */
+  restore(): void {
+    this.buildings.restore();
   }
 
   dispose(): void {

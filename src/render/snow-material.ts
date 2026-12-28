@@ -1,10 +1,11 @@
 import { DataArrayTexture, GLSL3, LinearFilter, LinearMipmapLinearFilter, RawShaderMaterial, RepeatWrapping, RGBAFormat, UnsignedByteType, Vector2, Vector4, type IUniform } from 'three';
 import { fetchImage } from '../core/files';
+import { onlyOnCard, PICTURES } from '../core/pictures';
 import { CLIPMAP_GLSL } from './clipmap';
 import { CONTACT_GLSL } from './contact-shade';
 import { SKIED } from './detail';
 import { PRECISION } from './pass';
-import { COMMON_GLSL, SHADOW_GLSL } from './shared';
+import { CLOUD_VERT, COMMON_GLSL, leanDefines, SHADOW_GLSL } from './shared';
 import { SKYLIGHT_FRAG, SKYLIGHT_VERT } from './skylight';
 import { SURFACE_GLSL } from './surface-glsl';
 import { PASS_WIDTH } from './terrain-data';
@@ -20,6 +21,9 @@ ${TRACKS_GLSL}
 ${SKYLIGHT_VERT}
 uniform mat4 projectionMatrix, viewMatrix;
 uniform vec3 uCam;
+#ifdef LEAN
+${CLOUD_VERT}
+#endif
 out vec3 vRel;
 out vec2 vP;
 out vec2 vG;
@@ -35,6 +39,9 @@ void main(){
   vG = s.yz;
   skyField(w);
   vRel = vec3(r.x, s.x-uCam.y+trackHeight(w,r,c), r.y);
+#ifdef LEAN
+  vCloud = cloudShadow(w,s.x);
+#endif
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
 }`;
 
@@ -45,6 +52,9 @@ uniform mat4 projectionMatrix, viewMatrix;
 uniform vec3 uCam;
 in vec3 position, normal;
 in float cover;
+#ifdef LEAN
+${CLOUD_VERT}
+#endif
 out vec3 vRel;
 out vec2 vP;
 out vec2 vG;
@@ -55,6 +65,9 @@ void main(){
   skyField(position.xz);
   vG = -normal.xz/normal.y;
   vCover = cover;
+#ifdef LEAN
+  vCloud = cloudShadow(position.xz,position.y);
+#endif
   gl_Position = projectionMatrix*vec4(mat3(viewMatrix)*vRel,1.0);
 }`;
 
@@ -62,14 +75,20 @@ const FRAG = /* glsl */ `${PRECISION}
 #ifdef BANK
 in float vCover;
 #endif
+#ifdef LEAN
+in float vCloud;
+#define CLOUDS vCloud
+#else
+#define CLOUDS cloudShadow(vP,worldY)
+#endif
 in vec3 vRel;
 in vec2 vP;
 in vec2 vG;
 uniform mat4 viewMatrix;
 uniform sampler2D tMask, tGrad, tGradFar, tGroom, tAux;
 uniform sampler2DArray tRock, tDet;
-uniform vec4 uCoreG, uFarG;
-uniform ivec2 uCoreN, uFarN;
+uniform vec4 uCoreG, uFarG, uMaskG;
+uniform ivec2 uCoreN, uFarN, uMaskN;
 /** x: wear of the grooming 0..1, y: hardness of the piste, z: fresh snow depth, w: wetness. */
 uniform vec4 uSnow;
 /** Unit vector of the prevailing wind, xz. */
@@ -100,8 +119,8 @@ vec2 groomAt(ivec2 i){
  */
 vec4 groomFrom(ivec2 i, vec2 f){
   vec2 c = groomAt(i), x0 = groomAt(i-ivec2(1,0)), x1 = groomAt(i+ivec2(1,0)), y0 = groomAt(i-ivec2(0,1)), y1 = groomAt(i+ivec2(0,1));
-  vec2 gx = vec2(x0.y < 0.5 ? 9e9 : c.x-x0.x, x1.y < 0.5 ? 9e9 : x1.x-c.x)*uCoreG.w;
-  vec2 gy = vec2(y0.y < 0.5 ? 9e9 : c.x-y0.x, y1.y < 0.5 ? 9e9 : y1.x-c.x)*uCoreG.w;
+  vec2 gx = vec2(x0.y < 0.5 ? 9e9 : c.x-x0.x, x1.y < 0.5 ? 9e9 : x1.x-c.x)*uMaskG.w;
+  vec2 gy = vec2(y0.y < 0.5 ? 9e9 : c.x-y0.x, y1.y < 0.5 ? 9e9 : y1.x-c.x)*uMaskG.w;
   vec2 g = vec2(0.0);
   float best = 1e9;
   for (int k=0;k<4;k++){
@@ -111,7 +130,7 @@ vec4 groomFrom(ivec2 i, vec2 f){
   }
   if (best > 0.08) return vec4(0.0);
   g = normalize(g);
-  return vec4(c.x+dot(g,(f-vec2(i))/uCoreG.w), g, 1.0);
+  return vec4(c.x+dot(g,(f-vec2(i))/uMaskG.w), g, 1.0);
 }
 /**
  * Where two runs meet: the ridges of the upper run end at the edge of its last pass, those of the lower one run up
@@ -143,7 +162,7 @@ vec4 groomSeam(vec2 f, out vec3 seam){
 /** Lateral groomer coordinate (x) with gradient (yz); w = 0 where no line exists. */
 vec4 groomLine(vec2 p, out vec3 seam){
   seam = vec3(0.0,0.0,1e3);
-  vec2 f = (p-uCoreG.xy)*uCoreG.w;
+  vec2 f = (p-uMaskG.xy)*uMaskG.w;
   ivec2 i = ivec2(floor(f+0.5));
   vec2 t = f-vec2(i);
   vec3 wx = vec3(0.5*(0.5-t.x)*(0.5-t.x), 0.75-t.x*t.x, 0.5*(0.5+t.x)*(0.5+t.x));
@@ -161,8 +180,8 @@ vec4 groomLine(vec2 p, out vec3 seam){
     }
     r += vec3(wy[b]*dot(s,wx), wy[b]*dot(s,dx), dy[b]*dot(s,wx));
   }
-  r.yz *= uCoreG.w;
-  if (ok < 0.5 || hi-lo > 7.5 || abs(length(r.yz)-1.0) > 0.05) return groomSeam(f,seam);
+  r.yz *= uMaskG.w;
+  if (ok < 0.5 || hi-lo > 3.75*uMaskG.z || abs(length(r.yz)-1.0) > 0.05) return groomSeam(f,seam);
   return vec4(r, 1.0);
 }
 
@@ -184,7 +203,7 @@ vec4 skiedOut(vec2 p, vec2 dx, vec2 dy){
     if (s[j] <= 0.0) continue;
     vec2 v = j==0 ? v0 : j==1 ? v1 : v2;
     vec2 c = vec2(v.x+0.5*v.y, 0.8660254*v.y)*CELL;
-    vec2 g = textureLod(tGrad,((c-uCoreG.xy)*uCoreG.w+0.5)/vec2(uCoreN),3.0).rg;
+    vec2 g = textureLod(tGrad,((c-uMaskG.xy)*uMaskG.w+0.5)/vec2(uMaskN),4.0-log2(uMaskG.z)).rg;
     float l = length(g);
     vec2 d = l > 0.02 ? -g/l : vec2(0.0,1.0);
     uint h = hashU(uvec2(ivec2(v)));
@@ -279,14 +298,15 @@ void main(){
   float foot = sqrt(max(dot(dx,dx),dot(dy,dy)));
   float worldY = uCam.y+vRel.y;
 
-  vec2 uvc = ((vP-uCoreG.xy)*uCoreG.w+0.5)/vec2(uCoreN);
-  vec2 duv = uCoreG.w/vec2(uCoreN);
+  vec2 uvc = ((vP-uMaskG.xy)*uMaskG.w+0.5)/vec2(uMaskN);
+  vec2 duv = uMaskG.w/vec2(uMaskN);
   vec2 ed = min(uvc,1.0-uvc);
   bool core = min(ed.x,ed.y) > 0.002;
   vec2 G;
   vec4 mask = vec4(0.0), aux = vec4(1.0,0.5,0.5,0.0);
   if (core){
-    G = mix(vG, textureGrad(tGrad,uvc,dx*duv,dy*duv).rg, smoothstep(40.0,65.0,dist));
+    G = vG;
+    if (dist > 40.0) G = mix(vG, textureGrad(tGrad,uvc,dx*duv,dy*duv).rg, smoothstep(40.0,65.0,dist));
     mask = textureGrad(tMask,uvc,dx*duv,dy*duv);
     aux = texture(tAux,(vP-uCoreG.xy)*uCoreG.w/vec2(uCoreN-1));
   } else {
@@ -481,7 +501,7 @@ void main(){
   float nlm = dot(Nm,L);
   if (farV > 0.0 && nlm > -0.25){
     vec2 cs = cascadeShadow(vRel,Nm);
-    vis = farV*cloudShadow(vP,worldY)*mix(canopy,cs.x,cs.y);
+    vis = farV*CLOUDS*mix(canopy,cs.x,cs.y);
   }
   float wrap = mix(0.0,0.1,snow);
   float nl = saturate1((dot(N,L)+wrap)/(1.0+wrap));
@@ -545,6 +565,7 @@ void main(){
       outColor.rgb = mix(outColor.rgb, haze, rim);
     }
   }
+  outColor.rgb = packHdr(outColor.rgb);
 #ifdef DEBUG_VIEW
   if (DEBUG_VIEW==1) outColor = vec4(N*0.5+0.5,1.0);
   if (DEBUG_VIEW==2) outColor = vec4(vec3(vis),1.0);
@@ -582,7 +603,7 @@ export class SnowMaterial {
 
   constructor(uniforms: Record<string, IUniform>, glints: boolean, debug = 0) {
     const u = { ...uniforms, ...this.own };
-    const defines: Record<string, string | number> = {};
+    const defines: Record<string, string | number> = leanDefines();
     if (glints) defines.GLINTS = 1;
     if (debug) defines.DEBUG_VIEW = debug;
     this.material = new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: TERRAIN_VERT, fragmentShader: FRAG, defines });
@@ -600,19 +621,24 @@ export class SnowMaterial {
 export const ROCK_FILES = ['textures/rock1_a.webp', 'textures/rock1_n.webp', 'textures/rock2_a.webp', 'textures/rock2_n.webp'] as const;
 
 /** Loads the packed rock maps into one array texture: albedo and normal + height, for two rocks. */
-export async function loadRock(size: number, anisotropy: number): Promise<DataArrayTexture> {
-  const data = new Uint8Array(size * size * 4 * ROCK_FILES.length);
-  await Promise.all(
-    ROCK_FILES.map(async (f, k) => {
-      const bmp = await fetchImage(f, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
-      const c = new OffscreenCanvas(size, size);
-      const ctx = c.getContext('2d', { willReadFrequently: true })!;
-      ctx.drawImage(bmp, 0, 0);
-      bmp.close();
-      data.set(ctx.getImageData(0, 0, size, size).data, k * size * size * 4);
-    }),
-  );
-  const t = new DataArrayTexture(data, size, size, ROCK_FILES.length);
+export async function loadRock(anisotropy: number): Promise<DataArrayTexture> {
+  const load = async () => {
+    const size = 1024 * PICTURES.share;
+    const data = new Uint8Array(size * size * 4 * ROCK_FILES.length);
+    await Promise.all(
+      ROCK_FILES.map(async (f, k) => {
+        const bmp = await fetchImage(f, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
+        const c = new OffscreenCanvas(size, size);
+        const ctx = c.getContext('2d', { willReadFrequently: true })!;
+        ctx.drawImage(bmp, 0, 0);
+        bmp.close();
+        data.set(ctx.getImageData(0, 0, size, size).data, k * size * size * 4);
+      }),
+    );
+    return { data, width: size, height: size, depth: ROCK_FILES.length };
+  };
+  const t = new DataArrayTexture(null, 1, 1, ROCK_FILES.length);
+  t.image = await load();
   t.format = RGBAFormat;
   t.type = UnsignedByteType;
   t.minFilter = LinearMipmapLinearFilter;
@@ -620,6 +646,7 @@ export async function loadRock(size: number, anisotropy: number): Promise<DataAr
   t.wrapS = t.wrapT = RepeatWrapping;
   t.generateMipmaps = true;
   t.anisotropy = anisotropy;
-  t.needsUpdate = true;
-  return t;
+  return onlyOnCard(t, async () => {
+    t.image = await load();
+  });
 }

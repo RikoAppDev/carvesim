@@ -4,7 +4,9 @@ import {
   LinearFilter,
   NearestFilter,
   RGBAFormat,
+  RGBAIntegerFormat,
   RGFormat,
+  UnsignedIntType,
   Vector3,
   Vector4,
   WebGLArrayRenderTarget,
@@ -25,22 +27,22 @@ import type { TerrainData } from './terrain-data';
  * Two finished textures are cross-faded, and one or two passes run per frame, so a moving sun never hitches.
  */
 const SWEEP_FRAG = /* glsl */ `
-uniform sampler2D tPrev, tFarS;
+uniform MAP tPrev, tFarS;
 uniform vec4 uGrid;   // x0, z0, 1/width, 1/height in metres
 uniform vec4 uFarGrid;
 uniform vec3 uStep;   // direction xz, distance
 uniform float uTan;
 uniform int uLast, uUseFar;
-vec4 fetch(sampler2D t, vec2 uv){
+vec4 fetch(MAP t, vec2 uv){
   vec2 n = vec2(textureSize(t,0));
   vec2 f = clamp(uv*n-0.5, vec2(0.0), n-1.001);
   ivec2 i = ivec2(f);
   vec2 w = f-vec2(i);
-  return mix(mix(texelFetch(t,i,0),texelFetch(t,i+ivec2(1,0),0),w.x),
-             mix(texelFetch(t,i+ivec2(0,1),0),texelFetch(t,i+ivec2(1,1),0),w.x),w.y);
+  return mix(mix(AT(t,i),AT(t,i+ivec2(1,0)),w.x),
+             mix(AT(t,i+ivec2(0,1)),AT(t,i+ivec2(1,1)),w.x),w.y);
 }
 void main(){
-  vec4 a = texelFetch(tPrev, ivec2(gl_FragCoord.xy), 0);
+  vec4 a = AT(tPrev, ivec2(gl_FragCoord.xy));
   vec2 p = uGrid.xy + vUv/uGrid.zw;
   vec2 q = p + uStep.xy*uStep.z;
   float drop = uStep.z*uTan;
@@ -63,9 +65,10 @@ interface Field {
   steps: number;
   /** x0, z0, 1 / width, 1 / height. */
   vec: Vector4;
-  base: WebGLRenderTarget;
-  a: WebGLRenderTarget;
-  b: WebGLRenderTarget;
+  /** Heights and two work targets of 16 bytes per texel, there only while a sweep runs. */
+  base: WebGLRenderTarget | null;
+  a: WebGLRenderTarget | null;
+  b: WebGLRenderTarget | null;
 }
 
 export class SunVisibility {
@@ -87,25 +90,32 @@ export class SunVisibility {
     private readonly data: TerrainData,
     private readonly shared: Shared,
     cell: number,
+    farCell: number,
   ) {
-    const rt = (w: number, h: number) => {
-      this.bytes += w * h * 16;
-      return new WebGLRenderTarget(w, h, {
-        format: RGBAFormat,
-        type: FloatType,
+    const float = renderer.extensions.has('EXT_color_buffer_float');
+    this.make = (f) => {
+      const t = new WebGLRenderTarget(f.w, f.h, {
+        format: float ? RGBAFormat : RGBAIntegerFormat,
+        type: float ? FloatType : UnsignedIntType,
+        internalFormat: float ? 'RGBA32F' : 'RGBA32UI',
         depthBuffer: false,
         minFilter: NearestFilter,
         magFilter: NearestFilter,
       });
+      this.bytes += f.w * f.h * 16;
+      return t;
     };
+    const read = float
+      ? '#define MAP sampler2D\n#define AT(t,i) texelFetch(t,i,0)\n'
+      : '#define MAP highp usampler2D\n#define AT(t,i) uintBitsToFloat(texelFetch(t,i,0))\n';
     const field = (grid: GridMeta, c: number): Field => {
       const w = Math.ceil(((grid.cols - 1) * grid.cell) / c);
       const h = Math.ceil(((grid.rows - 1) * grid.cell) / c);
       const vec = new Vector4(grid.x0, grid.z0, 1 / ((grid.cols - 1) * grid.cell), 1 / ((grid.rows - 1) * grid.cell));
-      return { grid, cell: c, w, h, vec, steps: Math.ceil(Math.log2(Math.max(w, h))), base: rt(w, h), a: rt(w, h), b: rt(w, h) };
+      return { grid, cell: c, w, h, vec, steps: Math.ceil(Math.log2(Math.max(w, h))), base: null, a: null, b: null };
     };
     this.core = field(data.core, cell);
-    this.far = field(data.far, data.far.cell);
+    this.far = field(data.far, farCell);
     const o = { format: RGFormat, type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter } as const;
     this.out = new WebGLArrayRenderTarget(this.core.w, this.core.h, 2, o);
     this.outFar = new WebGLRenderTarget(this.far.w, this.far.h, o);
@@ -113,7 +123,7 @@ export class SunVisibility {
 
     const u: Record<string, IUniform> = {
       tPrev: { value: null },
-      tFarS: { value: this.far.a.texture },
+      tFarS: { value: null },
       uGrid: { value: this.core.vec },
       uFarGrid: { value: this.far.vec },
       uStep: { value: new Vector3() },
@@ -121,23 +131,24 @@ export class SunVisibility {
       uLast: { value: 0 },
       uUseFar: { value: 0 },
     };
-    this.sweep = new Pass(SWEEP_FRAG, u);
+    this.sweep = new Pass(read + SWEEP_FRAG, u, { bits: !float });
     this.prepare = new Pass(
       `${SURFACE_GLSL}
       uniform vec4 uGrid; uniform int uIsFar;
       void main(){
         vec2 p = uGrid.xy + vUv/uGrid.zw;
         float h = uIsFar==1 ? sfSpline(tFar,uFarG,uFarN,p).x : sfMacro(p,sfBorder(p)).x;
-        float c = uIsFar==1 ? 0.0 : texture(tMask,(p-uCoreG.xy)*uCoreG.w/vec2(uCoreN)+0.5/vec2(uCoreN)).b*63.75;
+        float c = uIsFar==1 ? 0.0 : texture(tMask,((p-uMaskG.xy)*uMaskG.w+0.5)/vec2(uMaskN)).b*63.75;
         outColor = vec4(h, 0.0, c>2.0 ? h+c*1.05 : -1e4, h);
       }`,
       { ...data.uniforms, uGrid: u.uGrid, uIsFar: { value: 0 } },
+      { bits: !float },
     );
     this.finish = new Pass(
-      `uniform sampler2D tPrev, tBase; uniform int uBlur;
+      `${read}uniform MAP tPrev, tBase; uniform int uBlur;
       vec2 at(ivec2 i){
-        vec4 s = texelFetch(tPrev,i,0);
-        float h = texelFetch(tBase,i,0).x;
+        vec4 s = AT(tPrev,i);
+        float h = AT(tBase,i).x;
         float w = max(0.7, 0.0055*s.y);
         return vec2((s.x-h)/w-1.0, s.z-h);
       }
@@ -162,12 +173,34 @@ export class SunVisibility {
     shared.tVis.value = this.out.texture;
   }
 
-  bake(): void {
+  private readonly make: (f: Field) => WebGLRenderTarget;
+
+  get passes(): Pass[] {
+    return [this.prepare, this.sweep, this.finish];
+  }
+
+  private open(): void {
     for (const f of [this.far, this.core]) {
+      f.base ??= this.make(f);
+      f.a ??= this.make(f);
+      f.b ??= this.make(f);
       this.prepare.uniforms.uIsFar.value = f === this.far ? 1 : 0;
       this.prepare.uniforms.uGrid.value = f.vec;
       this.prepare.render(this.renderer, f.base);
     }
+  }
+
+  private close(): void {
+    for (const f of [this.core, this.far]) {
+      for (const t of [f.base, f.a, f.b]) {
+        if (!t) continue;
+        t.dispose();
+        this.bytes -= f.w * f.h * 16;
+      }
+      f.base = f.a = f.b = null;
+    }
+    const u = this.sweep.uniforms;
+    u.tPrev.value = u.tFarS.value = this.finish.uniforms.tBase.value = null;
   }
 
   /** True when no refresh is running and the cross-fade is over. */
@@ -178,6 +211,7 @@ export class SunVisibility {
   /** Starts a refresh for a new sun direction. */
   begin(sun: Vector3): void {
     this.dir.copy(sun);
+    this.open();
     this.stage = 0;
   }
 
@@ -212,13 +246,16 @@ export class SunVisibility {
       this.write(this.core, this.out, this.front);
       this.mixTarget = this.front;
       this.stage = -1;
+      this.close();
     }
   }
 
   private pass(f: Field, i: number, useFar: boolean, last: boolean): void {
     const u = this.sweep.uniforms;
     const len = Math.hypot(this.dir.x, this.dir.z) || 1e-6;
-    u.tPrev.value = (i === 0 ? f.base : f.a).texture;
+    u.tPrev.value = (i === 0 ? f.base : f.a)!.texture;
+    // Before the far grid is swept its place needs a texture of the same kind, or the driver refuses the whole pass.
+    u.tFarS.value ??= u.tPrev.value;
     u.uGrid.value = f.vec;
     // The last pass continues beyond the 2^n - 1 steps that the doubling has covered.
     (u.uStep.value as Vector3).set(this.dir.x / len, this.dir.z / len, f.cell * 2 ** i);
@@ -229,22 +266,18 @@ export class SunVisibility {
     const t = f.a;
     f.a = f.b;
     f.b = t;
-    if (f === this.far) u.tFarS.value = f.a.texture;
+    if (f === this.far) u.tFarS.value = f.a!.texture;
   }
 
   private write(f: Field, target: WebGLRenderTarget, layer: number): void {
-    this.finish.uniforms.tPrev.value = f.a.texture;
-    this.finish.uniforms.tBase.value = f.base.texture;
+    this.finish.uniforms.tPrev.value = f.a!.texture;
+    this.finish.uniforms.tBase.value = f.base!.texture;
     this.finish.uniforms.uBlur.value = f === this.far ? 1 : 0;
     this.finish.render(this.renderer, target, layer);
   }
 
   dispose(): void {
-    for (const f of [this.core, this.far]) {
-      f.base.dispose();
-      f.a.dispose();
-      f.b.dispose();
-    }
+    this.close();
     this.out.dispose();
     this.outFar.dispose();
     this.sweep.dispose();

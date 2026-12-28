@@ -1,4 +1,5 @@
 import type { GridMeta, Resort, ResortMeta } from '../core/types';
+import { ByteGrid, HeightGrid } from './grids';
 import { hash2, noise2 } from './relief';
 
 /**
@@ -86,6 +87,9 @@ export function makeSyntheticResort(opts: { slopeDeg?: number; plane?: boolean; 
   };
   return {
     meta,
-    rasters: { core: coreH, far: fill(far), pisteDist: dist, pisteDir: dir, canopy, trees: new Float32Array(trees) },
+    rasters: {
+      core: new HeightGrid(core, coreH), far: fill(far), trees: new Float32Array(trees),
+      pisteDist: new ByteGrid(core, dist), pisteDir: new ByteGrid(core, dir), canopy: new ByteGrid(core, canopy),
+    },
   };
 }

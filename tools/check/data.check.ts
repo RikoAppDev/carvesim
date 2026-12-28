@@ -21,10 +21,8 @@ describe.each(resortIds())('resort %s', async (id) => {
   it('has heights that match its own summary', () => {
     let lo = Infinity;
     let hi = -Infinity;
-    for (const h of r.rasters.core) {
-      lo = Math.min(lo, h);
-      hi = Math.max(hi, h);
-    }
+    for (const h of r.rasters.core.lo) lo = Math.min(lo, h);
+    for (const h of r.rasters.core.hi) hi = Math.max(hi, h);
     console.log(id, 'altitude', (lo + m.baseAltitude).toFixed(0), (hi + m.baseAltitude).toFixed(0));
     expect(lo + m.baseAltitude).toBeCloseTo(m.minAltitude, -1);
     expect(hi + m.baseAltitude).toBeCloseTo(m.maxAltitude, -1);

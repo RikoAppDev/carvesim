@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AudioEngine } from '../audio';
 import { Crowd, PATROL_OUTFIT, PLAYER_OUTFIT, SkierAvatar } from '../character';
 import { fetchJson, files, RESORTS } from '../core/files';
+import { pause, sliced } from '../core/slices';
 import { SEG_STRIDE, type Environment, type LiftType, type Resort, type ResortId, type ResortMeta, type SkierState, type SkiState, type SnowSample, type SurfaceSample, type V3 } from '../core/types';
 import type {
   CameraMode,
@@ -21,9 +22,11 @@ import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
 import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
+import { firstLevel, Pace } from '../render/power';
 import { formatTime, GameUI, LESSONS } from '../ui';
 import { StayAwake } from '../ui/awake';
 import { touchOnly } from '../ui/device';
+import { LostCard, Readout } from '../ui/lost';
 import { liftTargets } from '../ui/map';
 import { TouchLayer } from '../ui/touch';
 import { loadResort, resortPath } from '../world/load';
@@ -36,7 +39,7 @@ import { Input, type Action } from './input';
 import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
 import { Impacts } from './impacts';
-import { Obstacles } from './obstacles';
+import { Obstacles, stems } from './obstacles';
 import { GateOpponents } from './opponents';
 import { handPrompt, type Offer } from './offer';
 import { OnFoot } from './onfoot';
@@ -91,6 +94,15 @@ const DEFAULT_SETTINGS: Settings = {
   reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
+/** Not every visitor lets a page store something. */
+const storage = (): Storage | null => {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+};
+
 const CAMERAS: CameraMode[] = ['chase', 'first', 'drone', 'side'];
 
 /** Lift cues which in front of the camera ask for a movement instead of a key, and the text that does. */
@@ -128,9 +140,9 @@ export class Game {
   private readonly control = neutralInput();
   private readonly metas = new Map<ResortId, UIResorts>();
   private readonly described = new Map<ResortId, Promise<ResortMeta>>();
-  /** The resort on its way, and the end of the last building work. */
+  /** The resort on its way, and the end of the last work on the world. */
   private coming: { haul: Haul; done: Promise<boolean> } | null = null;
-  private building: Promise<void> = Promise.resolve();
+  private working: Promise<unknown> = Promise.resolve();
   private busy = false;
   /** Settings were changed while the renderer could not take them. */
   private late = false;
@@ -174,11 +186,16 @@ export class Game {
   private toldWalk = false;
   private control0: Settings['control'] = 'keys';
   private readonly around: (readonly SkierState[])[] = [NOBODY, NOBODY];
-  private resScale = 1;
-  private frameAvg = 8;
-  private slowFor = 0;
-  private fastFor = 0;
-  private scaleCeiling = 1;
+  private pace: Pace;
+  /** Level and resolution to which `pace` belongs. */
+  private paced = '';
+  /** The canvas has to change its size before the next picture. */
+  private refit = false;
+  private readonly lost: LostCard;
+  private readonly readout: Readout | null;
+  private losses = 0;
+  /** Counts the losses and returns of the graphics card, to tell the latest one. */
+  private turn = 0;
   private readonly head = new THREE.Vector3();
   private readonly tmp = new THREE.Vector3();
   private readonly n = { h: 0, nx: 0, ny: 1, nz: 0 };
@@ -207,11 +224,15 @@ export class Game {
   private stationType: LiftType | null = null;
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
+    private canvas: HTMLCanvasElement,
     uiRoot: HTMLElement,
   ) {
-    this.ui = new GameUI(uiRoot, this.handlers(), DEFAULT_SETTINGS);
+    this.ui = new GameUI(uiRoot, this.handlers(), { ...DEFAULT_SETTINGS, quality: firstLevel(touchOnly(), DEFAULT_SETTINGS.quality, storage()) });
     this.renderer = new WorldRenderer(canvas, this.ui.settings.quality);
+    this.pace = new Pace(this.renderer.lean);
+    const front = (uiRoot.firstElementChild as HTMLElement | null) ?? uiRoot;
+    this.lost = new LostCard(front);
+    this.readout = new URLSearchParams(location.search).has('debug') ? new Readout(front) : null;
     this.rig = new CameraRig(this.renderer.camera);
     this.impacts = new Impacts(this.renderer, this.audio, true);
     this.input = new Input((a) => this.action(a));
@@ -240,6 +261,7 @@ export class Game {
         },
         run: () => {
           this.phase = 'play';
+          this.pace.start(performance.now());
           void this.audio.resume();
         },
         loaded: () => (this.phase === 'stage' ? 1 : Math.min(0.99, this.coming?.haul.view().share ?? 0.99)),
@@ -289,7 +311,7 @@ export class Game {
       this.input.touch.release();
       if (this.phase === 'play' && this.input.usingTouch && !this.ride && this.sim && this.sim.state.speed > 1) this.pause();
     });
-    this.bindPointer();
+    this.bindCanvas();
     this.resize();
   }
 
@@ -359,12 +381,13 @@ export class Game {
       const shared = haul.shared.map((p) => files.get(p, RANK.run));
       const arrived = this.describe(haul.id, RANK.eye).then((meta) => loadResort(meta, RANK.run));
       const [resort] = await Promise.all([arrived, SkierAvatar.load(), ...shared]);
-      await this.building;
-      if (!wanted()) return false;
-      this.step(haul, 0.3);
-      const work = this.build(resort, haul);
-      this.building = work.catch(() => undefined);
-      await work;
+      const built = await this.alone(async () => {
+        if (!wanted()) return false;
+        this.step(haul, 0.3);
+        await this.build(resort, haul);
+        return true;
+      });
+      if (!built) return false;
       files.drop(haul.paths);
       if (!wanted()) return false;
       this.coming = null;
@@ -379,6 +402,13 @@ export class Game {
       this.report();
       throw e;
     }
+  }
+
+  /** Building a resort and filling a new context both pause in between, and neither may see the other half done. */
+  private alone<T>(work: () => Promise<T>): Promise<T> {
+    const p = this.working.then(work);
+    this.working = p.catch(() => undefined);
+    return p;
   }
 
   private step(haul: Haul, built: number): void {
@@ -402,27 +432,38 @@ export class Game {
       this.world?.lifts.dispose();
       this.world?.props.dispose();
       this.world = null;
+      await pause();
+      this.audio.prepare();
+      await pause();
       const terrain = new Terrain(resort, env.snow);
-      const opts = { patch: (m: THREE.Material) => this.renderer.patchMaterial(m), quality: this.ui.settings.quality };
+      const opts = { patch: (m: THREE.Material) => this.renderer.patchMaterial(m), quality: this.ui.settings.quality, later: true };
+      await pause();
       const lifts = new LiftSystem(this.renderer.scene, resort, terrain, opts);
+      await sliced(lifts.raising);
       const ground = new Ground(terrain, lifts);
+      await pause();
       resort.rasters.trees = felled(resort.rasters.trees, ground);
       await this.renderer.setResort(resort, terrain, lifts.banks);
       this.renderer.setEnvironment(env);
       this.step(haul, 0.7);
       const props = new Props(this.renderer.scene, resort, terrain, ground, opts);
+      await sliced(props.raising);
       lifts.planExits(props.solids);
       lifts.say = (key) => this.liftSays(key);
+      await pause();
       const height = (x: number, z: number) => ground.height(x, z);
-      const obstacles = new Obstacles(resort, height, lifts.solids, props.markers, props.bodies.list);
+      const obstacles = new Obstacles(resort, await sliced(stems(resort, height)), lifts.solids, props.markers, props.bodies.list);
       this.renderer.setStanding(obstacles);
       this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
       this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
       if (!this.crowd) {
+        await pause();
         this.dress(false);
+        await pause();
         this.crowd = new Crowd(this.renderer.scene, 140);
       }
-      await Promise.all([lifts.ready, props.ready]);
+      await Promise.all([lifts.ready, props.ready, pause()]);
+      if (!this.renderer.down) await this.renderer.prepare();
       this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
       this.setConditions(this.env);
     } finally {
@@ -582,7 +623,7 @@ export class Game {
       } else {
         start = this.spawnStart(meta.spawns[req.spawn] ?? meta.spawns[0]);
       }
-      if (req.traffic > 0) this.traffic = new Traffic(meta, w.ground, w.obstacles, req.traffic, w.props.markers);
+      if (req.traffic > 0) this.traffic = new Traffic(meta, w.ground, w.obstacles, this.others(req.traffic), w.props.markers, this.renderer.lean);
     }
     w.lifts.setDemand(req.mode === 'race' ? 0 : req.traffic, this.env.hour);
     this.sim.seen = this.avatar!.solver.shape;
@@ -597,6 +638,7 @@ export class Game {
     this.input.clear();
     void this.audio.resume();
     this.phase = this.byBody ? 'stage' : 'play';
+    this.pace.start(performance.now());
     this.ui.enterGame(req.mode);
     if (touchOnly()) this.touch.show(true);
     if (this.byBody && !this.stage.busy) this.stage.enter();
@@ -781,12 +823,16 @@ export class Game {
 
   private readonly frame = (now: number) => {
     requestAnimationFrame(this.frame);
-    const raw = (now - this.last) / 1000;
-    this.last = now;
-    const dt = Math.min(0.1, Math.max(0.0005, raw));
-    this.adapt(raw * 1000);
     if (this.news) this.report();
+    if (this.renderer.down || !this.pace.begin(now)) return;
+    if (this.refit) this.resize();
+    const dt = Math.min(0.1, Math.max(0.0005, (now - this.last) / 1000));
+    this.last = now;
+    const from = performance.now();
     this.tick(dt);
+    if (!this.world) this.pace.idle();
+    else if (this.phase === 'play' || this.phase === 'results') this.adapt(performance.now() - from);
+    this.readout?.update(now, this.numbers);
   };
 
   /** One frame of game time. Public so that checks can drive the game without waiting for the display. */
@@ -1490,28 +1536,83 @@ export class Game {
     this.ui.stage.update(this.stage.view, v);
   }
 
-  /** Dynamic resolution: gives up pixels before it gives up frames, and remembers what the GPU could not hold. */
-  private adapt(ms: number): void {
-    if (ms > 250) return;
-    this.frameAvg += (ms - this.frameAvg) * 0.05;
-    const slow = this.frameAvg > 18.5;
-    this.slowFor = slow ? this.slowFor + ms : 0;
-    this.fastFor = !slow && this.frameAvg < 17.5 ? this.fastFor + ms : 0;
-    if (this.slowFor > 900 && this.resScale > 0.55) {
-      this.scaleCeiling = this.resScale - 0.02;
-      this.resScale = Math.max(0.55, this.resScale - 0.1);
-      this.slowFor = 0;
-      this.resize();
-    } else if (this.fastFor > 9000 && this.resScale + 0.05 <= this.scaleCeiling) {
-      this.resScale += 0.05;
-      this.fastFor = 0;
-      this.resize();
-    }
+  /** Gives up pixels, or other skiers, before pictures come late; see `Pace`. `work` is what this picture took here, ms. */
+  private adapt(work: number): void {
+    if (!this.pace.end(work, this.renderer.watch.take())) return;
+    // A canvas that changes its size is empty, so that waits for the next picture.
+    this.refit = true;
+    if (this.request) this.traffic?.limit(this.others(this.request.traffic));
+  }
+
+  /** How many other skiers there are when the player asks for `n`. A small screen shows a narrower piece of the slope. */
+  private others(n: number): number {
+    return Math.round(n * (this.renderer.lean ? 0.7 : 1) * this.pace.crowd);
   }
 
   private resize(): void {
-    const dpr = Math.min(devicePixelRatio, 2) * this.ui.settings.resolution * this.resScale;
-    this.renderer.resize(this.canvas.clientWidth || innerWidth, this.canvas.clientHeight || innerHeight, dpr);
+    this.refit = false;
+    const { lean } = this.renderer;
+    const { resolution } = this.ui.settings;
+    const dpr = Math.min(devicePixelRatio, 2);
+    this.renderer.resize(this.canvas.clientWidth || innerWidth, this.canvas.clientHeight || innerHeight, lean ? dpr : dpr * resolution, this.pace.scale * (lean ? resolution : 1));
+  }
+
+  private readonly numbers = (): string[] => {
+    const { pace: p, renderer: r, canvas: c } = this;
+    const heap = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    return [
+      `${this.ui.settings.quality} ${c.width}x${c.height} ${Math.round(p.scale * 100)} %`,
+      `${p.rate.toFixed(0)} of ${(1000 / p.cadence / p.every).toFixed(0)} fps  cpu ${p.work.toFixed(1)}  gpu ${p.gpu > 0 ? p.gpu.toFixed(1) : '-'} ms`,
+      `skiers ${this.traffic?.states.length ?? 0}  lost ${this.losses}  gl ${r.stats.textureMB.toFixed(0)} MB  js ${heap ? (heap.usedJSHeapSize / 1048576).toFixed(0) : '-'} MB`,
+    ];
+  };
+
+  /* -------------------------------------------------------- lost graphics */
+
+  private bindCanvas(): void {
+    const { canvas } = this;
+    canvas.addEventListener('webglcontextlost', () => canvas === this.canvas && this.drop());
+    canvas.addEventListener('webglcontextrestored', () => canvas === this.canvas && this.mend());
+    this.bindPointer();
+    this.touch.on(canvas);
+  }
+
+  /** The graphics card has let go of the game. The run stops where it is and goes on from there. */
+  private drop(): void {
+    this.losses++;
+    this.turn++;
+    this.renderer.forget();
+    if (this.phase === 'play') this.pause();
+    this.ui.backdrop(true, true);
+    this.lost.show(this.ui.settings.language, () => {
+      if (!this.renderer.renderer.getContext().isContextLost()) return;
+      // The browser does not give this canvas back, so the picture moves to a new one.
+      const fresh = this.canvas.cloneNode() as HTMLCanvasElement;
+      this.canvas.replaceWith(fresh);
+      // Safari counts the memory of a canvas until its size is gone.
+      this.canvas.width = this.canvas.height = 0;
+      this.canvas = fresh;
+      this.mend(fresh);
+      this.bindCanvas();
+    });
+  }
+
+  private mend(canvas?: HTMLCanvasElement): void {
+    const turn = ++this.turn;
+    this.alone(async () => {
+      if (turn !== this.turn) return;
+      this.world?.props.restore();
+      await this.renderer.restore(canvas);
+      // Lost once more meanwhile: the next turn does it all again.
+      if (turn !== this.turn) return;
+      this.renderer.down = false;
+      if (this.late) this.applySettings(this.ui.settings);
+      this.resize();
+      this.last = performance.now();
+      this.pace.start(this.last);
+      this.lost.close();
+      if (this.world && this.phase !== 'loading') this.ui.backdrop(false);
+    }).catch((e) => console.error(e));
   }
 
   /* -------------------------------------------------------------- actions */
@@ -1581,6 +1682,7 @@ export class Game {
     void this.audio.resume();
     this.ui.hidePause();
     this.last = performance.now();
+    this.pace.start(this.last);
     if (this.byBody) this.stage.enter();
     else this.stage.close();
   }
@@ -1595,13 +1697,18 @@ export class Game {
     this.control0 = s.control;
     this.audio.setVolume(s.volume);
     // The renderer is being filled; `build` comes back here at its end.
-    this.late = this.busy;
-    if (this.busy) return;
+    this.late = this.busy || this.renderer.down;
+    if (this.late) return;
     this.rig.mode = s.camera;
     this.rig.shake = !s.reducedMotion;
     this.renderer.setQuality(s.quality);
-    this.scaleCeiling = 1;
-    this.resScale = 1;
+    const paced = `${s.quality} ${s.resolution}`;
+    if (this.paced !== paced) {
+      this.paced = paced;
+      this.pace = new Pace(this.renderer.lean);
+      this.pace.start(performance.now());
+      if (this.request) this.traffic?.limit(this.others(this.request.traffic));
+    }
     this.resize();
   }
 

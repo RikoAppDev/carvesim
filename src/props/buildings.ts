@@ -1,8 +1,9 @@
-import { BufferAttribute, BufferGeometry, DynamicDrawUsage, Material, Mesh, Object3D } from 'three';
+import { BufferGeometry, Material, Mesh, Object3D } from 'three';
+import { finish, type Work } from '../core/slices';
 import type { Building, Resort } from '../core/types';
 import { inZone, replaced, type StationZone } from '../lifts/layout';
 import type { Terrain } from '../world/terrain';
-import { earcut, Geo, MATS, type Mat } from './kit/geo';
+import { earcut, Geo, MATS, onlyOnGpu, type Mat } from './kit/geo';
 import type { View } from './kit/pool';
 import { fitText, SignSheet } from './kit/signs';
 import { half, hash, offset, plan, random, splitAtAxis, type P2 } from './plan';
@@ -455,77 +456,165 @@ function tower(h: House, x: number, w: number) {
 }
 
 interface Item {
+  b: Building;
+  /** Place in the list of the resort, which gives the house its own cells of windows. */
+  i: number;
   x: number;
-  y: number;
   z: number;
   r: number;
-  /** Index ranges: shell, then details. */
-  s0: number;
-  s1: number;
-  d1: number;
 }
 
+/** Houses that are drawn together. */
+interface Block {
+  items: Item[];
+  x: number;
+  z: number;
+  r: number;
+  meshes: Mesh[];
+}
+
+/** Side of a block of outer shapes, which are always there, and of one with everything, m. */
+const FAR_BLOCK = 800;
+const NEAR_BLOCK = 80;
+/** Blocks are built this much earlier than they are drawn, and kept this much longer, m. */
+const AHEAD = 60;
+const KEEP = 85;
+/** After a jump this much around the camera is built at once, m; the rest follows at the usual pace. */
+const AT_ONCE = 130;
+/** Time for building per picture, ms. */
+const SHARE = 0.8;
+
+function blocks(items: readonly Item[], size: number): Block[] {
+  const map = new Map<string, Block>();
+  for (const q of items) {
+    const key = `${Math.floor(q.x / size)},${Math.floor(q.z / size)}`;
+    const b = map.get(key);
+    if (b) b.items.push(q);
+    else map.set(key, { items: [q], x: 0, z: 0, r: 0, meshes: [] });
+  }
+  for (const b of map.values()) {
+    for (const q of b.items) {
+      b.x += q.x / b.items.length;
+      b.z += q.z / b.items.length;
+    }
+    for (const q of b.items) b.r = Math.max(b.r, Math.hypot(q.x - b.x, q.z - b.z) + q.r);
+  }
+  return [...map.values()];
+}
+
+/**
+ * The outer shapes of all houses stand in the memory of the graphics card for good. Eaves, balconies, chimneys and
+ * terraces have fifteen times as many vertices: they are built for the blocks around the camera only, a house at a time.
+ */
 export class Buildings {
-  readonly mesh: Mesh;
-  private readonly detail: Mesh;
-  private readonly shadow: Mesh;
-  private readonly all: Geo;
+  private readonly far: Block[];
+  private readonly near: Block[];
   private readonly items: Item[] = [];
-  private readonly index: Uint32Array;
-  private readonly attr: BufferAttribute;
-  private readonly range = { start: 0, count: 0 };
+  private scratch = new Geo(4000, true);
+  private work: { block: Block; next: number; shell: number[] } | null = null;
   private lastX = Infinity;
   private lastZ = Infinity;
   private lastR = 0;
+  /** Snow at the time of the outer shapes: with other drifts the parts of a house would not fit together. */
+  private readonly laid: Terrain['conditions'];
 
-  constructor(parent: Object3D, material: Material, resort: Resort, terrain: Terrain, private readonly zones: StationZone[], signs: SignSheet) {
+  constructor(private readonly parent: Object3D, private readonly material: Material, resort: Resort, private readonly terrain: Terrain, private readonly zones: StationZone[]) {
     const list = resort.meta.buildings.filter((b) => !replaced(b.poly, zones));
-    const g = new Geo(Math.max(1000, list.length * 420), true);
-    const shell: number[] = [];
-    list.forEach((b, i) => this.build(g, b, i, terrain, signs, shell));
-    this.all = g;
-    const full = g.build();
-    const src = full.index!.array as Uint16Array | Uint32Array;
-    const base = new Uint32Array(shell.length);
-    base.set(shell);
-    full.setIndex(new BufferAttribute(base, 1));
-    this.source = src;
-    const make = (geo: BufferGeometry, name: string) => {
-      const m = new Mesh(geo, material);
-      m.name = name;
-      m.frustumCulled = false;
-      m.matrixAutoUpdate = false;
-      m.receiveShadow = true;
-      parent.add(m);
-      return m;
-    };
-    this.mesh = make(full, 'buildings');
-    let most = 0;
-    for (let i = 0; i < this.items.length; i += 6) {
-      const a = this.items[i];
-      let n = 0;
-      for (const b of this.items) if (Math.hypot(a.x - b.x, a.z - b.z) < NEAR * 1.5 + b.r + 40) n += b.d1 - b.s0 + (b.d1 - b.s1);
-      most = Math.max(most, n);
-    }
-    this.index = new Uint32Array(Math.max(3, most));
-    this.attr = new BufferAttribute(this.index, 1);
-    this.attr.setUsage(DynamicDrawUsage);
-    const part = () => {
-      const p = new BufferGeometry();
-      for (const k of Object.keys(full.attributes)) p.setAttribute(k, full.attributes[k]);
-      p.setIndex(this.attr);
-      p.boundingSphere = full.boundingSphere;
-      p.setDrawRange(0, 0);
-      return p;
-    };
-    this.detail = make(part(), 'building-details');
-    this.shadow = make(part(), 'building-shadows');
-    this.shadow.castShadow = true;
-    this.shadow.layers.set(SHADOW_LAYER);
+    list.forEach((b, i) => {
+      const box = plan(b.poly)?.box;
+      if (box) this.items.push({ b, i, x: box.cx, z: -box.cy, r: Math.hypot(box.a, box.b) + 3 });
+    });
+    this.far = blocks(this.items, FAR_BLOCK);
+    this.near = blocks(this.items, NEAR_BLOCK);
+    this.laid = terrain.conditions;
   }
-  private readonly source: Uint16Array | Uint32Array;
 
-  private build(g: Geo, b: Building, i: number, terrain: Terrain, signs: SignSheet, shell: number[]) {
+  /** The outer shapes of all houses, once before the first picture; `signs` takes their names. */
+  *outline(signs: SignSheet | null): Work {
+    const g = this.scratch;
+    for (const f of this.far) {
+      g.clear();
+      for (const q of f.items) {
+        yield;
+        this.build(g, q.b, q.i, signs, null);
+      }
+      if (g.ni) f.meshes.push(this.add(onlyOnGpu(g.build(true)), 'buildings'));
+    }
+    this.scratch = new Geo(4000, true);
+  }
+
+  private add(geo: BufferGeometry, name: string): Mesh {
+    const m = new Mesh(geo, this.material);
+    m.name = name;
+    m.matrixAutoUpdate = false;
+    m.receiveShadow = true;
+    this.parent.add(m);
+    return m;
+  }
+
+  /** Builds the houses of a block, for at most `ms`; true when it is complete. */
+  private raise(block: Block, ms: number): boolean {
+    const g = this.scratch;
+    if (this.work?.block !== block) {
+      this.work = { block, next: 0, shell: [] };
+      g.clear();
+    }
+    const w = this.work;
+    const t = performance.now();
+    while (w.next < block.items.length) {
+      const q = block.items[w.next++];
+      this.build(g, q.b, q.i, null, w.shell);
+      if (performance.now() - t > ms && w.next < block.items.length) return false;
+    }
+    this.work = null;
+    // First what is only near, then the outer shapes again, which the far blocks already show: they cast shadows only.
+    const all = g.build(true);
+    const index = all.index!.array as Uint16Array | Uint32Array;
+    let n = 0;
+    for (let k = 0; k <= w.shell.length; k += 2) {
+      const to = w.shell[k] ?? g.ni;
+      const from = k ? w.shell[k - 1] : 0;
+      index.set(g.idx.subarray(from, to), n);
+      n += to - from;
+    }
+    const split = n;
+    for (let k = 0; k < w.shell.length; k += 2) {
+      index.set(g.idx.subarray(w.shell[k], w.shell[k + 1]), n);
+      n += w.shell[k + 1] - w.shell[k];
+    }
+    const shade = new BufferGeometry();
+    shade.boundingSphere = all.boundingSphere;
+    for (const k of Object.keys(all.attributes)) shade.setAttribute(k, all.attributes[k]);
+    shade.setIndex(all.index);
+    all.setDrawRange(0, split);
+    onlyOnGpu(all);
+    const detail = this.add(all, 'building-details');
+    const shadow = this.add(shade, 'building-shadows');
+    shadow.castShadow = true;
+    shadow.layers.set(SHADOW_LAYER);
+    block.meshes.push(detail, shadow);
+    return true;
+  }
+
+  private drop(b: Block): void {
+    for (const m of b.meshes) {
+      m.geometry.dispose();
+      m.removeFromParent();
+    }
+    b.meshes.length = 0;
+  }
+
+  /** One house. Without `shell` only its outer shape; otherwise everything, and `shell` gets the range of that shape. */
+  private build(g: Geo, b: Building, i: number, signs: SignSheet | null, shell: number[] | null) {
+    const { terrain } = this;
+    const now = terrain.conditions;
+    terrain.conditions = this.laid;
+    this.shape(g, b, i, signs, shell);
+    terrain.conditions = now;
+  }
+
+  private shape(g: Geo, b: Building, i: number, signs: SignSheet | null, shell: number[] | null) {
+    const { terrain } = this;
     const shape = plan(b.poly);
     if (!shape) return;
     const { poly, box, area: A } = shape;
@@ -611,7 +700,32 @@ export class Buildings {
       const e = gableEnd >= 0 ? Math.sign(poly[gableEnd][0]) : 1;
       tower(h, -e * (h.a + 0.4), 0);
     }
-    const mid = g.ni;
+    shell?.push(first, g.ni);
+    if (signs && b.name && kind === 'hut' && !shed && (long >= 0 || gableEnd >= 0)) {
+      const f = long >= 0 ? long : gableEnd;
+      const p = poly[f];
+      const q = poly[(f + 1) % poly.length];
+      const L = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const name = b.name;
+      const r = signs.label(`b-${name}`, 300, 42, (c, W, H) => {
+        c.fillStyle = '#2b1c12';
+        c.fillRect(-2, -2, W + 4, H + 4);
+        c.fillStyle = '#f0e2c4';
+        fitText(c, name, W / 2, H / 2 + 1, W - 20, 27, 600);
+      });
+      const nx = (q[1] - p[1]) / L;
+      const nw = -(q[0] - p[0]) / L;
+      const mx = (p[0] + q[0]) / 2 + nx * 0.07;
+      const mw = (p[1] + q[1]) / 2 + nw * 0.07;
+      const W = Math.min(5, L * 0.6);
+      const X = nx * box.ux - nw * box.uy;
+      const Z = -(nx * box.uy + nw * box.ux);
+      signs.board(r, wx(mx, mw), eave - 0.33, wz(mx, mw), W, W * 0.14, Math.atan2(X, Z));
+    }
+    if (!shell) {
+      g.pop();
+      return;
+    }
     drifts(h);
     if (!shed) {
       if (kind !== 'church') {
@@ -638,76 +752,74 @@ export class Buildings {
             return terrain.pisteDistance(X, Z) < -2 && !zonesHit(this.zones, X, Z);
           });
       }
-      if (b.name && kind === 'hut' && (long >= 0 || gableEnd >= 0)) {
-        const f = long >= 0 ? long : gableEnd;
-        const p = poly[f];
-        const q = poly[(f + 1) % poly.length];
-        const L = Math.hypot(q[0] - p[0], q[1] - p[1]);
-        const name = b.name;
-        const r = signs.label(`b-${name}`, 300, 42, (c, W, H) => {
-          c.fillStyle = '#2b1c12';
-          c.fillRect(-2, -2, W + 4, H + 4);
-          c.fillStyle = '#f0e2c4';
-          fitText(c, name, W / 2, H / 2 + 1, W - 20, 27, 600);
-        });
-        const nx = (q[1] - p[1]) / L;
-        const nw = -(q[0] - p[0]) / L;
-        const mx = (p[0] + q[0]) / 2 + nx * 0.07;
-        const mw = (p[1] + q[1]) / 2 + nw * 0.07;
-        const W = Math.min(5, L * 0.6);
-        const X = nx * box.ux - nw * box.uy;
-        const Z = -(nx * box.uy + nw * box.ux);
-        signs.board(r, wx(mx, mw), eave - 0.33, wz(mx, mw), W, W * 0.14, Math.atan2(X, Z));
-      }
     }
     g.pop();
-    for (let k = first; k < mid; k++) shell.push(g.idx[k]);
-    this.items.push({ x: box.cx, y: eave, z: -box.cy, r: Math.hypot(box.a, box.b) + 3, s0: first, s1: mid, d1: g.ni });
   }
-  /** Refills the index of nearby buildings once the camera has moved a little. */
+
+  /** Builds and drops blocks as the camera moves. */
   update(v: View) {
     const R = NEAR * Math.min(1.5, Math.max(0.6, v.zoom));
-    if (Math.abs(v.x - this.lastX) + Math.abs(v.z - this.lastZ) < 14 && Math.abs(R - this.lastR) < 12) return;
-    this.lastX = v.x;
-    this.lastZ = v.z;
-    this.lastR = R;
-    const dst = this.index;
-    const src = this.source;
-    let n = 0;
-    let split = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      for (const b of this.items) {
-        if (Math.hypot(b.x - v.x, b.z - v.z) > R + b.r) continue;
-        const from = pass ? b.s0 : b.s1;
-        const to = pass ? b.s1 : b.d1;
-        if (n + to - from > dst.length) continue;
-        for (let k = from; k < to; k++) dst[n++] = src[k];
+    const moved = Math.abs(v.x - this.lastX) + Math.abs(v.z - this.lastZ);
+    const jump = moved > AHEAD * 0.8;
+    if (moved >= 14 || Math.abs(R - this.lastR) >= 12) {
+      this.lastX = v.x;
+      this.lastZ = v.z;
+      this.lastR = R;
+      for (const b of this.near) {
+        const d = Math.hypot(b.x - v.x, b.z - v.z) - b.r;
+        if (d > R + KEEP) this.drop(b);
+        for (const m of b.meshes) m.visible = d < R;
       }
-      if (!pass) split = n;
+    } else if (!this.busy) return;
+    let next: Block | null = this.work?.block ?? null;
+    if (jump) this.work = next = null;
+    this.busy = true;
+    const t = performance.now();
+    for (;;) {
+      if (!next) {
+        let least = R + AHEAD;
+        for (const b of this.near) {
+          if (b.meshes.length) continue;
+          const d = Math.hypot(b.x - v.x, b.z - v.z) - b.r;
+          if (d < least) {
+            least = d;
+            next = b;
+          }
+        }
+        if (!next) {
+          this.busy = false;
+          return;
+        }
+        if (jump && least > AT_ONCE) return;
+      }
+      if (this.raise(next, jump ? Infinity : SHARE)) for (const m of next.meshes) m.visible = Math.hypot(next.x - v.x, next.z - v.z) - next.r < R;
+      else return;
+      next = null;
+      if (!jump && performance.now() - t > SHARE) return;
     }
-    this.detail.geometry.setDrawRange(0, split);
-    this.shadow.geometry.setDrawRange(0, n);
-    this.detail.visible = split > 0;
-    this.shadow.visible = n > 0;
-    this.range.count = n;
-    this.attr.updateRanges.length = 0;
-    this.attr.updateRanges.push(this.range);
-    this.attr.needsUpdate = true;
   }
+  /** Blocks in reach are still to be built. */
+  private busy = true;
 
   get count() {
     return this.items.length;
   }
 
-  get tris() {
-    return this.all.ni / 3;
+  /** The graphics card has forgotten everything. */
+  restore(): void {
+    this.clear();
+    finish(this.outline(null));
+  }
+
+  private clear(): void {
+    for (const b of [...this.far, ...this.near]) this.drop(b);
+    this.work = null;
+    this.lastX = Infinity;
+    this.busy = true;
   }
 
   dispose() {
-    for (const m of [this.mesh, this.detail, this.shadow]) {
-      m.geometry.dispose();
-      m.removeFromParent();
-    }
+    this.clear();
   }
 }
 

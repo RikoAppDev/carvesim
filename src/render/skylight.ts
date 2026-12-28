@@ -6,8 +6,6 @@ import { COMMON_GLSL, SHADOW_GLSL, type Shared } from './shared';
 import { SURFACE_GLSL } from './surface-glsl';
 import type { TerrainData } from './terrain-data';
 
-/** Texels across; the core and the far land use the same number. */
-const SIZE = 400;
 const BANDS = 40;
 
 /**
@@ -17,7 +15,7 @@ const BANDS = 40;
  * ripple on it. The sky counts only above the real horizon, with its bright rim around the sun; below it the
  * opposite slopes shine with the sunlight and skylight that they receive.
  */
-const FRAG = /* glsl */ `
+const FRAG = (size: number) => /* glsl */ `
 ${SURFACE_GLSL}
 ${COMMON_GLSL}
 ${SHADOW_GLSL}
@@ -28,7 +26,7 @@ const vec3 MOON_L = vec3(${MOON.map((v) => (v / Math.PI).toExponential(4)).join(
 float heightAt(vec2 p){
   if (uIsFar==0){
     vec2 lo = uCoreG.xy, hi = uCoreG.xy+vec2(uCoreN-1)*uCoreG.z;
-    if (all(greaterThan(p,lo)) && all(lessThan(p,hi))) return texelFetch(tCore, ivec2((p-uCoreG.xy)*uCoreG.w+0.5),0).r;
+    if (all(greaterThan(p,lo)) && all(lessThan(p,hi))) return sfNode(ivec2((p-uCoreG.xy)*uCoreG.w+0.5));
   }
   return texelFetch(tFar, clamp(ivec2((p-uFarG.xy)*uFarG.w+0.5),ivec2(0),uFarN-1),0).r;
 }
@@ -44,7 +42,7 @@ vec3 groundL(vec2 p, vec3 Esky){
   float e = uIsFar==1 ? 80.0 : 24.0, h = heightAt(p);
   vec3 n = normalize(vec3(heightAt(p-vec2(e,0.0))-heightAt(p+vec2(e,0.0)), 2.0*e, heightAt(p-vec2(0.0,e))-heightAt(p+vec2(0.0,e))));
   float lit = smoothstep(1.0,-1.0,visRaw(p).x)*max(0.0,dot(n,uSunDir))*(1.0-0.5*uCloud.w);
-  vec2 uv = ((p-uCoreG.xy)*uCoreG.w+0.5)/vec2(uCoreN);
+  vec2 uv = ((p-uMaskG.xy)*uMaskG.w+0.5)/vec2(uMaskN);
   bool core = min(min(uv.x,uv.y),min(1.0-uv.x,1.0-uv.y)) > 0.0;
   float wood = core ? smoothstep(2.0,26.0,textureLod(tMask,uv,0.0).b*255.0) : 0.6*smoothstep(60.0,-120.0,h-uWood);
   // Forest is dark; steep faces show rock.
@@ -53,7 +51,7 @@ vec3 groundL(vec2 p, vec3 Esky){
 }
 void main(){
   vec2 p = uGrid.xy+vUv*uGrid.zw;
-  float cell = uGrid.z/${SIZE.toFixed(1)}, e = max(cell*0.5, uIsFar==1 ? 40.0 : 6.0), h = heightAt(p);
+  float cell = uGrid.z/${size.toFixed(1)}, e = max(cell*0.5, uIsFar==1 ? 40.0 : 6.0), h = heightAt(p);
   vec2 G = vec2(heightAt(p+vec2(e,0.0))-heightAt(p-vec2(e,0.0)), heightAt(p+vec2(0.0,e))-heightAt(p-vec2(0.0,e)))/(2.0*e);
   vec3 n = normalize(vec3(-G.x,1.0,-G.y));
   vec3 Esky = skyIrradiance(vec3(0.0,1.0,0.0))*0.85;
@@ -95,8 +93,9 @@ void main(){
 }`;
 
 export class SkyLight {
-  readonly bytes = SIZE * SIZE * 8 * 9;
-  private readonly work: WebGLRenderTarget;
+  readonly bytes: number;
+  /** There only while a refresh runs. */
+  private work: WebGLRenderTarget | null = null;
   private readonly out: WebGLArrayRenderTarget;
   private readonly pass: Pass;
   private readonly copy: Pass;
@@ -108,18 +107,23 @@ export class SkyLight {
     data: TerrainData,
     shared: Shared,
     treeLine: number,
+    /** Texels across; the core and the far land use the same number. */
+    private readonly size: number,
   ) {
+    this.bytes = size * size * 8 * 6;
     const o = { type: HalfFloatType, format: RGBAFormat, depthBuffer: false } as const;
-    this.work = new WebGLRenderTarget(SIZE, SIZE, { ...o, count: 3, minFilter: NearestFilter, magFilter: NearestFilter });
-    this.work.scissorTest = true;
-    this.out = new WebGLArrayRenderTarget(SIZE, SIZE, 6, { ...o, minFilter: LinearFilter, magFilter: LinearFilter });
+    this.out = new WebGLArrayRenderTarget(size, size, 6, { ...o, minFilter: LinearFilter, magFilter: LinearFilter });
     const grid = (g: GridMeta) => new Vector4(g.x0, g.z0, (g.cols - 1) * g.cell, (g.rows - 1) * g.cell);
     this.grids = [grid(data.core), grid(data.far)];
-    this.pass = new Pass(FRAG, { ...data.uniforms, ...shared, uGrid: { value: this.grids[0] }, uIsFar: { value: 0 }, uWood: { value: treeLine } }, { outputs: 3 });
+    this.pass = new Pass(FRAG(size), { ...data.uniforms, ...shared, uGrid: { value: this.grids[0] }, uIsFar: { value: 0 }, uWood: { value: treeLine } }, { outputs: 3 });
     this.copy = new Pass('uniform sampler2D tSrc; void main(){ outColor = texelFetch(tSrc,ivec2(gl_FragCoord.xy),0); }', { tSrc: { value: null } });
     renderer.initRenderTarget(this.out);
     shared.tAmb.value = this.out.texture;
     for (const [k, u] of [shared.uAmbG, shared.uAmbF].entries()) u.value.set(this.grids[k].x, this.grids[k].y, 1 / this.grids[k].z, 1 / this.grids[k].w);
+  }
+
+  get passes(): Pass[] {
+    return [this.pass, this.copy];
   }
 
   /** Starts a refresh that `tick` finishes in slices. */
@@ -129,6 +133,12 @@ export class SkyLight {
 
   /** Computes `bands` of the slices; the result is taken over when a grid is complete. */
   tick(bands: number): void {
+    if (this.band < 0) return;
+    const SIZE = this.size;
+    if (!this.work) {
+      this.work = new WebGLRenderTarget(SIZE, SIZE, { type: HalfFloatType, format: RGBAFormat, depthBuffer: false, count: 3, minFilter: NearestFilter, magFilter: NearestFilter });
+      this.work.scissorTest = true;
+    }
     for (; bands > 0 && this.band >= 0; bands--) {
       const far = this.band >= BANDS;
       const k = this.band % BANDS;
@@ -143,7 +153,12 @@ export class SkyLight {
         this.copy.uniforms.tSrc.value = this.work.textures[c];
         this.copy.render(this.renderer, this.out, (far ? 3 : 0) + c);
       }
-      if (far) this.band = -1;
+      if (!far) continue;
+      this.band = -1;
+      this.work.dispose();
+      this.work = null;
+      this.copy.uniforms.tSrc.value = null;
+      return;
     }
   }
 
@@ -158,7 +173,7 @@ export class SkyLight {
   }
 
   dispose(): void {
-    this.work.dispose();
+    this.work?.dispose();
     this.out.dispose();
     this.pass.dispose();
     this.copy.dispose();

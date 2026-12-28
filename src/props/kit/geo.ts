@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Float16BufferAttribute, Sphere, Vector3 } from 'three';
 
 /** Texture layers of the kit material; the order matches art-source/props/pack_textures.py. */
 export const L = {
@@ -537,25 +537,55 @@ export class Geo {
     return this;
   }
 
-  build(): BufferGeometry {
+  clear(): this {
+    this.nv = this.ni = 0;
+    return this;
+  }
+
+  /** `tight` puts the bounding sphere around the vertices instead of around the origin. */
+  build(tight = false): BufferGeometry {
     const g = new BufferGeometry();
     const n = this.nv;
     g.setAttribute('position', new BufferAttribute(this.pos.slice(0, n * 3), 3));
     g.setAttribute('normal', new BufferAttribute(this.nor.slice(0, n * 4), 4, true));
-    g.setAttribute('aUv', new BufferAttribute(this.uv.slice(0, n * 2), 2));
+    g.setAttribute('aUv', this.cell ? halves(this.uv, n * 2) : new BufferAttribute(this.uv.slice(0, n * 2), 2));
     g.setAttribute('aCol', new BufferAttribute(this.col.slice(0, n * 4), 4, true));
     g.setAttribute('aMat', new BufferAttribute(this.mat.slice(0, n * 4), 4, false));
-    if (this.cell) g.setAttribute('aCell', new BufferAttribute(this.cell.slice(0, n * 2), 2));
+    if (this.cell) g.setAttribute('aCell', halves(this.cell, n * 2));
     g.setIndex(new BufferAttribute(n > 65535 ? this.idx.slice(0, this.ni) : new Uint16Array(this.idx.subarray(0, this.ni)), 1));
+    const c = new Vector3();
+    if (tight && n) {
+      const lo = [1e9, 1e9, 1e9];
+      const hi = [-1e9, -1e9, -1e9];
+      for (let i = 0; i < n * 3; i++) {
+        lo[i % 3] = Math.min(lo[i % 3], this.pos[i]);
+        hi[i % 3] = Math.max(hi[i % 3], this.pos[i]);
+      }
+      c.set((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+    }
     let r = 0;
-    for (let i = 0; i < n * 3; i += 3) r = Math.max(r, Math.hypot(this.pos[i], this.pos[i + 1], this.pos[i + 2]));
-    g.boundingSphere = new Sphere(new Vector3(), r);
+    for (let i = 0; i < n * 3; i += 3) r = Math.max(r, Math.hypot(this.pos[i] - c.x, this.pos[i + 1] - c.y, this.pos[i + 2] - c.z));
+    g.boundingSphere = new Sphere(c, r);
     return g;
   }
 
   get tris() {
     return this.ni / 3;
   }
+}
+
+/** Pairs of numbers, in 16 bits each where the browser knows such arrays. */
+function halves(from: Float32Array, n: number): BufferAttribute {
+  return 'Float16Array' in globalThis ? new Float16BufferAttribute(from.subarray(0, n), 2) : new BufferAttribute(from.slice(0, n), 2);
+}
+
+/** Gives back the copy in the page once the graphics card has the vertices. Whoever calls this can build them again. */
+export function onlyOnGpu(g: BufferGeometry): BufferGeometry {
+  for (const a of [...Object.values(g.attributes), g.index])
+    (a as BufferAttribute | null)?.onUpload(function (this: BufferAttribute) {
+      this.array = new (this.array.constructor as new (n: number) => typeof this.array)(0);
+    });
+  return g;
 }
 
 /** Ear clipping for small simple polygons, counter-clockwise. Returns index triples. */

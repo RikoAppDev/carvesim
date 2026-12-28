@@ -1,6 +1,6 @@
 import { CustomBlending, DoubleSide, GLSL3, OneFactor, OneMinusSrcAlphaFactor, RawShaderMaterial, type IUniform } from 'three';
 import { PRECISION } from './pass';
-import { COMMON_GLSL, SHADOW_GLSL } from './shared';
+import { COMMON_GLSL, leanDefines, PACK_GLSL, SHADOW_GLSL } from './shared';
 
 /** Impostor frames: azimuths across, elevations down, in degrees above the horizon. */
 export const AZIMUTHS = 12;
@@ -15,9 +15,12 @@ in vec4 iPos;
 in float iCode;
 /** Yaw 0..1, variant index, tint 0..1, width 0..1. */
 vec4 iVar;
+/** 1 = stands inside a stand. */
+float iInner;
 void unpackInstance(){
   uint c = uint(iCode+0.5);
   iVar = vec4(float(c&63u)/64.0, float((c>>6)&7u), float((c>>9)&63u)/63.0, float((c>>15)&63u)/63.0);
+  iInner = float((c>>21)&1u);
 }
 uniform mat4 projectionMatrix, viewMatrix;
 uniform vec3 uCam;
@@ -203,7 +206,7 @@ void main(){
     vis = far*cloudShadow(xz,y)*mix(canopy,cs.x,cs.y);
   }
   vec3 Lo = lightTree(alb, s, N, normalize(vCrown), ao, vis, y, mix(0.55,1.0,smoothstep(0.0,14.0,vAbove)), far);
-  outColor = vec4(aerial(Lo,vRel,0.35+0.65*far), clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
+  outColor = vec4(packHdr(aerial(Lo,vRel,0.35+0.65*far)), clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
 }`;
 
 const CASTER_FRAG = /* glsl */ `${PRECISION}
@@ -225,6 +228,10 @@ const FRAMES = /* glsl */ `
 const float ELEV[${ELEVATIONS.length}] = float[](${ELEVATIONS.map((e) => ((e * Math.PI) / 180).toFixed(6)).join(',')});
 /** Height, radius (x, y) per variant at instance height 1. */
 uniform vec2 uShape[5];
+/** Half width of a card at its foot and at its top for every variant and elevation, 1 = the whole frame. */
+uniform vec2 uTaper[5*${ELEVATIONS.length}];
+/** Distance from which trees inside a stand show only their upper half, metres. */
+uniform float uInner;
 `;
 
 const CARD_VERT = /* glsl */ `${PRECISION}
@@ -243,6 +250,8 @@ uniform vec2 uNear;
 #define FAR_AO 0.72
 /** Share of the trees that is drawn far away. */
 uniform float uKeep;
+/** Distances between which this draw shows cards: the rings are drawn from near to far, so that trees hide those behind. */
+uniform vec2 uRing;
 const vec2 uFar = vec2(${CARD_FAR.toFixed(1)},${CARD_BLEND.toFixed(1)});
 out vec3 vF0;
 #ifndef CASTER
@@ -274,6 +283,7 @@ void main(){
   vFade *= 1.0-smoothstep(keep-0.1,keep,0.9*fract(iVar.x*7.3+iVar.z*3.1+iVar.w*5.7));
   R /= mix(1.0,keep,0.8);
 #else
+  if (dist < uRing.x || dist >= uRing.y){ gl_Position = vec4(0.0,0.0,2.0,0.0); return; }
   vFade = min(uNear.x > 0.0 ? smoothstep(uNear.x-uNear.y,uNear.x,dist)*2.0 : 2.0, smoothstep(uFar.x,uFar.x-0.5*uFar.y,dist)*2.0);
 #endif
   // Most trees of a chunk belong to another range or stand outside the picture.
@@ -300,8 +310,15 @@ void main(){
   float f0 = floor(a), fr = a-f0;
   float f1 = mod(f0+1.0,AZ);
   float hh = 0.5*(H*ce+2.0*R*se)*1.03+0.01*H, hw = R*1.08;
-  vec3 rel = base+vec3(0.0,H*0.5,0.0)+right*(aCorner.x*hw)+up*(aCorner.y*hh);
-  vec2 st = aCorner*0.5+0.5;
+  vec2 corner = aCorner;
+#ifndef FAR
+  vec2 taper = uTaper[variant*${ELEVATIONS.length}+row];
+  if (aCorner.y < 0.0 && iInner > 0.5)
+    corner.y += smoothstep(uInner,1.3*uInner,dist)*smoothstep(0.5,0.25,abs(elev));
+  corner.x *= mix(taper.x,taper.y,0.5+0.5*corner.y);
+#endif
+  vec3 rel = base+vec3(0.0,H*0.5,0.0)+right*(corner.x*hw)+up*(corner.y*hh);
+  vec2 st = corner*0.5+0.5;
   vF0 = vec3((f0+st.x)/AZ, (float(row)+st.y)/EL, float(variant));
 #ifdef CASTER
   if (fr > 0.5) vF0.x = (f1+st.x)/AZ;
@@ -359,7 +376,7 @@ void main(){
   vec3 alb = c.rgb*c.rgb/max(c.a*c.a,0.02);
   alb *= mix(vec3(vYaw.z,vYaw.z*vYaw.w,vYaw.z),vec3(1.0),smoothstep(0.35,0.7,alb.g));
   float canopy = 0.55*(1.0-0.9*smoothstep(-0.30*vSun.z,0.12*vSun.z,vSun.y-vAbove));
-  outColor = vec4((alb*(vSunE*canopy+vAmb)*vAirT+vAirL)*a, a);
+  outColor = vec4(packHdr(alb*(vSunE*canopy+vAmb)*vAirT+vAirL)*a, a);
 #else
   vec4 c = texture(tCardC,vF0), n = texture(tCardN,vF0);
   if (vBlend > 0.01){ c = mix(c,texture(tCardC,vF1),vBlend); n = mix(n,texture(tCardN,vF1),vBlend); }
@@ -377,7 +394,7 @@ void main(){
   float canopy = (1.0-0.9*smoothstep(-0.30*vSun.z,0.12*vSun.z,vSun.y-vAbove))*mix(0.38,0.95,ao*ao);
   vec3 crown = normalize(N+vec3(0.0,0.2,0.0));
   vec3 Lo = lightTree(alb, snow, N, crown, ao, vSun.x*canopy*vSun.w, uCam.y, vSvf, vSun.x);
-  outColor = vec4(Lo*vAirT+vAirL, clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
+  outColor = vec4(packHdr(Lo*vAirT+vAirL), clamp(a,0.0,1.0)*clamp(vFade,0.0,1.0));
 #endif
 }`;
 
@@ -441,7 +458,7 @@ export interface TreeTextures {
 type U = Record<string, IUniform>;
 
 export function meshMaterial(u: U): RawShaderMaterial {
-  return new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: MESH_VERT, fragmentShader: MESH_FRAG, side: DoubleSide, alphaToCoverage: true });
+  return new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: MESH_VERT, fragmentShader: MESH_FRAG, side: DoubleSide, alphaToCoverage: true, defines: leanDefines() });
 }
 export function meshCaster(u: U): RawShaderMaterial {
   const m = new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: MESH_VERT, fragmentShader: CASTER_FRAG, side: DoubleSide, colorWrite: false, defines: { CASTER: 1 } });
@@ -449,7 +466,7 @@ export function meshCaster(u: U): RawShaderMaterial {
   return m;
 }
 export function cardMaterial(u: U): RawShaderMaterial {
-  return new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: DoubleSide, alphaToCoverage: true });
+  return new RawShaderMaterial({ glslVersion: GLSL3, uniforms: u, vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: DoubleSide, alphaToCoverage: true, defines: leanDefines() });
 }
 /** Crowns narrower than a few pixels: true coverage instead of the few steps of the sample mask. */
 export function farCardMaterial(u: U): RawShaderMaterial {

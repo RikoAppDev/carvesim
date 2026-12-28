@@ -1,5 +1,7 @@
 import { isPacked, openGrid, unpackBand, type GridShape, type Steps } from '../core/pack';
+import { sliced } from '../core/slices';
 import type { Resort, ResortMeta } from '../core/types';
+import { ByteGrid, HeightGrid } from './grids';
 
 /** Raster decoding for docs/DATA-FORMAT.md. Runs in the browser and in Node. */
 
@@ -86,40 +88,54 @@ export function unpackJob(j: BandJob): Float32Array | Uint8Array {
 
 type Unpack = (job: BandJob) => Promise<Float32Array | Uint8Array> | Float32Array | Uint8Array;
 
-async function grid<T extends Float32Array | Uint8Array>(buf: ArrayBuffer, shape: GridShape, out: T, mask: Uint8Array | null, unpack: Unpack): Promise<T> {
+/** Unpacks the bands of a grid; `put` takes them as they come. */
+async function grid(buf: ArrayBuffer, shape: GridShape, metres: boolean, mask: Uint8Array | null, unpack: Unpack, put: (row: number, band: Float32Array | Uint8Array) => void): Promise<void> {
   const g = openGrid(new Uint8Array(buf));
   if (g.cols !== shape.cols || g.rows !== shape.rows) throw new Error(`grid is ${g.cols} x ${g.rows}, expected ${shape.cols} x ${shape.rows}`);
-  const metres = out instanceof Float32Array;
   await Promise.all(
     g.bands.map(async (b) => {
       const at = b.row * g.cols;
       const rows = mask?.subarray(at, at + b.rows * g.cols) ?? null;
-      out.set(await unpack({ data: b.data, shape: { cols: g.cols, rows: b.rows }, steps: g.steps, mask: rows, filled: g.filled, metres }), at);
+      put(b.row, await unpack({ data: b.data, shape: { cols: g.cols, rows: b.rows }, steps: g.steps, mask: rows, filled: g.filled, metres }));
     }),
   );
-  return out;
 }
 
 /** Files may still be on their way; each grid is unpacked as soon as what it needs is there. */
 export async function decodeResort(meta: ResortMeta, files: Record<ResortFile, ArrayBuffer | Promise<ArrayBuffer>>, unpack: Unpack = unpackJob): Promise<Resort> {
-  const heights = async (f: ResortFile, g: GridShape, mask: Promise<Uint8Array> | null) => {
-    const buf = await files[f];
-    if (!isPacked(new Uint8Array(buf, 0, 4))) return unpackHeights(await gunzip(buf), g.cols, g.rows);
-    return grid(buf, g, new Float32Array(g.cols * g.rows), await mask, unpack);
-  };
   const c = meta.core;
+  const near = async () => {
+    const buf = await files['core.bin'];
+    if (!isPacked(new Uint8Array(buf, 0, 4))) return new HeightGrid(c, unpackHeights(await gunzip(buf), c.cols, c.rows));
+    const mask = await dist;
+    const out = new HeightGrid(c);
+    await grid(buf, c, true, mask, unpack, (row, band) => out.put(row, band as Float32Array));
+    await sliced(out.sealing());
+    return out;
+  };
+  const horizon = async () => {
+    const buf = await files['far.bin'];
+    const g = meta.far;
+    if (!isPacked(new Uint8Array(buf, 0, 4))) return unpackHeights(await gunzip(buf), g.cols, g.rows);
+    const out = new Float32Array(g.cols * g.rows);
+    await grid(buf, g, true, null, unpack, (row, band) => out.set(band, row * g.cols));
+    return out;
+  };
   const bytes = async (f: ResortFile) => {
     const buf = await files[f];
     if (!isPacked(new Uint8Array(buf, 0, 4))) return unpackBytes(await gunzip(buf), c.cols, c.rows);
-    return grid(buf, c, new Uint8Array(c.cols * c.rows), null, unpack);
+    const out = new Uint8Array(c.cols * c.rows);
+    await grid(buf, c, false, null, unpack, (row, band) => out.set(band, row * c.cols));
+    return out;
   };
+  const compact = async (from: Promise<Uint8Array>) => sliced(ByteGrid.make(c, await from));
   const dist = bytes('pistedist.bin');
   const [core, far, pisteDist, pisteDir, canopy, trees] = await Promise.all([
-    heights('core.bin', c, dist),
-    heights('far.bin', meta.far, null),
-    dist,
-    bytes('pistedir.bin'),
-    bytes('canopy.bin'),
+    near(),
+    horizon(),
+    compact(dist),
+    compact(bytes('pistedir.bin')),
+    compact(bytes('canopy.bin')),
     (async () => unpackTrees(await gunzip(await files['trees.bin']), meta))(),
   ]);
   return { meta, rasters: { core, far, pisteDist, pisteDir, canopy, trees } };

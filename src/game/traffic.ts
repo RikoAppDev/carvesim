@@ -8,6 +8,9 @@ import { Seated } from './seated';
 
 const NEAR = 70;
 const FAR = 420;
+/** Distances up to which others are moved in every picture and in every second one, m; `SMALL` on a phone, where a step of theirs stays below a pixel. */
+const STEPS_FULL = [120, 260] as const;
+const STEPS_SMALL = [60, 150] as const;
 /** Gap and relative speed from which two skiers have come too close, m and m/s. */
 export const CLOSE = 1.5;
 export const FAST = 20 / 3.6;
@@ -118,11 +121,25 @@ export class Traffic {
     meta: ResortMeta,
     private readonly terrain: Ground,
     private readonly obstacles: Obstacles,
-    private readonly max: number,
+    private max: number,
     markers: Site['markers'] = null,
+    private readonly small = false,
   ) {
     this.pistes = meta.pistes.filter((p) => p.groomed && p.line.length >= 40);
     this.site = { obstacles, markers, height: (x, z) => terrain.height(x, z) };
+  }
+
+  /** Changes how many there are: new ones come down the runs, those who are too many leave where nobody looks. */
+  limit(n: number): void {
+    this.max = n;
+  }
+
+  /** Too many, and out of the player's sight or far away. */
+  private leaves(a: Agent, d: number, player: SkierState): boolean {
+    if (this.agents.length <= this.max || d < NEAR) return false;
+    if (d > 300) return true;
+    const s = a.state.com;
+    return (s.x - player.com.x) * Math.sin(player.heading) - (s.z - player.com.z) * Math.cos(player.heading) < 0;
   }
 
   private rand(): number {
@@ -255,13 +272,19 @@ export class Traffic {
     }
     const px = player.com.x;
     const pz = player.com.z;
+    const [near, mid] = this.small ? STEPS_SMALL : STEPS_FULL;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
       const s = a.state;
       const d = Math.hypot(s.com.x - px, s.com.z - pz);
+      if (!a.kept && this.leaves(a, d, player)) {
+        this.agents.splice(i, 1);
+        this.states.splice(i--, 1);
+        continue;
+      }
       a.acc += dt;
       a.quiet -= dt;
-      const every = d < 120 ? 1 : d < 260 ? 2 : 4;
+      const every = d < near ? 1 : d < mid ? 2 : 4;
       if ((this.frame + i) % every !== 0) continue;
       const step = a.acc;
       a.acc = 0;
@@ -555,7 +578,7 @@ export class Traffic {
       const stops = k === -1 || k >= TURNS.length - 3;
       let c = k === -2 ? free : this.cost(s, steer * most, stops ? BRAKING : 0);
       c += 0.15 * Math.abs(steer - want) + (stops ? 0.12 : 0);
-      if (inside && this.leaves(s)) c += 0.3;
+      if (inside && this.strays(s)) c += 0.3;
       if (a.busy) c += steer * a.dodge < 0 ? 0.6 : 0.2 * Math.abs(steer - a.dodge);
       if (c >= best) continue;
       best = c;
@@ -622,7 +645,7 @@ export class Traffic {
   }
 
   /** The way that was tried last ends beside the piste. */
-  private leaves(s: SkierState): boolean {
+  private strays(s: SkierState): boolean {
     const { mine } = this;
     return this.terrain.terrain.pisteDistance(s.com.x + mine[STEPS * 2 - 2], s.com.z + mine[STEPS * 2 - 1]) < 0.5;
   }

@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Camera, Material, Matrix4, Mesh, Object3D, Group, Vector3, type WebGLRenderer } from 'three';
+import { finish, type Work } from '../core/slices';
 import type { Lift, LiftType, QualityLevel, Resort, SkierState, V3 } from '../core/types';
 import type { Terrain } from '../world/terrain';
 import { Geo, MATS } from '../props/kit/geo';
@@ -30,7 +31,7 @@ import {
 export type { LiftCue, LiftRide, LiftSay } from './ride';
 export { stationZones, inZone, type StationZone } from './layout';
 
-const QSCALE: Record<QualityLevel, number> = { low: 0.5, medium: 0.75, high: 1, ultra: 1.4 };
+const QSCALE: Record<QualityLevel, number> = { mobile: 0.4, low: 0.5, medium: 0.75, high: 1, ultra: 1.4 };
 const PAINTS = [0xb3261e, 0x1f5fa8, 0xe0a100, 0x2f3437, 0xd9dcdd, 0x1f7a4d, 0xc9541a, 0x5a6b78];
 
 const lin = (c: number) => Math.pow(c / 255, 2.2);
@@ -129,13 +130,15 @@ export class LiftSystem {
   readonly stats = { ms: 0, buildMs: 0, people: 0 };
   readonly lifts: Moving[] = [];
   /** Towers, guides, station columns, hall walls, cabins and masts as drawn: x, z, radius. */
-  readonly solids: Float32Array;
+  solids!: Float32Array;
+  /** Builds everything; done already unless the caller wanted to do it `later`, in slices. */
+  readonly raising: Work;
   /** Way from the top of every lift to a piste; filled in the first seconds, nearest lifts first, or when boarding. */
   readonly exits: ExitPath[] = [];
   private planner: ExitPlanner | null = null;
   private plan: { index: number; work: Generator<void, ExitPath> } | null = null;
   private readonly circles: number[] = [];
-  private readonly site: SiteCost;
+  private site!: SiteCost;
   private readonly root = new Group();
   private readonly view: View;
   private readonly solid: Material;
@@ -153,7 +156,7 @@ export class LiftSystem {
   say: (key: LiftSay) => void = () => {};
   /** The player while he stands on his own feet, otherwise null. */
   player: SkierState | null = null;
-  private readonly me: Person;
+  private me!: Person;
   private readonly eye = { x: 0, z: 0, fx: 0, fz: -1, on: false };
   private demand = 0;
   private arms: Lods | null = null;
@@ -177,9 +180,8 @@ export class LiftSystem {
     parent: Object3D,
     private readonly resort: Resort,
     private readonly terrain: Terrain,
-    private readonly opts: { patch?: Patch; quality: QualityLevel },
+    private readonly opts: { patch?: Patch; quality: QualityLevel; later?: boolean },
   ) {
-    const t0 = performance.now();
     this.ready = loadKit();
     this.view = new View(QSCALE[opts.quality]);
     this.root.name = 'lifts';
@@ -188,25 +190,46 @@ export class LiftSystem {
     this.solid = solidMaterial(opts.patch);
     this.glass = glassMaterial(opts.patch);
     this.zones = stationZones(resort);
+    this.raising = this.raise();
+    if (!opts.later) finish(this.raising);
+  }
+
+  private *raise(): Work {
+    const { resort, terrain, opts } = this;
+    const t0 = performance.now();
     this.site = siteCost(resort, terrain);
+    yield;
     const infra = new Geo(60000);
     const signs = new SignSheet(1024, 1024);
     const arm = this.pool('arm', [{ g: armNear(), to: 260, cap: 160 }]);
     const train = this.pool('sheaves', [{ g: sheaves(), to: 170, cap: 220 }]);
     const steps = this.pool('ladder', [{ g: ladder(), to: 75, cap: 160 }]);
     const ropes: number[][] = [];
-    resort.meta.lifts.forEach((l, i) => this.addLift(l, i, infra, ropes));
+    for (const [i, l] of resort.meta.lifts.entries()) {
+      yield;
+      this.addLift(l, i, infra, ropes);
+    }
     this.me = this.people.take('chair_lift', false, 1)!;
     for (const l of this.lifts) this.addQueue(l);
+    yield;
     this.level();
     for (const l of this.lifts) if (l.lift.type === 'magic_carpet') this.addCarpet(infra, l.lift);
-    for (const l of this.lifts) this.addTowers(l, infra, signs, arm, train, steps);
+    for (const l of this.lifts) {
+      yield;
+      this.addTowers(l, infra, signs, arm, train, steps);
+    }
+    yield;
     this.addStations(infra, signs);
-    for (const f of this.fills) this.mound(f);
+    for (const f of this.fills) {
+      yield;
+      this.mound(f);
+    }
     this.solids = new Float32Array(this.circles);
     for (const p of this.pools) p.finish();
+    yield;
     this.addMesh(infra.build(), this.solid, 'lift-structures', true);
     this.addRopes(ropes.concat(this.railWires));
+    yield;
     const sm = signs.material(opts.patch);
     this.statics.push(signs.mesh(sm, 'lift-signs'));
     this.root.add(this.statics[this.statics.length - 1]);
@@ -1102,6 +1125,8 @@ export class LiftSystem {
   update(dt: number, focus: V3, camera: Camera): void {
     const next = this.plan?.index ?? this.unplanned(focus.x, focus.z);
     if (next >= 0) this.planExit(next, 2);
+    // Its fields take 27 MB and are of no use once every lift has its way out.
+    else this.planner = null;
     const t0 = performance.now();
     this.time += dt;
     const v = this.view.set(camera);

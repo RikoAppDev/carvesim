@@ -29,10 +29,10 @@ describe('terrain surface', () => {
     }
   });
 
-  it('reproduces a plane exactly', () => {
+  it('reproduces a plane within the millimetre of its heights', () => {
     const p = new Terrain(makeSyntheticResort({ plane: true, slopeDeg: 20, groomedAll: true }));
     p.surface(10.3, -45.7, surf);
-    expect(surf.ny).toBeCloseTo(Math.cos((20 * Math.PI) / 180), 5);
+    expect(surf.ny).toBeCloseTo(Math.cos((20 * Math.PI) / 180), 4);
     expect(surf.h).toBeCloseTo(620 + 45.7 * Math.tan((20 * Math.PI) / 180), 2);
   });
 

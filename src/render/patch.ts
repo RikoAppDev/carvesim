@@ -1,5 +1,5 @@
 import { ShaderChunk, type IUniform, type Material, type Object3D } from 'three';
-import { COMMON_GLSL, SHADOW_GLSL, SHADOW_LAYER } from './shared';
+import { COMMON_GLSL, LEAN, SHADOW_GLSL, SHADOW_LAYER } from './shared';
 
 let shared: Record<string, IUniform> | null = null;
 
@@ -47,7 +47,7 @@ export function patchMaterial<T extends Material>(material: T, opts: PatchOption
        directLight.color = skSun;`,
     );
     shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', `${COMMON_GLSL}\n${SHADOW_GLSL}\n${BOUNCE_GLSL}\nvoid main() {`)
+      .replace('void main() {', `${LEAN.on ? '#define LEAN' : ''}\n${COMMON_GLSL}\n${SHADOW_GLSL}\n${BOUNCE_GLSL}\nvoid main() {`)
       .replace(
         '#include <lights_physical_fragment>',
         `vec3 skRel = -vViewPosition * mat3(viewMatrix);
@@ -86,10 +86,10 @@ export function patchMaterial<T extends Material>(material: T, opts: PatchOption
            #endif
          }`,
       )
-      .replace('#include <opaque_fragment>', `outgoingLight = aerial(sane(outgoingLight), skRel, 0.4+0.6*skVis);\n#include <opaque_fragment>`);
+      .replace('#include <opaque_fragment>', `outgoingLight = packHdr(aerial(sane(outgoingLight), skRel, 0.4+0.6*skVis));\n#include <opaque_fragment>`);
   };
   const key = material.customProgramCacheKey.bind(material);
-  material.customProgramCacheKey = () => `${key()}|world|${above}|${cover}`;
+  material.customProgramCacheKey = () => `${key()}|world|${LEAN.on}|${above}|${cover}`;
   return material;
 }
 

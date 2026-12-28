@@ -96,7 +96,7 @@ export class TouchLayer {
   private jumper = -1;
 
   constructor(
-    private readonly view: HTMLElement,
+    private view: HTMLElement,
     private readonly state: TouchState,
     private readonly host: TouchHost,
   ) {
@@ -256,9 +256,11 @@ export class TouchLayer {
 
   /* ------------------------------------------------------------- fingers */
 
-  private bind(): void {
-    const v = this.view;
+  /** Listens to the canvas the game is drawn on: it gets a new one when the browser does not give the old one back. */
+  on(v: HTMLElement): void {
     const s = this.state;
+    this.view = v;
+    s.release();
     v.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' || !this.host.live()) return;
       this.show(true);
@@ -270,12 +272,21 @@ export class TouchLayer {
     v.addEventListener('pointerup', end);
     v.addEventListener('pointercancel', end);
     v.addEventListener('lostpointercapture', end);
-    /* No magnifier, no selection, no zoom by a double tap, no going back by a swipe from the edge while skiing. */
+    this.calm(v);
+  }
+
+  /** No magnifier, no selection, no zoom by a double tap, no going back by a swipe from the edge while skiing. */
+  private calm(el: HTMLElement): void {
     const own = (e: Event) => {
       if (e.cancelable && this.host.live()) e.preventDefault();
     };
-    for (const el of [v, this.el]) for (const type of ['touchstart', 'touchmove', 'touchend']) el.addEventListener(type, own, { passive: false });
-    for (const el of [v, this.el]) el.addEventListener('contextmenu', (e) => e.preventDefault());
+    for (const type of ['touchstart', 'touchmove', 'touchend']) el.addEventListener(type, own, { passive: false });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  private bind(): void {
+    const s = this.state;
+    this.calm(this.el);
     /* Browsers lose the end of a finger now and then; when none is left on the glass, none may steer. */
     const last = (e: TouchEvent) => {
       if (e.touches.length > 0) return;

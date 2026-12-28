@@ -81,6 +81,13 @@ export class AudioEngine {
     if (this.ctx!.state !== 'running') await this.start();
   }
 
+  /** Opens the sound output ahead, while the player waits anyway: it can take long to answer. */
+  prepare(): void {
+    if (this.ctx || !navigator.userActivation?.hasBeenActive) return;
+    this.build();
+    void this.ctx!.suspend();
+  }
+
   /** The run goes on. */
   resume(): Promise<void> {
     this.hushed = false;

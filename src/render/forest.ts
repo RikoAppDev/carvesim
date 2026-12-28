@@ -22,9 +22,11 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { fetchImage } from '../core/files';
+import { onlyOnCard, PICTURES } from '../core/pictures';
+import { finish, type Work } from '../core/slices';
 import type { Terrain } from '../world/terrain';
 import { cascadeLayer } from './csm';
-import { Pass } from './pass';
+import { Pass, ready } from './pass';
 import type { QualitySettings } from './quality';
 import type { Shared } from './shared';
 import type { WellSource } from './tracks';
@@ -57,18 +59,28 @@ export const TREE_FILES = ['textures/tree_c.webp', 'textures/tree_n.webp'] as co
 
 export async function loadTreeMaps(anisotropy: number): Promise<TreeMaps> {
   const one = async (file: string) => {
-    const t = new Texture(await fetchImage(file, { premultiplyAlpha: 'none' }));
+    const load = () => {
+      const size = 1024 * PICTURES.share;
+      return fetchImage(file, { premultiplyAlpha: 'none', ...(size < 1024 ? { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' } : {}) });
+    };
+    const t = new Texture(await load());
     t.minFilter = LinearMipmapLinearFilter;
     t.magFilter = LinearFilter;
     t.generateMipmaps = true;
     t.flipY = false;
     t.anisotropy = anisotropy;
-    t.needsUpdate = true;
-    return t;
+    return onlyOnCard(t, async () => {
+      t.image = await load();
+    });
   };
   const [color, normal] = await Promise.all(TREE_FILES.map(one));
   return { color, normal };
 }
+
+/** Draws of the cards by distance. */
+const RINGS = 3;
+/** Added to the packed code of a tree that stands inside a stand. */
+const INNER = 2 ** 21;
 
 /**
  * The forest: real branch geometry near the viewer in two levels of detail, beyond that cards showing one of 36
@@ -88,7 +100,7 @@ export class Forest {
   private readonly near: Lod[] = [];
   private readonly mid: Lod[] = [];
   private readonly cast: Lod[] = [];
-  private readonly chunks: { near: Mesh; far: Mesh; sphere: Sphere }[] = [];
+  private readonly chunks: { near: { mesh: Mesh; from: number; to: number }[]; far: Mesh; sphere: Sphere }[] = [];
   private readonly shape = TREES.map(() => new Vector2(1, 0.2));
   /** Trees that somebody rides into: foot (x, z) and present push of the boughs, m. */
   private readonly knocks = Array.from({ length: KNOCKS }, () => new Vector4());
@@ -99,6 +111,7 @@ export class Forest {
   private sheetN!: WebGLArrayRenderTarget;
   private castX = NaN;
   private castZ = NaN;
+  private readonly taper = Array.from({ length: TREES.length * ELEVATIONS.length }, () => new Vector2(1, 1));
   private readonly tNear: number;
   private readonly tMid: number;
 
@@ -118,20 +131,28 @@ export class Forest {
       uFocus: { value: new Vector4() },
       uKnock: { value: this.knocks },
       uShape: { value: this.shape },
+      uTaper: { value: this.taper },
+      uInner: { value: q.treeInner },
       uNear: { value: new Vector2(this.tMid, this.tMid * 0.16) },
       uKeep: { value: q.treeFar },
       tCardC: { value: null },
       tCardN: { value: null },
     };
+  }
+
+  /** Models of all kinds of trees and their pictures from all sides; before `plant`. */
+  *grow(): Work {
+    const { q, shape } = this;
     const reach = 13 * 1.42 + 24;
-    TREES.forEach((s, v) => {
+    for (const [v, s] of TREES.entries()) {
+      yield;
       const full = buildTree(s, 0);
       const simple = buildTree(s, 1);
       this.geometries.push(full, simple);
       let r = 0;
       const p = full.getAttribute('position');
       for (let i = 0; i < p.count; i++) r = Math.max(r, Math.hypot(p.getX(i), p.getZ(i)));
-      this.shape[v].set(1, r / s.size);
+      shape[v].set(1, r / s.size);
       const add = (g: BufferGeometry, max: number, range: Vector4, layer: number, caster: boolean): Lod => {
         const l = lodBuffer(g, max);
         const u = { ...this.uniforms, uSize: { value: s.size }, uRange: { value: range }, uCull: { value: new Vector2(reach + 60, 0) } };
@@ -149,12 +170,45 @@ export class Forest {
       this.near.push(add(full, 1024, new Vector4(0, this.tNear, 1, b0), 0, false));
       this.mid.push(add(simple, 6144, new Vector4(this.tNear, this.tMid, b0, b1), 0, false));
       this.cast.push(add(simple, 512, new Vector4(0, 1e6, 1, 1), cascadeLayer(0), true));
+    }
+    yield* this.bake();
+  }
+
+  /** The narrowest trapezoid around a tree from all sides that are baked: the corners beside a crown cost as much as the crown. */
+  private outline(v: number, size: number): void {
+    const p = this.geometries[v * 2].getAttribute('position');
+    const R = this.shape[v].y;
+    ELEVATIONS.forEach((deg, e) => {
+      const el = (deg * Math.PI) / 180;
+      const hh = 0.5 * (Math.cos(el) + 2 * R * Math.sin(el)) * 1.03 + 0.01;
+      // Widest point in each of 32 strips from the foot to the top.
+      const wide = new Float32Array(32);
+      for (let a = 0; a < AZIMUTHS; a++) {
+        const cx = Math.cos((a / AZIMUTHS) * 2 * Math.PI);
+        const cz = Math.sin((a / AZIMUTHS) * 2 * Math.PI);
+        for (let i = 0; i < p.count; i++) {
+          const x = p.getX(i) / size;
+          const z = p.getZ(i) / size;
+          const y = (p.getY(i) / size - 0.5) * Math.cos(el) - (x * cx + z * cz) * Math.sin(el);
+          const k = Math.min(31, Math.max(0, Math.floor((y / hh + 1) * 16)));
+          wide[k] = Math.max(wide[k], Math.abs(x * cz - z * cx) / (R * 1.08) + 0.06);
+        }
+      }
+      const best = this.taper[v * ELEVATIONS.length + e].set(1, 1);
+      for (let top = 0.1; top <= 1; top += 0.02) {
+        let foot = 0;
+        wide.forEach((w, k) => {
+          if (w === 0) return;
+          // A strip counts at both of its ends; the last one ends at the top itself.
+          for (const t of [k / 32, (k + 1) / 32]) foot = Math.max(foot, t < 1 ? (w - top * t) / (1 - t) : w > top ? 9 : 0);
+        });
+        if (foot <= 1 && foot + top < best.x + best.y) best.set(foot, top);
+      }
     });
-    this.bake();
   }
 
   /** Renders every tree from all sides into the card sheets. */
-  private bake(): void {
+  private *bake(): Work {
     const r = this.renderer;
     const fh = this.q.impostor;
     const fw = fh / 2;
@@ -192,10 +246,13 @@ export class Forest {
       }`,
       { tBig: { value: null } },
     );
+    yield Promise.all([r.compileAsync(scene, cam), ready(r, [down])]);
     const right = new Vector3();
     const up = new Vector3();
-    TREES.forEach((s, v) => {
+    for (const [v, s] of TREES.entries()) {
       mesh.geometry = this.geometries[v * 2];
+      this.outline(v, s.size);
+      yield;
       u.uSize.value = s.size;
       const R = this.shape[v].y;
       r.setRenderTarget(big);
@@ -229,7 +286,8 @@ export class Forest {
         down.uniforms.tBig.value = big.textures[k];
         down.render(r, t, v);
       }
-    });
+      yield;
+    }
     this.uniforms.tCardC.value = this.sheetC.texture;
     this.uniforms.tCardN.value = this.sheetN.texture;
     big.dispose();
@@ -239,6 +297,10 @@ export class Forest {
 
   /** Places the trees of a resort: x, z, height, seed per tree. */
   setTrees(src: Float32Array, terrain: Terrain, baseAltitude: number, x0: number, z0: number, extent: number): void {
+    finish(this.plant(src, terrain, baseAltitude, x0, z0, extent));
+  }
+
+  *plant(src: Float32Array, terrain: Terrain, baseAltitude: number, x0: number, z0: number, extent: number): Work {
     const n = src.length / 4;
     this.count = n;
     this.x0 = x0;
@@ -255,6 +317,7 @@ export class Forest {
     const cursor = this.cells.slice();
     const t = (this.trees = new Float32Array(n * STRIDE));
     for (let i = 0; i < n; i++) {
+      if (i % 2000 === 0) yield;
       const o = cursor[cellOf(i)]++ * STRIDE;
       const x = src[i * 4];
       const z = src[i * 4 + 1];
@@ -268,8 +331,38 @@ export class Forest {
       const v = treeVariant(a, x, z, h, baseAltitude + y);
       t[o + 4] = ((a >>> 20) & 63) + 64 * v + 512 * ((a >>> 7) & 63) + 32768 * ((a >>> 13) & 63);
     }
+    yield* this.findInner(terrain);
+    yield;
     this.makeChunks();
     this.castX = NaN;
+  }
+
+  /**
+   * Marks the trees that stand inside a stand: the canopy goes on for 26 m on every side, but for a gap or two. From
+   * some way off only the upper half of those can be seen.
+   */
+  private *findInner(terrain: Terrain): Work {
+    const t = this.trees;
+    const { core } = terrain.meta;
+    const { canopy } = terrain;
+    const around: number[] = [];
+    for (const r of [8, 17, 26])
+      for (let a = 0; a < 8; a++) {
+        const w = ((a + (r === 17 ? 0.5 : 0)) * Math.PI) / 4;
+        around.push(Math.round((r * Math.cos(w)) / core.cell), Math.round((r * Math.sin(w)) / core.cell));
+      }
+    const rim = Math.ceil(28 / core.cell);
+    for (let o = 0; o < t.length; o += STRIDE) {
+      if (o % (4000 * STRIDE) === 0) yield;
+      const i = Math.round((t[o] - core.x0) / core.cell);
+      const j = Math.round((t[o + 2] - core.z0) / core.cell);
+      if (i < rim || j < rim || i >= core.cols - rim || j >= core.rows - rim) continue;
+      // The grid holds the mean height of the crowns, about two thirds of the trees, in quarters of a metre.
+      const need = 1.6 * t[o + 3];
+      let gaps = 0;
+      for (let k = 0; k < around.length && gaps <= 3; k += 2) if (canopy.at(i + around[k], j + around[k + 1]) < need) gaps++;
+      if (gaps <= 3) t[o + 4] += INNER;
+    }
   }
 
   /**
@@ -316,10 +409,16 @@ export class Forest {
   private makeChunks(): void {
     const corner = new BufferAttribute(new Int8Array([-1, -1, 1, -1, 1, 1, -1, 1]), 2);
     const index = new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
-    const show = cardMaterial(this.uniforms);
+    const first = this.tMid * 0.84;
+    const step = (CARD_FAR / first) ** (1 / RINGS);
+    const rings = Array.from({ length: RINGS }, (_, k) => {
+      const from = k === 0 ? 0 : first * step ** k;
+      const to = k === RINGS - 1 ? CARD_FAR + 1 : first * step ** (k + 1);
+      return { from, to, show: cardMaterial({ ...this.uniforms, uRing: { value: new Vector2(from, to) } }) };
+    });
     const cast = cardCaster(this.uniforms);
     const blend = farCardMaterial(this.uniforms);
-    this.materials.push(show, cast, blend);
+    this.materials.push(...rings.map((q) => q.show), cast, blend);
     const size = Math.ceil(this.cols / CHUNKS);
     const t = this.trees;
     for (let cj = 0; cj < CHUNKS; cj++)
@@ -351,15 +450,18 @@ export class Forest {
           Math.hypot(w * 0.71 + 6, (hi - lo) / 2),
         );
         this.geometries.push(g);
-        const mesh = new Mesh(g, show);
-        mesh.renderOrder = 6;
+        const near = rings.map(({ from, to, show }, k) => {
+          const mesh = new Mesh(g, show);
+          mesh.renderOrder = 6 + k / RINGS;
+          return { mesh, from, to };
+        });
         const caster = new Mesh(g, cast);
         caster.layers.set(cascadeLayer(1));
         caster.layers.enable(cascadeLayer(2));
         const far = new Mesh(g, blend);
         far.renderOrder = 7;
-        this.chunks.push({ near: mesh, far, sphere: g.boundingSphere });
-        this.meshes.push(mesh, far, caster);
+        this.chunks.push({ near, far, sphere: g.boundingSphere });
+        this.meshes.push(...near.map((q) => q.mesh), far, caster);
       }
   }
 
@@ -368,7 +470,7 @@ export class Forest {
     if (this.count === 0) return;
     for (const c of this.chunks) {
       const d = Math.hypot(c.sphere.center.x - camX, c.sphere.center.z - camZ);
-      c.near.visible = d - c.sphere.radius < CARD_FAR;
+      for (const q of c.near) q.mesh.visible = d - c.sphere.radius < q.to && d + c.sphere.radius > q.from;
       c.far.visible = d + c.sphere.radius > CARD_FAR - CARD_BLEND;
     }
     for (const l of this.near) l.count = 0;

@@ -131,7 +131,7 @@ export class Sky {
             L += sunIrradiance(uCam.y)*disc*60.0*(1.0-uCloud.z);
           }
           if (uSunDir.y < -0.1 && d.y > 0.0) L += stars(d)*smoothstep(-0.1,-0.2,uSunDir.y)*smoothstep(0.0,0.2,d.y)*(1.0-uCloud.z);
-          outColor = vec4(L,1.0);
+          outColor = vec4(packHdr(L),1.0);
         }`,
       depthWrite: false,
     });

@@ -61,7 +61,12 @@ export async function fetchJson<T>(path: string, rank?: number): Promise<T> {
   return JSON.parse(new TextDecoder().decode(await files.get(path, rank))) as T;
 }
 
+/** Pictures as they came, some megabytes: whoever loses the unpacked ones gets them back without a connection. */
+const pictures = new Map<string, Blob>();
+
 /** A picture with the values it has in the file, without conversion for the screen. */
 export async function fetchImage(path: string, options?: ImageBitmapOptions, rank?: number): Promise<ImageBitmap> {
-  return createImageBitmap(new Blob([await files.get(path, rank)]), { colorSpaceConversion: 'none', ...options });
+  const blob = pictures.get(path) ?? new Blob([await files.get(path, rank)]);
+  pictures.set(path, blob);
+  return createImageBitmap(blob, { colorSpaceConversion: 'none', ...options });
 }
