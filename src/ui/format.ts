@@ -39,6 +39,13 @@ export function formatDelta(d: number, lang: Lang): string {
   return sign + (lang === 'sk' ? body.replace('.', ',') : body);
 }
 
+/** Place in a ranking: `3rd` (en) or `3.` (sk). */
+export function ordinal(n: number, lang: Lang): string {
+  if (lang === 'sk') return `${n}.`;
+  const tens = n % 100;
+  return n + (tens > 10 && tens < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'));
+}
+
 export function num(n: number, digits: number, lang: Lang): string {
   const v = Math.abs(n).toFixed(digits);
   const [a, b] = v.split('.');

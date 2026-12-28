@@ -1,4 +1,6 @@
-import type { BodyPose, Environment, QualityLevel, ResortId, ResortMeta, SkierState } from './types';
+import type { Entry, Standing } from '../game/conduct';
+import type { TouchMove } from '../game/touch';
+import type { BodyPose, Environment, LiftType, QualityLevel, ResortId, ResortMeta, SkierState } from './types';
 
 export type GameMode = 'free' | 'race' | 'school';
 export type SkiType = 'allmountain' | 'slalom' | 'giant' | 'downhill' | 'freeride';
@@ -117,6 +119,11 @@ export interface UIHandlers {
   /** Free skiing: jump to a spawn, a lift bottom or a lift top picked on the map. */
   onTeleport(x: number, z: number): void;
   onSkipLift(): void;
+  /** What can be done where the player is, for the pause, and one of these things. */
+  offers(): readonly TouchMove[];
+  onOffer(m: TouchMove): void;
+  /** What the piste patrol has written down today; null where nobody watches. */
+  conduct(): { standing: Standing; entries: readonly Entry[] } | null;
   /** After a hard hit: the patrol brings the player to the bottom station of a lift. */
   onTakenDown(): void;
   onSound(name: 'click' | 'beep'): void;
@@ -134,8 +141,8 @@ export interface RaceView {
   time: number;
   gate: number;
   gates: number;
-  /** Last split: difference to the best run, s. */
-  split: { index: number; delta: number } | null;
+  /** Last split: difference to the best run, s, and the place it would be. */
+  split: { index: number; delta: number; place?: number } | null;
   position: number;
   racers: number;
   section: string;
@@ -181,15 +188,19 @@ export interface HudData {
   race: RaceView | null;
   course: CourseView | null;
   lesson: LessonView | null;
-  lift: { name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | null; /** The player has to act at once. */ urgent: boolean } | null;
-  /** Key hint shown while something can be done here, already translated. */
+  lift: { type: LiftType; name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | null; /** On the lift, no longer in its queue. */ seated: boolean } | null;
+  /** Hint shown while something can be done here, already translated; keys stand in square brackets. */
   prompt: string | null;
+  /** The player has to do at once what the prompt says. */
+  urgent: boolean;
+  /** Another piste is near: here the player has to choose. */
+  junction: boolean;
   /** Way or line to follow, x, z pairs, drawn thin on the small map. */
   guide: number[] | null;
   tracker: TrackerView | null;
   /** Hints name the buttons of the pad instead of keys. */
   pad?: boolean;
-  /** Fingers steer: what can be done here has buttons of its own. */
+  /** Fingers steer: what can be done here has a button of its own. */
   touch?: boolean;
   fps: number;
   /** Other skiers as x, z pairs for the map. */

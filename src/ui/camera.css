@@ -369,89 +369,62 @@
 .far .toast:not(:last-child) {
   display: none;
 }
-.far .speed-main b {
+.far .meter-go b {
   font-size: 14vh;
 }
-.far .speed-main span,
-.far .hud-summary {
+.far .meter-go span {
   font-size: 4vh;
 }
-.far .speed-sub {
-  display: none;
+.far .meter-rest {
+  grid-template-columns: 5vh auto auto;
+  gap: 0 1vh;
+  font-size: 4vh;
 }
-/* The name of the run is read once, at its beginning. */
-.far .hud-sign {
-  gap: 1.6vh;
+.far .meter-rest b {
+  font-size: 7vh;
 }
-.far .hud-sign .disc {
-  width: 10vh;
-  height: 10vh;
-  font-size: 5.6vh;
+.far .slope-mark {
+  width: 5vh;
+  height: 5vh;
 }
-.far .hud-sign .disc-long {
-  font-size: 3.6vh;
+.far .meter-clock {
+  font-size: 9vh;
 }
-.far .sign-name {
-  font-size: var(--far);
-  font-stretch: 78%;
-  letter-spacing: -0.01em;
-}
-.far .race-clock {
-  font-size: 11vh;
-}
-.far .race-facts {
-  font-size: var(--far);
-  font-stretch: 78%;
-  font-weight: 700;
-}
-.far .race-section {
-  display: none;
-}
-.far .race-facts > span:not(:last-child) {
-  margin-right: 1vh;
-}
-.far .race-split,
-.far .race-missed,
-.far .race-split b {
-  font-size: var(--far);
-  font-stretch: 80%;
-}
-.far .hud-tl {
-  width: 70vw;
+.far .hud-gap {
+  bottom: calc(var(--y2) + 25vh);
+  height: 7vh;
+  font-size: 5vh;
 }
 .far .hud .hud-count {
-  height: 48vh;
-  inset: 12vh 0 auto;
-  font-size: 48vh;
+  font-size: 24vh;
 }
-.far .hud-message strong {
-  font-size: 14vh;
+.far .hud-ride {
+  width: 40vh;
 }
-.far .hud-message span {
+/* One sentence at a time, large enough for three metres. */
+.far .hud-notice {
+  max-width: 92vw;
+  gap: 2vh;
+  padding: 1.2vh 2.4vh;
   font-size: var(--far);
-}
-.far .hud-bc {
-  left: 26vw;
-  right: 24vw;
-  height: 50vh;
-}
-.far .hud-prompt,
-.far .hud-prompt.urgent,
-.far .hud-coach {
-  font-size: var(--far);
-  font-weight: 780;
+  font-weight: 750;
   font-stretch: 80%;
-  line-height: 1.02;
-  text-align: center;
-  text-wrap: balance;
+  line-height: 1.04;
 }
-.far .hud-prompt {
-  flex-wrap: nowrap;
-  gap: 1.6vh;
-  text-align: left;
+.far .hud-notice p {
+  gap: 1vh 2vh;
 }
-.far .hud-prompt .hand,
-.far .hud-lift .hand {
+.far .hud-notice > .ico,
+.far .hud-notice .disc {
+  width: 9vh;
+  height: 9vh;
+  padding: 1vh;
+  font-size: 5vh;
+}
+.far .hud-notice .disc-long {
+  font-size: 3.4vh;
+}
+.far .hud-notice .hand {
   flex: none;
   width: 11vh;
   height: 11vh;
@@ -461,63 +434,17 @@
   color: var(--ink);
   box-shadow: 0 0 0 0.5vh var(--white);
 }
-.far .hud-prompt.over {
-  bottom: 25vh !important;
-}
-.far .hud-prompt.over:not(.away) ~ .hud-lift .ride-text {
+.ui:has(.stage[data-act='play'] .st-say p:not(:empty)) .hud-notice {
   visibility: hidden;
 }
-/* One sentence at a time. */
-.ui:has(.stage[data-act='play'] .st-say p:not(:empty)) .hud-coach {
-  visibility: hidden;
-}
-.far .hud-lift .plate {
-  min-height: 12vh;
-  gap: 1.6vh;
-  font-size: var(--far);
-  font-weight: 750;
-  font-stretch: 78%;
-}
-.far .ride-text span {
-  font-size: var(--far);
-  font-weight: 750;
-}
-.far .ride-text b {
-  display: none;
-}
-/* Of a lesson the step being practised and the advice of the coach stay. */
-.far .hud-lesson {
-  width: 66vw;
-  padding: 1.6vh 2.4vh;
-}
-.far .hud-lesson :is(h2, p, li:not(.now)) {
-  display: none;
-}
-.far .hud-lesson li {
-  font-size: var(--far);
-  font-weight: 700;
-  font-stretch: 78%;
-  line-height: 1.04;
-}
-.far .hud-lesson .ico {
-  width: 6vh;
-  height: 6vh;
-}
-.far .hud-coach .ico {
-  flex: none;
-  padding: 1vh;
-}
-.far .hud-tr {
+.far .hud-panel,
+.far .hud-map {
   display: none;
 }
 .far .hud-pip {
   width: 24vh;
   height: 18vh;
-  right: 0;
-  bottom: 0;
-}
-.far .hud-br .mini {
-  display: none;
+  right: var(--x2);
 }
 .far .curtain p {
   max-width: 92vw;

@@ -1,7 +1,7 @@
 import type { RaceCourse, ResortMeta } from '../core/types';
 import type { Trouble } from '../core/download';
 import { RESORTS } from '../core/files';
-import type { CameraMode, GameMode, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { CameraMode, GameMode, LessonView, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
 import { board, field, h, ico, plate, segmented, slider, toggle } from './dom';
 import { lessonDiagram, showsLoad } from './diagram';
 import { formatDelta, formatDistance, formatHeight, formatHour, formatSpeed, formatTemp, formatTime, intStr, num, type Lang } from './format';
@@ -12,10 +12,11 @@ import { LESSONS } from './lessons';
 import { disc, liftTargets, PisteMap, spawnPiste, spawnTargets, targetName, targetSub, type MapPlayer, type MapTarget } from './map';
 import { PRESETS, SKIS, WEATHERS, defaultSpawn, type Plan, type PresetId } from './plan';
 import { hosted, touchOnly } from './device';
+import { SIGNS } from './touch';
 import { fingerTable } from './touch-help';
 import { ProfileView, steepest, type SplitMark } from './profile';
 
-export type ScreenName = 'title' | 'plan' | 'conditions' | 'settings' | 'controls' | 'about' | 'tracker' | 'loading' | 'pause' | 'map' | 'results' | 'lessonDone' | 'dayOver' | 'hurt';
+export type ScreenName = 'title' | 'plan' | 'conditions' | 'settings' | 'controls' | 'about' | 'tracker' | 'loading' | 'pause' | 'map' | 'results' | 'lessonDone' | 'dayOver' | 'conduct' | 'hurt';
 
 export interface App {
   readonly settings: Settings;
@@ -28,7 +29,9 @@ export interface App {
   readonly playing: GameMode | null;
   readonly stars: number[];
   readonly player: MapPlayer | null;
-  readonly runStats: { distance: number; drop: number; top: number; time: number };
+  readonly runStats: { distance: number; drop: number; top: number; time: number; altitude: number; slope: number };
+  /** The lesson that is under way. */
+  readonly lesson: LessonView | null;
   /** The download has given up. */
   readonly trouble: Trouble | null;
   /** In front of the camera the practice of the moves comes before the run. */
@@ -593,7 +596,7 @@ function snowPit(fresh: number, hard: number, a: App): SVGSVGElement {
 
 /* ------------------------------------------------- settings, controls, about */
 
-function sheet(a: App, title: string, ...body: Node[]): HTMLElement {
+export function sheet(a: App, title: string, ...body: Node[]): HTMLElement {
   return h(
     'section',
     { class: 'screen sheet', 'aria-label': title },
@@ -845,6 +848,10 @@ export function pauseScreen(a: App): Screen {
   const l = lang(a);
   const u = a.settings.units;
   const s = a.runStats;
+  const { lesson } = a;
+  const offers = a.playing === null ? [] : a.handlers.offers();
+  const facts: [string, string][] = [[t('altitude'), formatHeight(s.altitude, u)], [t('slope_here'), `${intStr(s.slope)}°`]];
+  if (s.distance > 0) facts.unshift([t('distance'), formatDistance(s.distance, u, l)], [t('drop'), formatHeight(s.drop, u)], [t('time_col'), formatTime(s.time, l)], [t('top_speed'), formatSpeed(s.top, u, l, 0)]);
   return {
     el: h(
       'section',
@@ -854,25 +861,16 @@ export function pauseScreen(a: App): Screen {
       h(
         'div',
         { class: 'title-foot' },
+        offers.length ? h('div', { class: 'offers' }, ...offers.map((m) => plate(t(`tm_${m}`), SIGNS[m], () => a.handlers.onOffer(m)))) : null,
+        a.handlers.conduct() ? plate(t('rules'), 'warn', () => a.open('conduct')) : null,
         plate(t('settings'), 'sliders', () => a.open('settings')),
         plate(t('controls'), touchOnly() ? 'thumb' : 'keys', () => a.open('controls')),
         touchOnly() ? null : plate(t('webcam'), 'camera', () => a.open('tracker')),
         plate(t('about'), 'info', () => a.open('about')),
       ),
-      s.distance > 0
-        ? h(
-            'dl',
-            { class: 'run-stats' },
-            ...(
-              [
-                [t('distance'), formatDistance(s.distance, u, l)],
-                [t('drop'), formatHeight(s.drop, u)],
-                [t('time_col'), formatTime(s.time, l)],
-                [t('top_speed'), formatSpeed(s.top, u, l, 0)],
-              ] as const
-            ).flatMap(([k, v]) => [h('dt', { class: 'cased' }, cap(k)), h('dd', { class: 'cased' }, v)]),
-          )
-        : null,
+      lesson
+        ? h('ol', { class: 'run-steps' }, ...lesson.steps.map((x) => h('li', { class: x.done ? 'done' : '' }, ico(x.done ? 'check' : 'flag'), h('span', null, x.text))))
+        : h('dl', { class: 'run-stats' }, ...facts.flatMap(([k, v]) => [h('dt', { class: 'cased' }, cap(k)), h('dd', { class: 'cased' }, v)])),
     ),
   };
 }

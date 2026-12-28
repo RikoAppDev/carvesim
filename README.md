@@ -54,7 +54,9 @@ One thumb is enough with the phone upright. On its side the second thumb can tak
 | Brake; all the way down: stop across the slope | slide down |
 | Jump | hold and release the jump button, sliding on it steers |
 | Look around | drag in the upper part of the picture |
-| Lift, skis on and off, way to the run, wedge, map, view, restart | buttons that appear when they are of use |
+| Take a lift, get on and off, skip the ride, way to the run, skis on | one button in the place of the jump button, when it is of use |
+| Map | tap the small map |
+| Skis off, view, leave a queue, rules on the slope | in the pause |
 
 A laptop with a touch screen shows these controls from the first touch in the game until the next key. So far they were tested with simulated fingers in Chromium, in WebKit and in Safari of the iPhone simulator, not yet on real phones.
 

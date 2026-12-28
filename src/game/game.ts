@@ -49,7 +49,7 @@ import { Race, startOf } from './race';
 import { findSlope, School } from './school';
 import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
 import { Stage, type Playing, type Question } from './stage';
-import { newScene, setOff, touchPrompt, type TouchMove } from './touch';
+import { allMoves, newScene, setOff, touchPrompt, type TouchMove } from './touch';
 import { finishLane, keepRoom, stopBehind, Traffic } from './traffic';
 
 type Phase = 'title' | 'loading' | 'stage' | 'play' | 'paused' | 'results';
@@ -65,6 +65,9 @@ interface World {
   /** What bodies can touch. */
   site: Site;
 }
+
+/** Seconds of the way ahead in which another piste counts as near. */
+const AHEAD = 4;
 
 const RACERS = ['Matej Hron', 'Lukas Brandner', 'Jonas Aebi', 'Pietro Valle', 'Ondřej Sýkora', 'Henrik Moen', 'Théo Garnier'];
 
@@ -247,6 +250,7 @@ export class Game {
         this.rig.small = on;
         this.ui.touchUsed(on);
       },
+      hint: (s) => this.ui.teach(s),
     });
     this.ui.host(this.touch);
     this.tracker.onLost = () => {
@@ -291,6 +295,8 @@ export class Game {
       lesson: null,
       lift: null,
       prompt: null,
+      urgent: false,
+      junction: false,
       guide: null,
       tracker: null,
       fps: 0,
@@ -724,7 +730,7 @@ export class Game {
   private watch(w: World, player: SkierState): Patrol {
     return new Patrol({ meta: w.resort.meta, ground: w.ground, obstacles: w.obstacles, rescue: w.props.rescue }, this.traffic, player, {
       t: (k) => this.ui.t(k),
-      say: (text, tone) => this.ui.toast(text, tone),
+      say: (n) => this.ui.say(n),
       shout: () => this.audio.play('shout'),
       dress: (who, patrol) => this.crowd?.dress(who, patrol ? PATROL_OUTFIT : null),
       dayOver: (entries) => {
@@ -816,6 +822,8 @@ export class Game {
     const h = this.hud;
     const s = this.sim!.state;
     h.runTime = h.runDistance = h.runDrop = h.topSpeed = 0;
+    h.piste = null;
+    this.pisteTimer = 0;
     this.prev.x = s.com.x;
     this.prev.y = s.com.y;
     this.prev.z = s.com.z;
@@ -1207,9 +1215,11 @@ export class Game {
   private liftSays(key: LiftSay): void {
     if (this.phase !== 'play' || this.time - (this.said.get(key) ?? -9) < 4) return;
     this.said.set(key, this.time);
-    this.ui.toast(this.ui.t('say_' + key), key === 'push' || key === 'skis' || key === 'way' || key === 'missed' ? 'bad' : 'info');
+    const bad = key === 'push' || key === 'skis' || key === 'way' || key === 'missed';
+    this.ui.say({ key: `say_${key}`, text: this.ui.t(`say_${key}`), kind: bad ? 'rule' : 'info', tone: bad ? 'bad' : 'info' });
   }
   private readonly said = new Map<LiftSay, number>();
+  private readonly offered: TouchMove[] = [];
 
   /** Text for what to do on the lift now. */
   private liftPrompt(cue: LiftCue | null, type: LiftType): string | null {
@@ -1217,7 +1227,6 @@ export class Game {
     if (this.ui.settings.lifts === 'auto' && cue !== 'stopped') return null;
     const body = this.byCamera ? CAMERA_CUE[cue] : undefined;
     if (body) return this.ui.t(`cue_${body}_camera`);
-    // What has a button needs no words.
     if (this.input.usingTouch) for (const key of [`cue_${cue}_${type}_touch`, `cue_${cue}_touch`]) if (this.ui.t(key) !== key) return this.ui.t(key);
     const own = `cue_${cue}_${type}`;
     const text = this.ui.t(own);
@@ -1427,6 +1436,7 @@ export class Game {
       this.pisteTimer = 0.4;
       this.offer = '';
       h.piste = this.findPiste(s.com.x, s.com.z);
+      h.junction = this.mode === 'free' && h.piste !== null && this.nearJunction(s, h.piste);
       const near = !this.ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
       if (this.line.length && !this.nearLine(s.com.x, s.com.z)) this.line = [];
       h.prompt = this.ride
@@ -1438,23 +1448,27 @@ export class Game {
           : (this.foot?.prompt() ?? null);
       if (this.byBody) ({ text: h.prompt, act: this.offer } = handPrompt(h.prompt, !!this.foot?.active));
     }
-    if (this.ride) h.prompt = this.liftPrompt(this.ride.cue, this.ride.lift.type);
+    const cue = this.ride?.cue ?? null;
+    if (this.ride) h.prompt = this.liftPrompt(cue, this.ride.lift.type);
+    h.urgent = cue === 'now' || cue === 'letgo' || cue === 'doors';
     h.pad = this.input.usingGamepad;
     if (h.pad && h.prompt) h.prompt = padPrompt(h.prompt);
     h.touch = this.input.usingTouch;
-    if (h.touch) this.fingers(dt, h, s, w);
+    this.survey(dt, s, w);
+    if (h.touch) this.fingers(dt, h);
     else this.touch.show(false);
     h.guide = this.foot?.guide?.way.pts ?? (this.line.length ? this.line : null);
     h.race = this.race?.view ?? null;
     h.course = this.course;
     h.lesson = this.school?.view ?? null;
     if (this.ride) {
-      h.lift ??= { name: '', progress: 0, remaining: 0, skip: null, urgent: false };
+      h.lift ??= { type: 'chair_lift', name: '', progress: 0, remaining: 0, skip: null, seated: false };
+      h.lift.type = this.ride.lift.type;
       h.lift.name = this.ride.lift.name;
       h.lift.progress = this.ride.progress;
       h.lift.remaining = this.ride.remaining;
       h.lift.skip = !this.ride.canSkip ? null : this.ride.phase === 'ride' ? 'ride' : 'queue';
-      h.lift.urgent = this.ride.cue === 'now' || this.ride.cue === 'letgo';
+      h.lift.seated = this.ride.phase === 'ride';
     } else h.lift = null;
     h.tracker = this.ui.settings.control === 'camera' ? this.trackerView : null;
     h.fps = this.renderer.stats.fps;
@@ -1471,35 +1485,48 @@ export class Game {
     this.ui.updateHud(h);
   }
 
-  /** What the player can do here gets a button; the hints then need no keys. */
-  private fingers(dt: number, h: HudData, s: SkierState, w: World): void {
+  /** What the player can do where they are. */
+  private survey(dt: number, s: SkierState, w: World): void {
     const c = this.scene;
     const { ride, foot } = this;
     c.game = this.mode;
     c.mode = s.mode;
     c.speed = s.speed;
-    c.still = s.speed < 0.4 && s.mode !== 'crash' && s.mode !== 'air' ? c.still + dt : 0;
-    c.slow = s.speed < 6 && s.mode === 'ski' ? c.slow + dt : 0;
-    c.risen = s.mode === 'crash' ? 0 : c.risen + dt;
+    c.waiting = this.race?.phase === 'countdown' || (this.patrol?.prompt ?? null) !== null;
+    c.still = s.speed < 0.4 && s.mode !== 'crash' && s.mode !== 'air' && !c.waiting ? c.still + dt : 0;
     c.riding = ride !== null;
+    c.seated = ride?.phase === 'ride' ? c.seated + dt : 0;
     c.cue = ride?.cue ?? null;
     c.canSkip = ride?.canSkip ?? false;
     c.auto = this.ui.settings.lifts === 'auto' || this.mode === 'school';
     c.foot = foot?.doing ?? 'skis';
     c.plough = this.school !== null && this.school.view.index < 4;
-    c.waiting = this.race?.phase === 'countdown' || (this.patrol?.prompt ?? null) !== null;
-    let type: LiftType | null = ride?.lift.type ?? null;
-    if (this.pisteTimer === 0.4) {
-      const near = !ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
-      c.station = near !== null;
-      c.off = this.mode !== 'race' && w.terrain.pisteDistance(s.com.x, s.com.z) < -1;
-      this.stationType = near ? w.resort.meta.lifts[near.index].type : null;
-      /* The buttons say what the keys in these hints do. */
-      if (h.prompt?.includes('[E]') || h.prompt?.includes('F]')) h.prompt = foot?.doing === 'far' || foot?.doing === 'led' ? `[W] ${this.ui.t('foot_self')}` : null;
+    if (this.pisteTimer !== 0.4) return;
+    const near = !ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
+    c.station = near !== null;
+    c.off = this.mode !== 'race' && w.terrain.pisteDistance(s.com.x, s.com.z) < -1;
+    this.stationType = near ? w.resort.meta.lifts[near.index].type : null;
+  }
+
+  /** The one button says what is done next; hints name the way of the thumb and no keys. */
+  private fingers(dt: number, h: HudData): void {
+    const c = this.scene;
+    if (h.prompt?.includes('[') && (c.foot === 'led' || c.foot === 'far')) h.prompt = this.ui.t('foot_self_touch');
+    else if (h.prompt) h.prompt = touchPrompt(h.prompt);
+    this.touch.update(dt, c, c.cue, this.ride?.lift.type ?? this.stationType);
+  }
+
+  /** Another piste runs close by or comes in within the next seconds. */
+  private nearJunction(s: SkierState, here: NonNullable<HudData['piste']>): boolean {
+    const ax = s.com.x + s.vel.x * AHEAD;
+    const az = s.com.z + s.vel.z * AHEAD;
+    for (const p of this.world!.resort.meta.pistes) {
+      if (p.difficulty === 'freeride' || (p.name === here.name && (p.ref ?? '') === here.ref)) continue;
+      const l = p.line;
+      const r2 = (p.width * 0.5 + 25) ** 2;
+      for (let i = 0; i < l.length; i += 2) if ((l[i] - s.com.x) ** 2 + (l[i + 1] - s.com.z) ** 2 < r2 || (l[i] - ax) ** 2 + (l[i + 1] - az) ** 2 < r2) return true;
     }
-    type ??= this.stationType;
-    if (h.prompt) h.prompt = touchPrompt(h.prompt);
-    this.touch.update(dt, c, c.cue, type);
+    return false;
   }
 
   private nearLine(x: number, z: number): boolean {
@@ -1738,6 +1765,15 @@ export class Game {
       onPractice: (on) => this.stage.practise(on),
       onTeleport: (x, z) => this.teleport(x, z),
       onSkipLift: () => this.skipLift(),
+      offers: () => {
+        allMoves(this.scene, this.offered);
+        return this.offered;
+      },
+      onOffer: (m) => {
+        this.ui.resume();
+        this.move(m);
+      },
+      conduct: () => (this.patrol && this.ui.settings.rules ? this.patrol.conduct : null),
       onTakenDown: () => this.takeDown(),
       onBrowse: (id) => this.browse(id),
       weight: (id) => (this.world?.resort.meta.id === id ? 0 : weightOf(id, this.crowd !== null)),

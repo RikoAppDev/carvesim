@@ -3,21 +3,45 @@ import type { HurtReport } from '../core/ui';
 import { board, h, plate } from './dom';
 import { formatHeight, formatSpeed, num } from './format';
 import { translate } from './i18n';
-import type { App, Screen } from './screens';
+import { sheet, type App, type Screen } from './screens';
+
+const RULES = [1, 2, 3, 4, 5, 6, 9, 10] as const;
+
+type Say = (k: string) => string;
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function told(a: App, t: Say, e: Entry): string {
+  const speed = e.speed > 0 ? `, ${formatSpeed(e.speed, a.settings.units, a.settings.language, 0)}` : '';
+  const harm = e.what === 'collision' && e.harm !== 'none' ? `. ${t(`harm_${e.harm}`)}` : '';
+  return `${t(`did_${e.what}`)}${speed}${harm}`;
+}
+
+/** In the pause: how the player stands with the patrol, what happened today, and the rules in full. */
+export function conductScreen(a: App): Screen {
+  const t: Say = (k) => translate(k, a.settings.language);
+  const c = a.handlers.conduct();
+  const list = (c?.entries ?? []).slice(-6).reverse();
+  return {
+    el: sheet(
+      a,
+      t('rules'),
+      h('p', { class: 'lead' }, t(c?.standing === 'warned' ? 'warned' : c?.standing === 'withdrawn' ? 'conduct_withdrawn' : 'conduct_clear')),
+      ...(c?.standing === 'warned' ? [h('p', null, t('conduct_clears'))] : []),
+      ...(list.length
+        ? [h('h2', null, t('conduct_today')), h('ul', { class: 'conduct-list' }, ...list.map((e) => h('li', null, h('b', null, told(a, t, e)), h('span', null, `${t('rule')} ${e.rule}: ${t(`rule_${e.rule}_avoid`)}`))))]
+        : []),
+      h('h2', null, t('conduct_rules')),
+      h('ul', { class: 'conduct-list' }, ...RULES.map((r) => h('li', null, h('b', null, `${r}. ${capital(t(`rule_${r}`))}: ${t(`rule_${r}_note`)}`), h('span', null, t(`rule_${r}_avoid`))))),
+    ),
+  };
+}
 
 /** End of a day without a lift pass: what happened, which rule it was and how it is avoided. */
 export function dayOverScreen(a: App, entries: readonly Entry[]): Screen {
-  const l = a.settings.language;
-  const u = a.settings.units;
-  const t = (k: string): string => translate(k, l);
+  const t: Say = (k) => translate(k, a.settings.language);
   /* A note about standing is no reason to lose the pass; the last incidents are. */
   const list = entries.filter((e) => e.what !== 'blind').slice(-4);
   const rules = [...new Set(list.map((e) => e.rule))];
-  const told = (e: Entry): string => {
-    const speed = e.speed > 0 ? `, ${formatSpeed(e.speed, u, l, 0)}` : '';
-    const harm = e.what === 'collision' && e.harm !== 'none' ? `. ${t(`harm_${e.harm}`)}` : '';
-    return `${t(`did_${e.what}`)}${speed}${harm}`;
-  };
   return {
     el: h(
       'section',
@@ -28,7 +52,7 @@ export function dayOverScreen(a: App, entries: readonly Entry[]): Screen {
         h('h1', null, t('day_over')),
         h('p', null, t('day_over_text')),
         h('h2', null, t('what_happened')),
-        h('ol', null, ...list.map((e) => h('li', null, h('b', null, told(e)), h('span', null, `${t('rule')} ${e.rule}, ${t(`rule_${e.rule}`)}`)))),
+        h('ol', null, ...list.map((e) => h('li', null, h('b', null, told(a, t, e)), h('span', null, `${t('rule')} ${e.rule}, ${t(`rule_${e.rule}`)}`)))),
         h('h2', null, t('how_to_avoid')),
         h('ul', null, ...rules.map((r) => h('li', null, h('span', null, t(`rule_${r}_avoid`))))),
       ),

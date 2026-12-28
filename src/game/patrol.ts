@@ -10,10 +10,18 @@ import type { Agent, Traffic, TrafficEvents } from './traffic';
 
 export type Tone = 'info' | 'good' | 'bad';
 
+/** A word of the patrol. The same key is the same matter, which is not brought up again at once. */
+export interface Word {
+  key: string;
+  text: string;
+  kind: 'danger' | 'rule' | 'info';
+  tone: Tone;
+}
+
 /** What the rules on the slope need from the game. */
 export interface PatrolHost {
   t(key: string): string;
-  say(text: string, tone: Tone): void;
+  say(w: Word): void;
   shout(): void;
   /** Puts somebody into the red of the patrol, or back into their own clothes. */
   dress(who: SkierState, patrol: boolean): void;
@@ -136,15 +144,15 @@ export class Patrol {
       traffic.scare(agent, this.player);
       if (!mine) return;
       host.shout();
-      this.announce(conduct.record('near', v.rule, closing), host.t('bumped'), v.rule);
+      this.announce(conduct.record('near', v.rule, closing), 'bumped', v.rule);
       return;
     }
     const hurt = harm(change(closing));
     if (this.accident?.victim === agent) return;
     const first = this.accident === null;
     agent.fate = !first ? 'up' : hurt === 'badly' ? 'lies' : hurt === 'hurt' ? 'sits' : 'up';
-    if (mine) this.announce(conduct.record('collision', v.rule, closing, hurt), host.t('collided'), v.rule);
-    else host.say(`${host.t(v.fault === 'none' ? 'collided' : 'was_hit')} ${this.ruled(v.rule)}`, 'info');
+    if (mine) this.announce(conduct.record('collision', v.rule, closing, hurt), 'collided', v.rule);
+    else this.tell(v.fault === 'none' ? 'collided' : 'was_hit', 'info');
     if (first && hurt !== 'none') this.open(agent, new Scene(other.x, other.z, hurt));
   }
 
@@ -159,25 +167,26 @@ export class Patrol {
     if (!mine) {
       if (this.quiet > 0 || v.fault === 'none') return;
       this.quiet = PAUSE;
-      host.say(`${host.t('was_near')} ${this.ruled(v.rule)}`, 'info');
+      this.tell('was_near', 'info');
       return;
     }
     host.shout();
     const was = this.quiet;
     this.quiet = PAUSE;
     const next = conduct.record('near', v.rule, relative);
-    if (next !== 'note' || was <= 0) this.announce(next, host.t('too_near'), v.rule);
+    if (next !== 'note' || was <= 0) this.announce(next, 'too_near', v.rule);
   }
 
-  private ruled(rule: number): string {
-    return `${this.host.t('rule')} ${rule}: ${this.host.t(`rule_${rule}_note`)}`;
+  private tell(what: string, tone: Tone): void {
+    this.host.say({ key: what, text: this.host.t(what), kind: 'info', tone });
   }
 
+  /** One line for what happened and what follows from it; the rule in full stands in the pause. */
   private announce(c: Consequence, what: string, rule: number): void {
     const { host } = this;
-    host.say(`${what} ${this.ruled(rule)}`, 'bad');
-    if (c === 'warning') host.say(host.t('warned'), 'bad');
-    else if (c === 'withdrawn') host.say(host.t('withdrawn'), 'bad');
+    if (c === 'withdrawn') host.say({ key: c, text: host.t(c), kind: 'danger', tone: 'bad' });
+    else if (c === 'warning') host.say({ key: c, text: `${host.t(what)}: ${host.t('last_warning')}`, kind: 'danger', tone: 'bad' });
+    else host.say({ key: `rule ${rule}`, text: `${host.t(what)}: ${host.t(`rule_${rule}_short`)}`, kind: 'rule', tone: 'bad' });
   }
 
   /* ----------------------------------------------------------------- place */
@@ -402,10 +411,10 @@ export class Patrol {
       const duty = scene.update(dt, com.x, com.z, this.player.mode === 'crash', this.player.speed);
       if (duty === 'left') {
         a.over = true;
-        this.announce(this.conduct.record('left', scene.harm === 'light' ? 10 : 9, 0, scene.harm), host.t('left_scene'), scene.harm === 'light' ? 10 : 9);
+        this.announce(this.conduct.record('left', scene.harm === 'light' ? 10 : 9, 0, scene.harm), 'left_scene', scene.harm === 'light' ? 10 : 9);
       } else if (duty === 'free') {
         a.over = true;
-        host.say(host.t(scene.harm === 'light' ? 'they_are_fine' : 'help_is_there'), 'good');
+        this.tell(scene.harm === 'light' ? 'they_are_fine' : 'help_is_there', 'good');
       }
       const down = this.player.mode === 'crash';
       this.waits = !a.over && !down && this.player.speed < 3;
@@ -466,7 +475,7 @@ export class Patrol {
         this.under = 0;
       }
     }
-    if (this.conduct.update(dt, skis && s.speed > 2)) this.host.say(this.host.t('cleared'), 'good');
+    if (this.conduct.update(dt, skis && s.speed > 2)) this.tell('cleared', 'good');
     if (this.accident) this.attend(this.accident, dt);
     else if (skis && !held) this.stand(dt);
     if (this.conduct.standing === 'withdrawn' && (!this.accident || this.accident.over)) {
@@ -507,6 +516,6 @@ export class Patrol {
     this.noted = true;
     this.verdict = { fault: 'first', rule: 6, mine: true, closing: 0 };
     this.conduct.record('blind', 6, 0);
-    this.host.say(`${this.host.t(blind ? 'stands_blind' : 'stands_narrow')} ${this.ruled(6)}`, 'info');
+    this.host.say({ key: 'rule 6', text: `${this.host.t(blind ? 'stands_blind' : 'stands_narrow')}: ${this.host.t('rule_6_short')}`, kind: 'rule', tone: 'info' });
   }
 }

@@ -1,19 +1,21 @@
 import './style.css';
-import './camera.css';
 import './phone.css';
+import './hud.css';
+import './camera.css';
 import type { RaceCourse } from '../core/types';
 import type { Trouble } from '../core/download';
 import { RESORTS } from '../core/files';
-import type { GameMode, HudData, HurtReport, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { GameMode, HudData, HurtReport, LessonView, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
 import type { Entry } from '../game/conduct';
-import { dayOverScreen, hurtScreen } from './conduct-screens';
+import { conductScreen, dayOverScreen, hurtScreen } from './conduct-screens';
 import { layout, touchOnly } from './device';
 import { h, ico } from './dom';
 import { translate } from './i18n';
-import { Hud } from './hud';
+import { Hud, Line } from './hud';
 import { LESSONS } from './lessons';
 import type { MapPlayer } from './map';
 import { focusOn, Nav } from './nav';
+import { Notices, type Notice, type NoticeTone, type Standing } from './notices';
 import { defaultPlan, defaultSpawn, load, repair, store, toRequest, type Plan } from './plan';
 import type { SplitMark } from './profile';
 import { rescueLooks } from './rescue';
@@ -34,6 +36,7 @@ import {
   type ScreenName,
 } from './screens';
 import type { TouchLayer } from './touch';
+import type { ThumbSign } from './thumb';
 
 import { StageLayer } from './stage';
 import { trackerScreen } from './tracker';
@@ -59,7 +62,8 @@ export class GameUI implements App {
   playing: GameMode | null = null;
   hasPlayed: boolean;
   player: MapPlayer | null = null;
-  readonly runStats = { distance: 0, drop: 0, top: 0, time: 0 };
+  readonly runStats = { distance: 0, drop: 0, top: 0, time: 0, altitude: 0, slope: 0 };
+  lesson: LessonView | null = null;
 
   private readonly ui: HTMLElement;
   private readonly hudSlot = h('div', { class: 'hud-slot' });
@@ -70,6 +74,9 @@ export class GameUI implements App {
   readonly stageMemory = load(CAMERA_KEY, { practised: false, whole: true });
   private readonly nav: Nav;
   private hud: Hud | null = null;
+  private readonly notices = new Notices();
+  private readonly line = new Line();
+  private lastTime = 0;
   private list: UIResorts[] = [];
   private current: UIResorts | null = null;
   private stack: ScreenName[] = [];
@@ -199,6 +206,8 @@ export class GameUI implements App {
   enterGame(mode: GameMode): void {
     this.playing = mode;
     this.hud = null;
+    this.notices.clear();
+    this.toasts.replaceChildren();
     this.stack = [];
     this.render();
     this.buildHud();
@@ -253,10 +262,30 @@ export class GameUI implements App {
     this.render();
   }
 
-  toast(text: string, tone: 'info' | 'good' | 'bad' = 'info'): void {
+  /** A message on the line of the run. The most important one is shown, one at a time; see `Notices`. */
+  say(n: Notice): void {
+    this.notices.say(n);
+  }
+
+  /**
+   * The one way to show how something is done: stands on the line of the run until it is taken back with null, which
+   * belongs to the moment in which the player has done it. `draw` shows the movement of the thumb, `done` ticks it off,
+   * `for` ends it after some seconds.
+   */
+  hint(name: string, text: string | null, o: { draw?: ThumbSign; done?: boolean; for?: number } = {}): void {
+    this.notices.hold(name, text === null ? null : { text, kind: 'hint', mark: o.draw && `thumb:${o.draw}`, done: o.done, for: o.for });
+  }
+
+  /** The hint of the first ride. */
+  teach(s: Standing | null): void {
+    this.notices.hold('first', s);
+  }
+
+  /** A word to the player: on the line during a run, above the menus otherwise. */
+  toast(text: string, tone: NoticeTone = 'info'): void {
+    if (this.playing !== null && !this.stack.length) return this.say({ key: text, text, kind: tone === 'bad' ? 'danger' : 'info', tone });
     const el = h('div', { class: `toast ${tone}` }, ico(tone === 'good' ? 'check' : tone === 'bad' ? 'warn' : 'info'), h('span', null, text));
-    this.toasts.append(el);
-    while (this.toasts.childElementCount > 3) this.toasts.firstElementChild!.remove();
+    this.toasts.replaceChildren(el);
     setTimeout(() => {
       el.classList.add('away');
       setTimeout(() => el.remove(), 250);
@@ -305,7 +334,12 @@ export class GameUI implements App {
   updateHud(d: HudData): void {
     this.lastHud = d;
     this.lifting = d.lift !== null;
-    if (this.hud && this.stack.length === 0) this.hud.update(d);
+    const now = performance.now();
+    const dt = Math.max(0, Math.min(0.1, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    if (!this.hud || this.stack.length > 0) return;
+    this.hud.update(d);
+    this.line.show(this.notices.update(dt, d.lift ? 0 : d.state.speed, this.hud.counts));
   }
 
   /* ------------------------------------------------------------- for screens */
@@ -400,6 +434,8 @@ export class GameUI implements App {
   private leaveGame(): void {
     this.playing = null;
     this.hud = null;
+    this.notices.clear();
+    this.line.show(null);
     this.hudSlot.replaceChildren();
     this.lastHud = null;
     this.lifting = false;
@@ -410,9 +446,9 @@ export class GameUI implements App {
     const old = this.hud;
     const meta = this.current?.meta ?? null;
     const course = (this.playing === 'race' && meta?.courses.find((c) => c.id === this.plan.course)) || null;
-    this.hud = new Hud(this.settings, this.playing, meta, course, () => this.handlers.onSkipLift());
-    if (old) this.hud.splits.push(...old.splits);
-    this.hudSlot.replaceChildren(this.hud.el);
+    this.hud = new Hud(this.settings, this.playing, meta, course, this.notices);
+    if (old) this.hud.take(old);
+    this.hudSlot.replaceChildren(this.hud.el, this.line.el);
     this.hud.resize(this.rem);
   }
 
@@ -444,6 +480,8 @@ export class GameUI implements App {
         return lessonDoneScreen(this, this.lessonResult.index, this.lessonResult.stars);
       case 'dayOver':
         return dayOverScreen(this, this.day);
+      case 'conduct':
+        return conductScreen(this);
       case 'hurt':
         return hurtScreen(this, this.hurt);
     }
@@ -462,8 +500,12 @@ export class GameUI implements App {
       this.runStats.drop = d.runDrop;
       this.runStats.top = d.topSpeed;
       this.runStats.time = d.runTime;
+      this.runStats.altitude = d.altitude;
+      this.runStats.slope = d.slopeDeg;
+      this.lesson = d.lesson;
     } else {
       this.player = null;
+      this.lesson = null;
       this.runStats.distance = 0;
     }
     if (!top) {

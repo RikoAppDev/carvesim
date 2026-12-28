@@ -306,10 +306,8 @@ export interface TouchScene {
   game: GameMode;
   mode: SkierState['mode'];
   speed: number;
-  /** Seconds for which he has been standing, has been slow, and has been on his skis since the last fall. */
+  /** Seconds for which he has been standing. */
   still: number;
-  slow: number;
-  risen: number;
   /** On a lift or in its queue. */
   riding: boolean;
   cue: LiftCue | null;
@@ -326,56 +324,91 @@ export interface TouchScene {
   plough: boolean;
   /** Before the start signal of a race. */
   waiting: boolean;
-  /** The very first ride: one thing after the other. */
-  fresh: boolean;
+  /** Seconds on the lift itself, without the queue. */
+  seated: number;
 }
 
 export const newScene = (): TouchScene => ({
-  game: 'free', mode: 'idle', speed: 0, still: 0, slow: 0, risen: 99, riding: false, cue: null, canSkip: false, auto: false, station: false, foot: 'skis', off: false,
-  plough: false, waiting: false, fresh: false,
+  game: 'free', mode: 'idle', speed: 0, still: 0, riding: false, cue: null, canSkip: false, auto: false, station: false, foot: 'skis', off: false,
+  plough: false, waiting: false, seated: 0,
 });
 
-/** Buttons at the same time; more nobody can read while skiing. */
-export const MOVES = 4;
+/** Seconds at the beginning of a ride for which it can be skipped with one touch; later the pause offers it. */
+export const SKIP_FOR = 8;
 
-/** Fills `out` with what can be done now, the most important first. */
-export function moves(s: TouchScene, out: TouchMove[]): void {
-  out.length = 0;
-  const add = (m: TouchMove, when = true) => {
-    if (when && out.length < MOVES) out.push(m);
-  };
+/** The one thing that is most likely done next here, or null when the thumb needs no button. */
+export function nextMove(s: TouchScene): TouchMove | null {
+  const { cue } = s;
   if (s.riding) {
-    const c = s.cue;
-    const queue = c === 'queue' || c === 'fast';
-    add('go', !s.auto && (queue || c === 'gate'));
-    add('off', !s.auto && (c === 'ready' || c === 'early' || c === 'drag' || c === 'now' || c === 'letgo' || c === 'doors'));
-    add('fast', c === 'fast');
-    add(c === null || c === 'bar' ? 'skipride' : 'skipqueue', s.canSkip && (queue || c === 'gate' || c === 'line' || c === null || c === 'bar'));
-    add('leave', queue);
-    return;
+    if (cue === null) return s.canSkip && s.seated > 0 && s.seated < SKIP_FOR ? 'skipride' : null;
+    const queue = cue === 'queue' || cue === 'fast' || cue === 'gate';
+    if (s.auto) return queue && s.canSkip ? 'skipqueue' : null;
+    if (queue) return 'go';
+    return cue === 'now' || cue === 'letgo' || cue === 'doors' ? 'off' : null;
   }
-  if (s.foot !== 'skis') {
-    if (s.foot === 'busy') return;
-    add('lapse', s.foot === 'far');
-    if (s.foot !== 'walk') return;
-    add('feeton');
-    add('way', s.off);
-    add('map', s.game === 'free' && s.still > 0.8);
-    return;
+  if (s.foot === 'far') return 'lapse';
+  if (s.foot === 'walk') return s.off ? 'way' : 'feeton';
+  if (s.foot !== 'skis') return null;
+  if (s.game === 'race') return s.mode !== 'crash' && s.still > 0.8 && !s.waiting ? 'restart' : null;
+  if (s.mode === 'crash') return s.off && s.speed < 1 ? 'way' : null;
+  if (s.station && s.speed < 6) return 'board';
+  if (s.off && s.speed < 2.5) return 'way';
+  return s.plough ? 'wedge' : null;
+}
+
+/** Fills `out` with everything that can be done here with one tap, for the pause. */
+export function allMoves(s: TouchScene, out: TouchMove[]): void {
+  out.length = 0;
+  const { cue, foot } = s;
+  if (s.riding) {
+    const queue = cue === 'queue' || cue === 'fast';
+    if (s.canSkip) out.push(s.seated > 0 ? 'skipride' : 'skipqueue');
+    if (cue === 'fast') out.push('fast');
+    if (queue) out.push('leave');
+  } else if (foot === 'far') out.push('lapse');
+  else if (foot === 'walk') {
+    out.push('feeton');
+    if (s.off) out.push('way');
+  } else if (foot === 'skis' && s.game !== 'race') {
+    if (s.mode !== 'crash' && s.station && s.speed < 6) out.push('board');
+    if (s.off && s.speed < 1) out.push('way');
+    if (s.speed < 1) out.push('feetoff');
   }
-  if (s.mode === 'crash') {
-    add('way', s.off && s.speed < 1 && s.game !== 'race');
-    return;
+  out.push('camera');
+}
+
+/** Seconds for which another button has to make sense before it takes the place, and for which a new one is not yet pressed. */
+const SETTLE = 0.3;
+const GUARD = 0.25;
+
+/**
+ * Keeps one button in its place without flicker. What a lift asks for comes and goes with the moment in which it can be
+ * done, also under the finger that holds it.
+ */
+export class OneButton {
+  shown: TouchMove | null = null;
+  private since = 0;
+  private other = 0;
+
+  /** Returns true when the button has changed. `held`: a finger lies on the place. */
+  update(dt: number, want: TouchMove | null, held = false): boolean {
+    this.since += dt;
+    if (want === this.shown) {
+      this.other = 0;
+      return false;
+    }
+    this.other += dt;
+    const lift = (m: TouchMove | null) => m === 'go' || m === 'off';
+    if (!lift(want) && !lift(this.shown) && (held || this.other < SETTLE)) return false;
+    this.shown = want;
+    this.since = this.other = 0;
+    return true;
   }
-  const rest = s.still > 0.8;
-  add('board', s.station && s.speed < 6 && s.game !== 'race');
-  add('way', s.off && s.speed < 2.5 && s.game !== 'race');
-  add('wedge', s.plough || (s.slow > 1.2 && !rest && s.speed > 0.6 && s.game !== 'race'));
-  if (!rest || s.waiting || s.fresh) return;
-  add('restart', s.game === 'race' || s.risen < 12);
-  add('feetoff', s.game !== 'race');
-  add('map', s.game === 'free');
-  add('camera');
+
+  /** A finger that was on its way to something else does not press what has just come up. */
+  get ready(): boolean {
+    return this.shown === 'off' || this.since > GUARD;
+  }
 }
 
 /* ---------------------------------------------------------------- the first ride */
@@ -436,10 +469,7 @@ export class FirstRide {
   }
 }
 
-/** Shows the way of the thumb instead of the key in a hint: "[W] move up" becomes "[↑] move up". */
-export function touchPrompt(text: string): string {
-  return text.replace(/\[([^\]]+)\]/g, (all, k: string) => {
-    const way = ({ W: '↑', A: '←', D: '→', S: '↓' } as Record<string, string>)[k];
-    return way ? `[${way}]` : all;
-  });
+/** A hint without the keys a phone does not have: only what is left as a sentence is worth showing. */
+export function touchPrompt(text: string): string | null {
+  return text.includes('[') ? null : text;
 }

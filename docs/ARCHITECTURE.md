@@ -126,15 +126,30 @@ Building a resort takes seconds of processor time on a phone, so everything long
 
 The title stands in front of a picture (`#backdrop`) until the resort behind it is built. `Game.bring` is the only way to a resort: a start joins the download that is on its way, another resort stops it and keeps what has arrived. Promises of downloads never fail; `files.trouble` tells the menus that the line is gone.
 
+## Display of the run
+
+The picture belongs to the slope. The middle 70 % of the width between 25 % and 75 % of the height stays free of everything that stands, and nothing ever covers the skier.
+
+| Element | Where | When |
+|---|---|---|
+| speed | upper left on a phone, lower left on a large screen | while moving; standing for 0.8 s puts altitude and slope in its place |
+| clock, gap and place | at the speed | in a race; gap and place for 3 s at a split |
+| way of a lift | in the place of the speed | on a lift |
+| small map | upper right on a phone, lower right on a large screen | faint above 30 km/h unless another piste is near; not on a lift and not in a lesson |
+| the line | upper edge | one message, hint or request at a time |
+| one button | lower corner at the thumb | the jump, or what is most likely done next |
+
+`src/ui/notices.ts` decides what stands on the line and knows nothing of the page. Messages (`GameUI.say`) come by rank: danger, race, rule, information. They stay for 2.5 s at most, the same rule is not repeated for 30 s, information waits until the skier is slower than 30 km/h. Hints stand until they are taken back: `GameUI.hint(name, text, { draw })` shows one, `GameUI.hint(name, null)` belongs to the moment in which the player has done it. `src/ui/hud.ts` draws the numbers and the line, `src/ui/hud.css` places them. Numbers have a dark edge instead of a box, so they can be read on snow and on rock.
+
 ## Fingers
 
 | File | Content |
 |---|---|
-| `src/game/touch.ts` | `TouchState`: what the fingers on the glass mean, without browser. The first finger in the lower part is a stick whose centre follows it, a second one takes over the speed, one in the upper part looks around, one on a button may steer as well. `moves`: which buttons make sense now, at most four. `setOff`: a push at a start first turns the skier into the run. `FirstRide`: the three hints of the first run |
-| `src/ui/touch.ts` | `TouchLayer`: events of the browser, stick, buttons and hints. Moves only `transform` and `opacity`, writes nothing that has not changed |
+| `src/game/touch.ts` | `TouchState`: what the fingers on the glass mean, without browser. The first finger in the lower part is a stick whose centre follows it, a second one takes over the speed, one in the upper part looks around, one on a button may steer as well. `nextMove`: the one thing most likely done next. `allMoves`: everything else, for the pause. `OneButton`: keeps that button without flicker and removes what a lift asked for in the frame in which it is over, also from under a finger. `setOff`: a push at a start first turns the skier into the run. `FirstRide`: the three hints of the first run |
+| `src/ui/touch.ts` | `TouchLayer`: events of the browser, stick and buttons. Moves only `transform` and `opacity`, writes nothing that has not changed |
 | `src/game/input.ts` | keys, gamepad and fingers become one `ControlInput`; the last one used decides which signs are shown |
 | `src/game/camera.ts` | `upright`: how much taller than wide the picture is. It moves the camera closer and opens the lens so that the skier, the slope ahead and the horizon fit |
-| `src/ui/phone.css` | classes on the page: `tall` (a phone upright), `wide` (on its side), `large` (everything else), `coarse` (fingers are the only pointer); `fingers` on the interface while fingers steer. Everything for small screens is here |
+| `src/ui/phone.css` | classes on the page: `tall` (a phone upright), `wide` (on its side), `large` (everything else), `coarse` (fingers are the only pointer); `fingers` on the interface while fingers steer. Menus on small screens are here, the run is in `hud.css` |
 | `src/ui/awake.ts` | keeps the screen on while somebody skis |
 
 The stick answers on a curve: 7 % of the way is dead, half the steering lies at 70 %. The centre stays within one radius of the thumb, so a change of direction works at once however far the thumb has wandered. In the air only a movement away from the middle turns or tucks, so letting the stick go does not spin the skier. A finger that the system takes away counts as lifted. Going to the background, turning the phone while moving, and a lost gamepad pause the game.

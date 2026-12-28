@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ControlInput } from '../src/core/types';
 import { Input } from '../src/game/input';
-import { bend, FirstRide, MOVES, moves, newScene, pull, setOff, type TouchMove, touchPrompt, type TouchScene, TouchState } from '../src/game/touch';
+import { allMoves, bend, FirstRide, newScene, nextMove, OneButton, pull, setOff, type TouchMove, touchPrompt, type TouchScene, TouchState } from '../src/game/touch';
 
 const DT = 1 / 60;
 const W = 390;
@@ -302,41 +302,94 @@ describe('Input', () => {
   });
 });
 
-describe('what can be done here', () => {
+describe('the one button', () => {
+  const next = (x: Partial<TouchScene>) => nextMove({ ...newScene(), ...x });
+
+  it('leaves the place to the jump while skiing and while standing on the run', () => {
+    expect(next({ mode: 'ski', speed: 14 })).toBe(null);
+    expect(next({ mode: 'ski', speed: 0, still: 9 })).toBe(null);
+  });
+
+  it('is the lift at its station, but not in a race', () => {
+    expect(next({ mode: 'ski', speed: 3, station: true })).toBe('board');
+    expect(next({ mode: 'ski', speed: 3, station: true, off: true })).toBe('board');
+    expect(next({ mode: 'ski', speed: 9, station: true })).toBe(null);
+    expect(next({ mode: 'ski', speed: 3, station: true, game: 'race' })).toBe(null);
+  });
+
+  it('follows the ride and asks to get off only while that can be done', () => {
+    for (const cue of ['queue', 'fast', 'gate'] as const) expect(next({ riding: true, cue, canSkip: true })).toBe('go');
+    for (const cue of ['line', 'bar', 'ready', 'early', 'drag', 'belt', 'stopped'] as const) expect(next({ riding: true, cue })).toBe(null);
+    for (const cue of ['now', 'letgo', 'doors'] as const) expect(next({ riding: true, cue })).toBe('off');
+    expect(next({ riding: true, cue: 'now', auto: true })).toBe(null);
+    expect(next({ riding: true, cue: 'queue', auto: true, canSkip: true })).toBe('skipqueue');
+  });
+
+  it('offers to skip a ride at its beginning only', () => {
+    expect(next({ riding: true, cue: null, canSkip: true, seated: 2 })).toBe('skipride');
+    expect(next({ riding: true, cue: null, canSkip: true, seated: 20 })).toBe(null);
+  });
+
+  it('is the way back beside the run, the skis on foot, the restart in a race', () => {
+    expect(next({ mode: 'ski', speed: 1, off: true })).toBe('way');
+    expect(next({ mode: 'crash', speed: 0, off: true })).toBe('way');
+    expect(next({ mode: 'walk', foot: 'walk', off: true })).toBe('way');
+    expect(next({ mode: 'walk', foot: 'walk' })).toBe('feeton');
+    expect(next({ mode: 'ski', game: 'race', still: 2 })).toBe('restart');
+    expect(next({ mode: 'ski', game: 'race', still: 2, waiting: true })).toBe(null);
+    expect(next({ mode: 'ski', game: 'school', speed: 4, plough: true })).toBe('wedge');
+  });
+});
+
+describe('the place of the one button', () => {
+  const run = (b: OneButton, seconds: number, want: TouchMove | null, held = false) => {
+    for (let t = 0; t < seconds; t += DT) b.update(DT, want, held);
+  };
+
+  it('takes "get off" away in the very frame in which the skier is off, also under a finger', () => {
+    const b = new OneButton();
+    b.update(DT, 'off');
+    expect([b.shown, b.ready]).toEqual(['off', true]);
+    expect(b.update(DT, null, true)).toBe(true);
+    expect(b.shown).toBe(null);
+  });
+
+  it('does not flicker when something makes sense for a moment only', () => {
+    const b = new OneButton();
+    run(b, 0.2, 'board');
+    expect(b.shown).toBe(null);
+    run(b, 0.2, null);
+    run(b, 0.2, 'board');
+    expect(b.shown).toBe(null);
+    run(b, 0.4, 'board');
+    expect(b.shown).toBe('board');
+  });
+
+  it('does not change under a finger, and is not pressed by one that was on its way', () => {
+    const b = new OneButton();
+    run(b, 2, 'way', true);
+    expect(b.shown).toBe(null);
+    b.update(DT, 'way');
+    expect([b.shown, b.ready]).toEqual(['way', false]);
+    run(b, 0.3, 'way');
+    expect(b.ready).toBe(true);
+  });
+});
+
+describe('what the pause offers', () => {
   const at = (x: Partial<TouchScene>): TouchMove[] => {
     const out: TouchMove[] = [];
-    moves({ ...newScene(), ...x }, out);
+    allMoves({ ...newScene(), ...x }, out);
     return out;
   };
 
-  it('is nothing while skiing on the run', () => {
-    expect(at({ mode: 'ski', speed: 14 })).toEqual([]);
-  });
-
-  it('is the lift at its station', () => {
-    expect(at({ mode: 'ski', speed: 3, station: true })).toEqual(['board']);
-    expect(at({ mode: 'ski', speed: 3, station: true, game: 'race' })).toEqual([]);
-  });
-
-  it('follows the ride: queue, gate, seat, exit', () => {
-    expect(at({ riding: true, cue: 'queue', canSkip: true })).toEqual(['go', 'skipqueue', 'leave']);
-    expect(at({ riding: true, cue: 'fast', canSkip: true })).toEqual(['go', 'fast', 'skipqueue', 'leave']);
-    expect(at({ riding: true, cue: 'gate' })).toEqual(['go']);
-    expect(at({ riding: true, cue: null, canSkip: true })).toEqual(['skipride']);
-    for (const cue of ['ready', 'now', 'drag', 'letgo', 'doors'] as const) expect(at({ riding: true, cue })).toEqual(['off']);
-    expect(at({ riding: true, cue: 'now', auto: true })).toEqual([]);
-  });
-
-  it('is the way back when the skier has left the run', () => {
-    expect(at({ mode: 'ski', speed: 1, off: true })).toContain('way');
-    expect(at({ mode: 'crash', speed: 0, off: true })).toEqual(['way']);
-    expect(at({ mode: 'walk', foot: 'walk', off: true })).toEqual(['feeton', 'way']);
-  });
-
-  it('is the rest while standing, never more than fits beside the thumb', () => {
-    expect(at({ mode: 'ski', still: 2 })).toEqual(['feetoff', 'map', 'camera']);
-    expect(at({ mode: 'ski', still: 2, fresh: true })).toEqual([]);
-    expect(at({ mode: 'ski', still: 2, off: true, station: true, risen: 3 }).length).toBe(MOVES);
+  it('has everything that has no button on the picture', () => {
+    expect(at({ mode: 'ski', still: 2 })).toEqual(['feetoff', 'camera']);
+    expect(at({ mode: 'ski', off: true, station: true })).toEqual(['board', 'way', 'feetoff', 'camera']);
+    expect(at({ riding: true, cue: 'fast', canSkip: true })).toEqual(['skipqueue', 'fast', 'leave', 'camera']);
+    expect(at({ riding: true, cue: null, canSkip: true, seated: 60 })).toEqual(['skipride', 'camera']);
+    expect(at({ mode: 'walk', foot: 'walk', off: true })).toEqual(['feeton', 'way', 'camera']);
+    expect(at({ mode: 'ski', game: 'race' })).toEqual(['camera']);
   });
 });
 
@@ -377,8 +430,9 @@ describe('the first ride', () => {
 });
 
 describe('touchPrompt', () => {
-  it('shows ways of the thumb instead of keys', () => {
-    expect(touchPrompt('[W] posun v rade [A] [D] iný rad [S] odísť')).toBe('[↑] posun v rade [←] [→] iný rad [↓] odísť');
+  it('shows no key to somebody who has none', () => {
+    expect(touchPrompt('[W] posun v rade [A] [D] iný rad [S] odísť')).toBe(null);
+    expect(touchPrompt('Potiahni nabok: iný rad')).toBe('Potiahni nabok: iný rad');
   });
 });
 
