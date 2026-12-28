@@ -38,11 +38,11 @@ export interface GateRacer {
  * makes less than 6 % difference.
  */
 const HOLD: Record<GateSki, readonly (readonly [number, number])[]> = {
-  slalom: [[0, 5.6], [2.8, 5.7], [4.2, 7.5], [5.6, 12], [6.9, 13.4], [8.3, 15.4], [9.2, 16.8], [10, 20.5], [30, 20.5]],
-  giant: [[0, 5.6], [2.8, 5.7], [4.2, 7.5], [6.9, 13.3], [9.7, 16.4], [11.1, 18.3], [12.5, 18.7], [13.9, 19], [15.3, 20.1], [30, 20.5]],
+  slalom: [[0, 5.6], [2.8, 5.7], [4.2, 7.5], [5.6, 11.2], [6.9, 13.3], [8.3, 15.4], [9.2, 15.1], [10, 20.5], [30, 20.5]],
+  giant: [[0, 5.6], [2.8, 5.7], [4.2, 7.5], [6.9, 13.3], [9.7, 14.9], [11.1, 17.5], [12.5, 18.7], [13.9, 19], [15.3, 20.1], [30, 20.5]],
 };
 /** Rate of the lean in a change from edge to edge at that force, rad/s, measured in the same way. */
-export const ROLL: Record<GateSki, number> = { slalom: 3.4, giant: 2.8 };
+export const ROLL: Record<GateSki, number> = { slalom: 2.9, giant: 2.4 };
 
 export function holds(ski: GateSki, speed: number): number {
   const t = HOLD[ski];

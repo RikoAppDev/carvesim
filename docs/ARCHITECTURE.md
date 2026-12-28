@@ -212,6 +212,16 @@ While the skier is slow, branches between him and the camera thin out (`WorldRen
 
 0 head, 1 neck, 2 pelvis, 3 L shoulder, 4 L elbow, 5 L hand, 6 R shoulder, 7 R elbow, 8 R hand, 9 L hip, 10 L knee, 11 L ankle, 12 R hip, 13 R knee, 14 R ankle.
 
+## Braking and quick turns
+
+`SkierSim` reads the brake in two ways, and `brakeTurn` (0 to 1) goes over from one to the other.
+
+- **Stop**: without steering, for a stop shown to the camera, or below about 25 km/h the skis go across the path. The side is the steering key, else the turn that is running, else uphill, else the last turn. Who lets go wants to go on in the direction in which the stop began (`bound`, `minds`) and steers against what the stop has added.
+- **Drifted turn**: with steering at speed the skis point 27 degrees or more further into the turn than the path runs. The snow pushes at right angles to them, so one force both bends the path and brakes. Where the edges cannot carry both, the turn comes first. When the brake is let go the skis swing back under the body, no faster than the body allows (`RETURN`), and the edges bite after 0.2 to 0.4 s.
+- **From edge to edge**: `leanStart` and `leanStop` of the ski in `params.ts` say how fast the body starts and ends a lean. On the way across, the skis carry little, so the slower values of an ordinary ski count there, and the body rolls no faster than the load on the legs can hold it on its arc.
+
+`node tools/physics/run.mjs steering course|mix|change|tap|stop` measures this on even slopes, `checks` how far a skier comes in one and two seconds, and `person` whether somebody who sees with a delay and does not know the line gets through the gates (`why=1` names the gates and the falls).
+
 ## Opponents in slalom and giant slalom
 
 In the downhill the opponents are simulated skiers with a `Pilot`. Between gates they ski a run that was solved before the start:

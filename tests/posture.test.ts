@@ -10,7 +10,7 @@ import { ALWAYS, TABLE, frames, judge, markdown } from '../tools/character/table
 
 /** Not there yet: the share of pictures inside the table that these rows reach. */
 const OPEN: Record<string, number> = {
-  'short turn on 32°, steering': 0.94, 'slalom, steering': 0.75, 'giant slalom, steering': 0.93, 'giant slalom, edge change': 0.84, 'downhill turn, steering': 0.73,
+  'short turn on 32°, steering': 0.94, 'slalom, steering': 0.75, 'downhill turn, steering': 0.73,
   'deep snow, steering': 0.8, 'deep snow, edge change': 0.93, landing: 0.9, 'small bumps': 0.93, 'first day, plough turn': 0.55,
 };
 

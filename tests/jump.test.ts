@@ -52,6 +52,29 @@ describe('jump', () => {
     }
   });
 
+  it('bends again when the key is pressed before the skis are off, and jumps on letting go', () => {
+    const cases = [[0.5, DOWN, 0], [15, ACROSS, 0], [12, DOWN, 12]] as const;
+    for (const [slope, heading, speed] of cases) {
+      for (const pause of [3, 8, 14]) {
+        const sim = new SkierSim(plane({ slope }));
+        const input = Object.assign(neutralInput(), { assist: 0.7 });
+        sim.reset(0, -300, heading, speed);
+        for (let i = 0; i < 90; i++) sim.step(FRAME, input);
+        const off = () => Math.min(...sim.state.skis.map((k) => k.pos.y - sim.terrain.height(k.pos.x, k.pos.z)));
+        const second = 3 + pause, release = second + 48;
+        let held = 0, after = 0;
+        for (let i = 0; i < release + 60; i++) {
+          input.jump = i < 3 || (i >= second && i < release);
+          sim.step(FRAME, input);
+          if (i < release) held = Math.max(held, off());
+          else after = Math.max(after, off());
+        }
+        expect(held, `${slope} deg, pause of ${pause} pictures`).toBeLessThan(0.03);
+        expect(after, `${slope} deg, pause of ${pause} pictures`).toBeGreaterThan(0.3);
+      }
+    }
+  });
+
   it('answers a tap of a single picture while gliding', () => {
     for (const speed of [3, 12, 20]) expect(press({ slope: 12, heading: DOWN, speed, wait: 60, frames: 1 }).top).toBeGreaterThan(0.06);
   });

@@ -42,15 +42,14 @@ const FULL_DT = 1 / 600;
 const LITE_DT = 1 / 240;
 /** Lateral force of a flat ski over its load that the skier relies on without edging. */
 const FLAT_GRIP = 0.07;
-/** Angular acceleration with which the skier starts and ends a change of lean, rad/s2. */
-const LEAN_START = 8;
-const LEAN_STOP = 4.5;
 /** Like a pendulum a skier who leans far comes back faster, 1/s2. Without it one side of quick turns stays deeper than the other. */
 const UPWARD = 20;
 /** Knees and hips tip the boots against the body: how firmly they follow, 1/s, how fast, rad/s, and how quickly that builds up, rad/s2. */
 const TIP = { firm: 25, rate: 1.9, start: 45 } as const;
 /** Angular acceleration with which the legs turn the skis, rad/s2. */
 const PIVOT = 35;
+/** Skis that drift come back into the path under a body that leans over them: rate times its distance from them, m/s. */
+const RETURN = 4;
 /** Speed with which the weight moves from one foot to the other in a steered turn, m/s. */
 const SHIFT = 3;
 /** Damping of one foot against the other: along the legs, across and along the skis, N s/m. */
@@ -58,6 +57,13 @@ const APART = { up: 800, side: 800, along: 500 } as const;
 const FEATHER = 0.03;
 /** Angle between the skis and the path of a full skid, rad. */
 const ACROSS = 1.43;
+/** Speed above which a skier who steers and brakes drifts through the turn instead of stopping, m/s, and the angle of that drift at full steering, rad. */
+const DRIFT_FROM = 6;
+const DRIFT = 0.48;
+/** Share of the platform force of a carved turn that sliding edges are trusted with. */
+const DRIFT_HOLD = 0.95;
+/** Braking force of skis that skid, share of the load on the snow. */
+const SKID = 0.88;
 /** Direction from the fall line in which a steered turn ends, rad: across the hill and a little up. */
 const UPHILL = 1.83;
 /** Fastest turning of the path with skating steps, about 40 degrees with each of them, rad/s. */
@@ -72,6 +78,8 @@ const TAP_TIME = 0.2;
 const TAP_TORQUE = 80;
 /** Seconds for which the legs bend after a tap on the jump key, however short it was. */
 const TAP = 0.18;
+/** Share of the weight that the legs can take away from the snow to stop a rising body or to bend quickly. */
+const HOLD_BACK = 0.65;
 const LEG = { rest: 1.08, outside: 1.09, tuck: 0.74, crouch: 0.6, max: 1.17, min: 0.42 } as const;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -241,6 +249,14 @@ export class SkierSim {
   private cpStar = 0;
   private betaLp = 0;
   private bRef = 0;
+  /** Slip angle left over from a stop that was broken off, rad. */
+  private swung = 0;
+  /** 1 while the skis skid under the brake, running out afterwards. */
+  private runOut = 0;
+  /** Lean of the last half second, rad. */
+  private came = 0;
+  /** Share of a drift in the last third of a second, 0..1. */
+  private skids = 0;
   private yLast = 0;
   private lenLp: number = LEG.rest;
   private shareLp = 0.5;
@@ -287,6 +303,9 @@ export class SkierSim {
   /** Lean that the skier brought into the braking, 0..1. */
   private keep = 1;
   private brakeTurn = 0;
+  /** Direction of travel that a stop without steering began with, rad to the right of -z, and how much the skier still minds it. */
+  private bound = 0;
+  private minds = 0;
   private feather = 0;
   private aFeet = 0;
   private cpLp = 0;
@@ -307,7 +326,7 @@ export class SkierSim {
     this.n = this.lite ? 6 : 14;
     this.dt = this.lite ? LITE_DT : FULL_DT;
     const own = SKIS[opts.params?.ski ?? DEFAULT_PARAMS.ski];
-    this.params = { ...DEFAULT_PARAMS, maxLean: own.maxLean, turnRate: own.turnRate, carveFrom: own.carveFrom, swingTo: own.swingTo, swingLean: own.swingLean, ...opts.params };
+    this.params = { ...DEFAULT_PARAMS, maxLean: own.maxLean, turnRate: own.turnRate, carveFrom: own.carveFrom, swingTo: own.swingTo, swingLean: own.swingLean, leanStart: own.leanStart, leanStop: own.leanStop, ...opts.params };
     const meta = (terrain as { meta?: { baseAltitude?: number } }).meta;
     this.baseAltitude = meta?.baseAltitude ?? 1500;
     const prof = profile(this.params.ski, this.n);
@@ -403,7 +422,7 @@ export class SkierSim {
     this.shareLp = 0.5;
     this.lenLp = LEG.rest;
     this.layer = 1;
-    this.deep = this.bite = this.cpLp = this.aFeet = this.feather = this.brakeTurn = this.yLast = this.bRef = this.betaLp = this.fricLp = this.cpStar = this.drift = this.rot = this.course = this.accLack = this.brakeLean = this.copTrim = this.curv = this.skidLp = this.wrongEdge = 0;
+    this.deep = this.bite = this.cpLp = this.aFeet = this.feather = this.brakeTurn = this.yLast = this.bRef = this.swung = this.runOut = this.came = this.skids = this.minds = this.betaLp = this.fricLp = this.cpStar = this.drift = this.rot = this.course = this.accLack = this.brakeLean = this.copTrim = this.curv = this.skidLp = this.wrongEdge = 0;
     this.lastSteerSign = 1;
     this.sinceSteer = 99;
     this.lastBrake = -1;
@@ -715,14 +734,14 @@ export class SkierSim {
    * Side to which braking turns the skis: the steering key, else the turn that is running, else uphill, which is where a
    * traversing skier leans anyway. Straight down the hill the last steering counts for a while, then the sides alternate.
    */
-  private pickSide(h: number, brakeIn: number, steerIn: number, dir: number, lean: number): void {
+  private pickSide(h: number, brakeIn: number, steerIn: number, dir: number, uphill: number): void {
     const st = Math.abs(this.steer) > 0.25 ? Math.sign(this.steer) * dir : 0;
     this.sinceSteer = st !== 0 ? 0 : this.sinceSteer + h;
     if (brakeIn < 0.03 && this.brake < 0.06) this.brakeSide = 0;
     else if (st !== 0) this.brakeSide = st;
     else if (this.brakeSide === 0) {
       this.brakeSide = Math.abs(steerIn) > 0.03 ? Math.sign(steerIn) * dir : this.sinceSteer < 0.35 ? this.lastSteerSign
-        : Math.abs(lean) > 0.07 ? Math.sign(lean)
+        : Math.abs(uphill) > 0.08 ? Math.sign(uphill)
           : this.sinceSteer < 4 ? this.lastSteerSign : -this.lastBrake;
     }
     if (st !== 0) this.lastSteerSign = st;
@@ -926,7 +945,7 @@ export class SkierSim {
     this.fvz = (L.vz + R.vz) / 2;
     this.shareLp = 0.5;
     this.gripCap = 30;
-    this.aFeet = this.cpLp = this.course = this.copTrim = this.cpStar = this.fricLp = this.brakeLean = this.betaLp = this.bRef = this.drift = this.feather = this.accLack = this.yLast = this.wrongEdge = 0;
+    this.aFeet = this.cpLp = this.course = this.copTrim = this.cpStar = this.fricLp = this.brakeLean = this.betaLp = this.bRef = this.swung = this.runOut = this.came = this.skids = this.minds = this.drift = this.feather = this.accLack = this.yLast = this.wrongEdge = 0;
     for (const f of this.feet) {
       f.lift = 0;
       f.contact.clear();
@@ -1028,13 +1047,18 @@ export class SkierSim {
     this.wedge = lp(this.wedge, wedgeIn, 0.14);
     this.tuck = lp(this.tuck, tuckIn, 0.2);
     const wedge = this.wedge;
-    /* Light braking inside a turn is a drift; without a turn, or near full braking, the skis go across the path at once. */
-    const inTurn = sat(Math.abs(this.steer) * 3 - 0.5) * (1 - sat((this.brake - 0.45) / 0.3));
+    /*
+     * Braking inside a turn is a drift: the skis point further into the turn than the path runs. Without a turn, for a
+     * stop, and at a slow pace also when the brake is pulled far, they go across the path at once.
+     */
+    const hard = sat((this.brake - 0.45) / 0.3), halt = pose && pose.stop !== 0 ? pb : 0;
+    const inTurn = sat(Math.abs(this.steer) * 3 - 0.5) * (1 - hard) + sat(Math.abs(this.steer) * 6 - 0.5) * sat((speed - DRIFT_FROM - this.brake * (1 - this.brakeTurn)) / 2) * (1 - halt) * hard;
     this.brakeTurn = lp(this.brakeTurn, inTurn, inTurn > this.brakeTurn ? 0.05 : 0.35 - 0.25 * sat((brakeIn - 0.7) / 0.2));
     const brake = this.brake * (1 - this.brakeTurn);
     const across = Math.min(1, brake * 1.6);
-    const drifting = this.brake * this.brakeTurn;
-    this.pickSide(h, brakeIn, steerIn, dir, lean);
+    /* A brake that is let go ends the drift at once. */
+    const drifting = Math.min(this.brake, brakeIn) * this.brakeTurn;
+    this.pickSide(h, brakeIn, steerIn, dir, lean + ry);
 
     /* How far the skis run inside the loose layer instead of on a firm base. */
     this.deep = lp(this.deep, (1 - (L.snow.groomed + R.snow.groomed) / 2) * sat((Math.min(L.snow.loose, R.snow.loose) - 0.05) / 0.1) * sat(((L.hs - L.y + R.hs - R.y) / 2 - 0.004) / 0.025), 0.1);
@@ -1102,6 +1126,20 @@ export class SkierSim {
       const a = gN * Math.tan(clamp(pose.lean * 1.5 * Math.min(1, leanMax / 0.72), -leanMax, leanMax)) * dir;
       aWant += (a - aWant) * pb;
     }
+    /*
+     * Who brakes without steering wants to go on in the same direction: the skis that swing back under a leaning body carry
+     * it off, and the skier steers against that until the old course is reached.
+     */
+    if (Math.abs(this.steer) > 0.05 || speed < 2) this.minds = 0;
+    else if (brakeIn > 0.05 && this.brake > 0.05) {
+      if (this.minds === 0) this.bound = Math.atan2(this.vx, -this.vz);
+      this.minds = 1;
+    } else this.minds = Math.max(0, this.minds - h / 1.2);
+    if (this.minds > 0 && brakeIn < 0.05) {
+      const off = Math.atan2(this.vx, -this.vz) - this.bound, slip = Math.atan2(vl, vf);
+      const strays = Math.atan2(Math.sin(off), Math.cos(off)) + (X * Math.cos(slip) - Y * Math.sin(slip)) / speed;
+      aWant -= clamp(2.5 * speed * strays, -0.35 * gN, 0.35 * gN) * Math.min(1, 2 * this.minds) * (1 - pb) * help;
+    }
     /* The slope already uses part of the platform force. */
     const specMax = Math.max(0.55 * Math.abs(aWant), 1.05 * gN * Math.tan(leanMax) * firmer + (aWant > 0 ? gr : -gr));
     aWant = clamp(aWant, -specMax, specMax);
@@ -1118,6 +1156,20 @@ export class SkierSim {
     const closed = back * sat((9.5 - speed) / 3) * sat((over * Math.sign(this.steer) * dir - UPHILL + 0.33) / 0.25);
     aWant *= 1 - closed;
     const ask = Math.abs(aWant) / Math.max(0.5, aTurn);
+    /*
+     * Drifted turn. The snow pushes at right angles to the skis: at a slip angle b the share cos b bends the path and sin b
+     * brakes. So the force across the path that turn and slope need and the braking that is asked for give both the angle
+     * and the platform force; where the platform cannot carry both, the turn comes first.
+     */
+    const fullDrift = sat((this.brake - 0.65) / 0.25) * this.brakeTurn;
+    let skidTo = 0.95 * drifting, aDrift = aWant;
+    if (fullDrift > 0) {
+      const slipNow = T.slipAngle, sideways = aWant - (gr * Math.cos(slipNow) + G * fy * dir * Math.sin(slipNow));
+      const slipTo = Math.max(DRIFT, Math.atan2(SKID * gN, Math.abs(sideways)));
+      skidTo += (slipTo * this.brakeTurn - skidTo) * fullDrift;
+      const holds = DRIFT_HOLD * 1.05 * gN * Math.tan(leanMax) * firmer;
+      aDrift += (Math.sign(aWant || 1) * Math.min(holds, Math.abs(sideways) / Math.cos(slipTo)) + gr - aWant) * fullDrift;
+    }
     const kappa = (aWant * dir) / v2;
     T.kappaRef = kappa;
     /* Share of the steered technique in this turn, by speed and by how much steering is asked for. */
@@ -1160,8 +1212,9 @@ export class SkierSim {
     if (brake > 0.02 && bs !== 0) {
       const flat = (beta + bs * ACROSS * across) * slow0;
       const path = (psi + beta) * bs;
-      const far = 1.62 + 0.8 * sat((speed - 0.7) / 2);
-      const aim = Math.min(path + ACROSS * across, Math.max(far, path + 0.35 * across));
+      /* A turn that ends in a stop has come round already: its skis are back across the hill before they stand. */
+      const round = 1.8 * Math.abs(this.steer), far = 1.62 + 0.8 * sat((speed - 0.7 - round) / (2 + round));
+      const aim = Math.min(path + ACROSS * across, Math.max(far, path + (0.35 + 0.3 * Math.abs(this.steer) * (1 - sat((sinA - 0.1) / 0.2))) * across));
       /* Skis that still run along the slope are turned uphill until they stop. */
       const rest = Math.PI / 2 + 0.6 * sat((vf - 0.3) / 1.2);
       const onSlope = (aim + (rest - aim) * across * (1 - sat((speed - 0.6) / 1.2))) * bs - psi;
@@ -1180,10 +1233,14 @@ export class SkierSim {
     this.keep = brake < 0.02 ? 1 : Math.min(this.keep, sat(lean * bs * 2.2 - 0.2));
     const kept = across * this.keep * (1 - turned);
     const loose = across * (1 - turned - kept) * sat(Math.abs(veer) / 0.3 - 0.5) * slow;
+    /* Out of a stop into a turn: the skis swing round while the body stands light above them, then the edges are set. */
+    const astray = beta * Math.sign(aWant * dir);
+    const light = 1 - this.runOut * (astray > 0 ? sat((astray - 0.03) / 0.2) : 0.9 * sat(Math.abs(this.swung) / 0.6)) * (1 - brake);
+    this.runOut = Math.max(this.runOut - h / 0.6, across, fullDrift);
     /* Without steering both skis of a plough carry the same, so the slope draws the path into the fall line. */
-    const aLat = aWant * (1 - brake) + bs * aBrake * (turned + 0.75 * kept) + gr * Math.max(loose, 0.4 * plough * (1 - Math.abs(this.steer)));
+    const aLat = (aDrift * light + gr * (1 - light)) * (1 - brake) + bs * aBrake * (turned + 0.75 * kept) + gr * Math.max(loose, 0.4 * plough * (1 - Math.abs(this.steer)));
     /* The legs turn under a trunk that keeps facing down the hill. */
-    const quiet = Math.max(across, 1.3 * this.rot);
+    const quiet = Math.max(across, 1.3 * this.rot, fullDrift);
     const twistRef = clamp(-beta, -1.3, 1.3) * 0.55 * quiet * slow;
     this.turnRate = lp(this.turnRate, clamp((twistRef - this.turnOut) / h, -4, 4) * across, 0.04);
     this.turnOut = twistRef;
@@ -1220,11 +1277,20 @@ export class SkierSim {
     /* Reference: a lean that starts and stops with angular accelerations the edges can really produce. */
     const er = leanT - this.lr;
     const quickly = 1 + Math.max(1.1 * loose, this.rot * (1 + 2 * help));
-    const leanStop = LEAN_STOP * quickly;
-    const v0 = leanStop / 5.5;
-    const vr = Math.sign(er) * (Math.sqrt(2 * leanStop * Math.abs(er) + v0 * v0) - v0);
-    this.upward = lp(this.upward, this.rot * Math.max(0, -this.lr * Math.sign(vr - this.lrd)) * sat((Math.abs(vr - this.lrd) * 14) / LEAN_START), 0.1);
-    const leanStart = LEAN_START + UPWARD * this.upward;
+    /* A body that comes over from the other side meets skis that carry little yet: they can neither throw nor catch it as fast as from a straight run. */
+    this.came = lp(this.came, this.lr, 0.3);
+    const crossing = Math.max(across, sat((-this.came * Math.sign(leanT)) / 0.35 - 0.1) * sat(Math.abs(leanT) / 0.35));
+    const racing = P.leanStop / DEFAULT_PARAMS.leanStop - 1;
+    const leanStop = (P.leanStop + (DEFAULT_PARAMS.leanStop - P.leanStop) * crossing) * quickly;
+    /* The slower the ride, the faster the skis have to swing round under the same lean: there the body arrives more gently. */
+    const v0 = leanStop / (5.5 - 2 * racing * sat((18 - speed) / 3) * (1 - crossing));
+    /* The body rolls over the feet on an arc: any faster, and the skis would leave the snow under it. */
+    const cr = Math.max(0.35, Math.cos(this.lr)), rest = (0.7 * gN) / cr;
+    const carried = 0.45 * Math.min(gN / cr, gN * cr + Math.max(0, aFeet * Math.sin(this.lr)));
+    const roll = Math.sqrt((rest + (carried - rest) * racing * crossing) / len) * (1 + this.rot);
+    const vr = clamp(Math.sign(er) * (Math.sqrt(2 * leanStop * Math.abs(er) + v0 * v0) - v0), -roll, roll);
+    this.upward = lp(this.upward, this.rot * Math.max(0, -this.lr * Math.sign(vr - this.lrd)) * sat((Math.abs(vr - this.lrd) * 14) / P.leanStart), 0.1);
+    const leanStart = P.leanStart + (DEFAULT_PARAMS.leanStart - P.leanStart) * crossing + UPWARD * this.upward;
     const lrdd = clamp((vr - this.lrd) * 14, -leanStart, leanStart);
     this.lrd += lrdd * h;
     this.lr += this.lrd * h;
@@ -1328,7 +1394,7 @@ export class SkierSim {
     const rel = Math.min(angMax, 0.17);
     edgeCmd = clamp(edgeCmd, lean - (lean > 0 ? rel : angMax), lean + (lean < 0 ? rel : angMax));
     /* Boots tip against the body only as fast as hip and knee can turn. On downhill skis they hold a carved turn against the terrain, and any delay there would make it swing. */
-    const deepIn = Rsc > 40 ? 1 + 7 * (1 - this.rot) * sat((Math.abs(lean) - 0.44) / 0.2) : 1, tipFirm = TIP.firm * deepIn, tipMax = TIP.rate * deepIn, tipStart = TIP.start * deepIn * deepIn;
+    const deepIn = 1 + 7 * (Rsc > 40 ? 1 : sat(drifting * 4)) * (1 - this.rot) * sat((Math.abs(lean) - 0.44) / 0.2), tipFirm = TIP.firm * deepIn, tipMax = TIP.rate * deepIn, tipStart = TIP.start * deepIn * deepIn;
     const tipV = clamp((edgeCmd - lean - this.ang) * tipFirm * 0.5, -tipMax, tipMax);
     this.angV += clamp(tipFirm * (tipV - this.angV), -tipStart, tipStart) * h;
     this.ang += this.angV * h;
@@ -1358,7 +1424,13 @@ export class SkierSim {
     /* ---------------------------------------------------------------- yaw command */
     /* A ski that carries load always runs at a small angle to its path; holding against it would only twist the trunk. */
     this.betaLp = lp(this.betaLp, clamp(beta, -0.06, 0.06) * sat(Math.abs(lean) / 0.2) * (1 - brake), 0.25);
-    let betaRef = this.betaLp * (1 - drift) * (1 - this.rot) - Math.sign(kappa) * Math.max(0.26 * drift * (1 - closed) * (1 - plough) * (1 - 0.8 * this.strides), 0.95 * drifting, steerSkid);
+    /* Nothing is turned into the new side before the edges of the old one let go. Skis that skid across their path have no groove that holds them. */
+    this.skids = Math.max(this.skids - h / 0.3, sat((Math.abs(beta) - 0.2) / 0.3) * sat(drifting * 2));
+    const groove = 1 - this.skids;
+    const oldEdge = sat((-(L.edge + R.edge) * 0.5 * Math.sign(aWant * dir) - 0.02) / 0.15);
+    /* Skis that come flat out of the old turn already point a little into the new one, so that the snow turns the feet when the body arrives. */
+    const enter = racing * (crossing - across) * (1 - this.rot) * (1 - plough) * (1 - oldEdge) * Math.min(1, ask);
+    let betaRef = this.betaLp * (1 - drift) * (1 - this.rot) * (1 - enter * (this.betaLp * kappa > 0 ? 1 : 0)) - Math.sign(kappa) * Math.max(0.08 * enter, 0.26 * drift * (1 - closed) * (1 - plough) * (1 - 0.8 * this.strides), skidTo * (1 - oldEdge * groove), steerSkid);
     /* Point the skis further into the turn while the feet lack the sideways acceleration that balance asks for. */
     this.accLack = lp(this.accLack, (aF - aFeet) * dir, 0.04);
     betaRef -= clamp(ACC_YAW * this.accLack, -0.1, 0.1) * sat(speed / 4) * sat(Math.abs(lean) / 0.35 - 0.2) * (1 - brake);
@@ -1367,8 +1439,16 @@ export class SkierSim {
     const pivot = ((0.32 + 0.3 * Math.max(brake, this.rot)) / (Math.abs(X) + 0.08)) * (1 - 0.8 * ahead0);
     this.bRef += clamp((betaRef - this.bRef) / 0.02, -pivot, pivot) * h;
     /* A steered skid runs out while the edges change; skis torn back at once would jerk the knees along. */
-    if (Math.abs(this.bRef) > Math.abs(betaRef) || this.bRef * betaRef < 0) this.bRef += (betaRef - this.bRef) * Math.min(1, h / (0.05 + 0.07 * this.rot * (1 - brake)));
-    betaRef = this.bRef;
+    if (Math.abs(this.bRef) > Math.abs(betaRef) || this.bRef * betaRef < 0) {
+      const back = (betaRef - this.bRef) * Math.min(1, h / (0.05 + 0.07 * this.rot * (1 - brake))), most = (RETURN / (Math.abs(X) + 0.08)) * h;
+      this.bRef += this.runOut > 0 ? clamp(back, -most, most) : back;
+    }
+    /* Skis that stand across for a stop come back from where they are, no faster than the body swings round with them. */
+    const stopping = sat(brakeIn * 5) * (1 - this.brakeTurn);
+    if (brake > 0.02) this.swung += (clamp(beta, -1.6, 1.6) - this.bRef - this.swung) * stopping;
+    const home = (RETURN / (Math.abs(X) + 0.08)) * h * (1 - stopping);
+    this.swung -= clamp(this.swung, -home, home);
+    betaRef = this.bRef + this.swung * (1 - stopping);
     T.betaRef = betaRef;
     /* The pole on the side of the new turn is planted as the edges let go. Up the hill there is nothing to plant it for. */
     if (this.tapDue !== 0 && (L.edge + R.edge) * this.tapDue > -0.36) {
@@ -1383,7 +1463,7 @@ export class SkierSim {
     /* Follow the path that is really being skied, not the one that is wanted. */
     const aPath = aFeet + 0.8 * clamp(aF - aFeet, -12, 12);
     const omPath = (((aPath + (aLat - aPath) * plough) * dir) / Math.max(1, speed)) * (1 - across * (1 - Math.max(0, Math.cos(beta))));
-    let omRef = track * (omPath * (1 - 0.6 * wait) + 11 * clamp(beta - betaRef, -1.2, 1.2) * (1 - wait) - 0.9 * clamp(this.twist - twistRef, -0.6, 0.6)) + (1 - track) * this.steer * 1.1 * (1 - closed);
+    let omRef = track * (omPath * (1 - 0.6 * wait) + 11 * clamp(beta - betaRef, -1.2, 1.2) * (1 - wait * groove) - 0.9 * clamp(this.twist - twistRef, -0.6, 0.6)) + (1 - track) * this.steer * 1.1 * (1 - closed);
     if (across > 0) {
       /* The body leans across the skis, so they can only be pivoted quickly while it stands above them. */
       const rate = clamp(0.62 / (Math.abs(X) + 0.08), 1.2, 6) * (1 - 0.4 * deep);
@@ -1410,7 +1490,10 @@ export class SkierSim {
     lenT += (LEG.tuck - lenT) * this.tuck;
     if (pose && pb > 0) lenT += (LEG.rest + 0.08 - 0.45 * sat(pose.flexion) - lenT) * pb;
     /* A hop seen by the camera is a tap on the jump key. */
-    if (this.jumpLeft <= 0 && ((input.jump && !this.jumpKey) || (pose && pose.hop && this.hopLeft <= 0))) this.hopLeft = TAP;
+    const pressed = input.jump && !this.jumpKey;
+    /* Pressed again before the skis are off the snow: the legs bend once more, unless the body rises too fast to be held. */
+    if (pressed && this.jumpLeft > 0 && Math.max(0, lenD) * lenD < 2 * HOLD_BACK * gN * (LEG.max - len)) this.jumpLeft = 0;
+    if (this.jumpLeft <= 0 && (pressed || (pose && pose.hop && this.hopLeft <= 0))) this.hopLeft = TAP;
     this.jumpKey = input.jump;
     this.hopLeft = Math.max(0, this.hopLeft - h);
     const wantJump = input.jump || this.hopLeft > 0;
@@ -1433,8 +1516,12 @@ export class SkierSim {
      * In a steered turn the legs carry the planned load and give way to a sudden bite of the edges.
      */
     const held = Math.max(8, 1.2 * Math.abs(aWant));
-    const aHeld = this.rot > 0 ? aFeet + (clamp(aFeet, -held, held) - aFeet) * this.rot : aFeet;
-    const ff = Mb * Math.max(0, gN * cl + (aHeld * (1 - wait) - gr) * sp - len * leanV * leanV, gN / Math.max(0.36, cl) - 0.5 * gN * sat((0.3 - Math.abs(lean)) / 0.3)) * (1 - 0.6 * wait) * (1 - 0.55 * deep * loose);
+    let aHeld = this.rot > 0 ? aFeet + (clamp(aFeet, -held, held) - aFeet) * this.rot : aFeet;
+    /* Skis that drift push the more, the more they carry: legs that answered every bite with more load would make them chatter. */
+    aHeld += (gr + gN * clamp(Math.tan(lean), -3.2, 3.2) - aHeld) * sat(drifting * 2) * (1 - this.rot);
+    /* Legs that pushed with the whole weight while the body rolls into the turn would be straight before the skis carry. */
+    const rolls = lean * leanV > 0 ? 1.4 * racing * crossing * len * leanV * leanV : 0;
+    const ff = Mb * Math.max(0, gN * cl + (aHeld * (1 - wait) - gr) * sp - len * leanV * leanV, gN / Math.max(0.36, cl) - Math.max(0.5 * gN * sat((0.3 - Math.abs(lean)) / 0.3), rolls)) * (1 - 0.6 * wait) * (1 - 0.55 * deep * loose);
     const wl = 7.5;
     const strength = P.legStrength * M * G * (1 + 0.35 * assist);
     /* A straight leg carries but cannot grow longer, and the one outside of a turn is straight first. */
@@ -1444,9 +1531,9 @@ export class SkierSim {
     /* A leaning skier does not give up the support of the outside leg to get lower. */
     const rising = sat(-Math.sign(lean) * leanV * 1.5 - 0.3);
     const sinks = 0.9 - 0.8 * sat((Math.abs(lean) - 0.15) / 0.5) * (1 - sat((len - 1) / 0.1)) * (1 - rising);
-    const give = ff * (this.hopLeft > 0 ? Math.max(0.65, sinks) : sinks);
+    const give = ff * (this.hopLeft > 0 ? Math.max(HOLD_BACK, sinks) : sinks);
     /* From edge to edge the body passes low over the skis: the legs fold so that it is not thrown up by standing upright. */
-    this.stand = Math.min(this.stand + 0.6 * h, H + 0.06, LEG.max);
+    this.stand = Math.min(this.stand + (0.6 + 0.45 * racing * crossing) * h, H + 0.06, LEG.max);
     /* The foot outside of a turn is further away than the middle of the feet; its knee stays bent, except at walking pace. */
     const longest = LEG.max + (LEG.outside - LEG.max) * sat((speed - 2) / 3);
     const wide = 0.5 * sideW * Math.abs(sp), most = Math.sqrt(longest * longest - 0.25 * sideW * sideW + wide * wide) - wide;
@@ -1506,7 +1593,7 @@ export class SkierSim {
     /* Lever of the loaded foot: the boots are not side by side in a turn. */
     const Yl = Y - lead * (shareR - 0.5);
     /* Pressure point wanted ahead of the boots for the balance. */
-    const pull = (mr * ((130 - 35 * this.bite) * (Y - yRef) + 20 * (Yd - (1 - brake) * (om - omPath) * X) + fricAcc + aCor) * H) / Math.max(150, pressN);
+    const pull = (mr * ((130 - 35 * this.bite) * (Y - yRef) + 20 * (Yd - (1 - Math.max(brake, this.runOut)) * (om - omPath) * X) + fricAcc + aCor) * H) / Math.max(150, pressN);
     const cpWant = Yl + pull;
     /*
      * In a turn the pressure point also steers the skis, so it stays near the place where they turn as wanted.
@@ -1712,6 +1799,7 @@ export class SkierSim {
      */
     /* The help also keeps the chest quiet while the legs turn the skis across and hold them there. */
     if (across > 0) bodyTorque += clamp(60 * (this.twist - twistRef) - 9 * this.bodyOm, -20, 20) * across * assist * slow;
+    if (fullDrift > 0) bodyTorque += clamp(60 * (this.twist - twistRef) + 9 * (omPath - this.bodyOm), -20, 20) * fullDrift * assist;
     if (this.tap > 0) bodyTorque += clamp(90 * (this.twist - twistRef) + 22 * (omPath - this.bodyOm), -TAP_TORQUE, TAP_TORQUE) * Math.sin(Math.PI * this.tap) * this.rot;
     this.bodyOm += (bodyTorque / Ib) * h;
     this.twist += (om - this.bodyOm) * h;
@@ -1740,7 +1828,8 @@ export class SkierSim {
     this.loadLp = lp(this.loadLp, Math.hypot(T.normal.x + T.lateral.x, T.normal.y + T.lateral.y, T.normal.z + T.lateral.z) / (M * G), 0.03);
     const latA = (T.lateral.x * rx + T.lateral.y * ry + T.lateral.z * rz) / M + gr;
     this.curv = lp(this.curv, speed > 1 ? clamp((latA * Math.abs(vf) * dir) / (speed * v2), -0.5, 0.5) : 0, 0.06);
-    const slipping = Math.min(L.contact.use, R.contact.use) > 0.93 && Math.max(L.contact.slipMean, R.contact.slipMean) > 0.06 * speed + 0.4 && this.brake < 0.05 && drift < 0.1 && this.rot < 0.1;
+    /* Flat skis between two turns always slide a little: that says nothing about the hold of the edges to come. */
+    const slipping = lean * aWant > 0 && Math.abs(lean) > 0.15 && Math.min(L.contact.use, R.contact.use) > 0.93 && Math.max(L.contact.slipMean, R.contact.slipMean) > 0.06 * speed + 0.4 && this.brake < 0.05 && drift < 0.1 && this.rot < 0.1;
     const have = Math.abs(this.curv) * v2;
     /* Balance torque that keeps on holding the body up from the inside: the skis do not run the turn it leans for. */
     this.hang = lp(this.hang, this.rot * sat((-fb * Math.sign(lean)) / 200), 0.08);

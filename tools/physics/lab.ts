@@ -1,8 +1,9 @@
 /* Measurements shared by the physics tests and the report script. Every function returns plain numbers. */
 import { Terrain } from '../../src/world/terrain';
 import { makeSyntheticResort } from '../../src/world/synthetic';
-import { SkierSim, neutralInput, type SkierParams } from '../../src/physics';
+import { SkierSim, neutralInput, raceParams, type SkierParams } from '../../src/physics';
 import type { ControlInput, SkierState } from '../../src/core/types';
+import type { SkiType } from '../../src/core/ui';
 
 export const RAD = Math.PI / 180;
 export const DT = 1 / 120;
@@ -172,4 +173,142 @@ export function plough(slope: number, v0 = 6, wedge = 1) {
 export function energy(s: SkierState): number {
   const m = -s.forces.gravity.y / 9.81;
   return m * (0.5 * s.speed * s.speed + 9.81 * s.com.y);
+}
+
+interface Ride { hard?: number; assist?: number; brake?: number; off?: number }
+
+/** A racer who runs straight, `off` degrees to the right of the fall line, with the controls in hand. */
+function racer(ski: SkiType, slope: number, off: number, kmh: number, o: Ride) {
+  const sim = new SkierSim(plane({ slope, hard: o.hard ?? 0.9 }), { params: raceParams(ski) }), input = neutralInput(), s = sim.state;
+  sim.reset(200, -300, Math.PI + off * RAD, kmh / 3.6);
+  input.assist = o.assist ?? 0.7;
+  /** Direction of the path from the fall line, deg, positive to the right. */
+  const way = () => turned(Math.atan2(s.vel.x, -s.vel.z) - Math.PI) / RAD;
+  return { sim, s, input, way, fall: () => (s.mode === 'crash' ? `FALL ${s.crashReason}` : '') };
+}
+const turned = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** e. The brake alone, 1.5 s long, on a straight run across the slope: how far the path leaves the straight, positive to the right. */
+export function courseKept(ski: SkiType, slope: number, off: number, kmh: number, o: Ride = {}) {
+  const { sim, s, input, way, fall } = racer(ski, slope, off, kmh, o);
+  run(sim, 0.4, input);
+  const h0 = way(), x0 = s.com.x, z0 = s.com.z, ux = s.vel.x / Math.hypot(s.vel.x, s.vel.z), uz = s.vel.z / Math.hypot(s.vel.x, s.vel.z);
+  let most = 0;
+  input.brake = o.brake ?? 1;
+  run(sim, 1.5, input, () => {
+    if (s.speed * 3.6 > 30) most = Math.max(most, Math.abs(turned((way() - h0) * RAD) / RAD));
+  });
+  const end = turned((way() - h0) * RAD) / RAD, metres = -(s.com.x - x0) * uz + (s.com.z - z0) * ux, slow = s.speed * 3.6;
+  input.brake = 0;
+  run(sim, 0.7, input);
+  return { end, most, metres, kmh: slow, after: turned((way() - h0) * RAD) / RAD, slip: sim.debug.slipAngle / RAD, fall: fall() };
+}
+
+/** Seconds, steering to the side of the ride, brake. */
+export const MIXES: Record<string, [number, number, number][]> = {
+  'steer, then brake': [[1, 1, 0], [1.5, 1, 1], [1, 1, 0]],
+  'steer and brake at once, let go': [[1.2, 1, 1], [1.2, 1, 0]],
+  'both let go': [[1.2, 1, 1], [1.2, 0, 0]],
+  'brake let go, other key': [[1.2, 1, 1], [1.2, -1, 0]],
+  'brake, then steer': [[0.7, 0, 1], [1.2, 1, 1], [1, 1, 0]],
+  'brake, short, then steer': [[0.25, 0, 1], [1.2, 1, 1], [1, 1, 0]],
+  'other side under the brake': [[1, 1, 1], [1.2, -1, 1], [1, -1, 0]],
+  'other side out of a turn': [[1, 1, 0], [1.2, -1, 1], [1, -1, 0]],
+  'key let go under the brake': [[1, 1, 1], [0.8, 0, 1], [1, 0, 0]],
+  'brake in two pulls': [[0.5, 1, 0], [0.3, 1, 1], [0.3, 1, 0], [0.3, 1, 1], [1, 1, 0]],
+  'half a key and full brake': [[1.2, 0.5, 1], [1, 0.5, 0]],
+  'a third of the key': [[1.2, 0.3, 1], [1, 0.3, 0]],
+};
+
+/** f. Brake and steering one after the other (`brake` scales the first): way of the path, evenness of force and lean, and the seconds from letting go of the brake until the slip angle is that of the turn without it, or below 8 degrees. */
+export function mixed(ski: SkiType, slope: number, kmh: number, side: number, script: [number, number, number][], o: Ride = {}) {
+  const { sim, s, input, way, fall } = racer(ski, slope, 0, kmh, o);
+  run(sim, 0.4, input);
+  const force = () => Math.hypot(s.forces.snowNormal.x + s.forces.snowLateral.x, s.forces.snowNormal.y + s.forces.snowLateral.y, s.forces.snowNormal.z + s.forces.snowLateral.z) / -s.forces.gravity.y;
+  let jolt = 0, tip = 0, f = force(), lean = s.lean, rate = 0, braked = 0, k = 0;
+  let slips: number[] = [];
+  for (const [time, steer, brake] of script) {
+    input.steer = steer * side;
+    if (brake > 0.5 || braked > 0.5) slips = [];
+    braked = brake;
+    input.brake = brake * (o.brake ?? 1);
+    run(sim, time, input, () => {
+      if (s.mode === 'crash') return false;
+      if (brake <= 0.5) slips.push(Math.abs(sim.debug.slipAngle) / RAD);
+      if (k++ % 2) return;
+      const g = force(), w = (s.lean - lean) / RAD / (2 * DT);
+      jolt = Math.max(jolt, Math.abs(g - f));
+      if (k > 3) tip = Math.max(tip, Math.abs(w - rate));
+      f = g;
+      lean = s.lean;
+      rate = w;
+    });
+  }
+  const own = Math.max(8, 1.2 * mean(slips.slice(-24)));
+  return { way: way() * side, kmh: s.speed * 3.6, jolt, tip, bite: slips.findIndex((a) => a < own) * DT, fall: fall() };
+}
+
+/** g. From a straight run into a full turn and from there into the opposite one: seconds until the body and the edges are over. */
+export function edgeChange(ski: SkiType, slope: number, kmh: number, o: Ride = {}) {
+  const { sim, s, input, fall } = racer(ski, slope, 0, kmh, o), lean: number[] = [], edge: number[] = [];
+  run(sim, 0.4, input);
+  const half = 1.8, n = Math.round(half / DT);
+  for (const dir of [1, -1]) {
+    input.steer = dir;
+    run(sim, half, input, () => {
+      lean.push(s.lean / RAD);
+      edge.push((s.skis[0].edge + s.skis[1].edge) / 2 / RAD);
+    });
+  }
+  const steady = (a: number[], end: number) => mean(a.slice(end - 48, end)), when = (a: number[], from: number, v: number) => {
+    for (let i = from; i < a.length; i++) if (Math.sign(v) * (a[i] - v) >= 0) return (i - from + 1) * DT;
+    return NaN;
+  };
+  const top = steady(lean, 2 * n), upright = when(lean, n, -0.01), flat = when(edge, n, -0.01), l = when(lean, n, 0.8 * top), e = when(edge, n, 0.8 * steady(edge, 2 * n));
+  let rate = 0;
+  for (let i = n + 4; i < 2 * n; i++) rate = Math.max(rate, Math.abs(lean[i] - lean[i - 4]) / (4 * DT));
+  return { upright, lean: l, edge: e, leanUp: l - upright, edgeUp: e - flat, first: when(lean, 0, 0.8 * steady(lean, n)), rate, top, fall: fall() };
+}
+
+/** h. A key that is only touched. */
+export function tapped(ski: SkiType, slope: number, kmh: number, o: Ride = {}) {
+  const { sim, s, input, way, fall } = racer(ski, slope, 0, kmh, o);
+  run(sim, 0.4, input);
+  const h0 = way(), x0 = s.com.x;
+  let lean = 0;
+  input.steer = 1;
+  run(sim, 0.1, input);
+  input.steer = 0;
+  run(sim, 1.4, input, () => {
+    lean = Math.max(lean, Math.abs(s.lean) / RAD);
+  });
+  return { lean, course: way() - h0, aside: x0 - s.com.x, fall: fall() };
+}
+
+/** i. Brake until the skier stands. */
+export function hockey(ski: SkiType, slope: number, kmh: number, steer: number, o: Ride = {}) {
+  const { sim, s, input, fall } = racer(ski, slope, o.off ?? 0, kmh, o);
+  run(sim, 0.3, input);
+  let path = 0;
+  input.brake = 1;
+  input.steer = steer;
+  const time = run(sim, 14, input, () => {
+    path += s.speed * DT;
+    return s.speed > 0.4 && s.mode !== 'crash';
+  });
+  return { way: path, time, across: turned(s.heading - Math.PI) / RAD, fall: fall() };
+}
+
+/** j. A control held for 2 s out of a straight run down the fall line: course change deg, way to the side m and speed km/h after 1 s and 2 s. */
+export function heldControl(ski: SkiType, slope: number, kmh: number, steer: number, brake: number, o: Ride = {}) {
+  const { sim, s, input, way, fall } = racer(ski, slope, 0, kmh, o);
+  run(sim, 0.5, input);
+  const h0 = way(), x0 = s.com.x, from = s.speed * 3.6;
+  input.steer = steer;
+  input.brake = brake;
+  const at = [1, 2].map(() => {
+    run(sim, 1, input);
+    return { course: way() - h0, aside: x0 - s.com.x, kmh: s.speed * 3.6 };
+  });
+  return { from, at, fall: fall() };
 }
