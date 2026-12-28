@@ -25,7 +25,7 @@ interface Runner {
   passed: number;
 }
 
-const COUNTDOWN = 5;
+export const COUNTDOWN = 5;
 const MARK = 25;
 /** Time between two starters, s: the first leaves while the player is still counted down. */
 const INTERVAL = 0.95;

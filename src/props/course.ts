@@ -5,6 +5,7 @@ import {
 import type { V3 } from '../core/types';
 import { smoothLine, type CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
+import { COUNTDOWN } from '../game/race';
 import { Bodies } from './bodies';
 import { Geo, MATS, type Mat } from './kit/geo';
 import { hook, type Patch } from './kit/material';
@@ -185,6 +186,9 @@ export class Course {
   private readonly m = new Matrix4();
   private readonly q = new Matrix4();
   private time = 0;
+  /** First vertex of the clock in the start house, -1 without one, and the second it shows. */
+  private clockAt = -1;
+  private clockShows = 0;
 
   constructor(parent: Object3D, kit: Material, patch: Patch | undefined, private readonly terrain: Slope, quality: number, private readonly blocked: (x: number, z: number) => boolean) {
     this.root.name = 'course';
@@ -284,6 +288,7 @@ export class Course {
     this.bodies = new Bodies();
     this.nets.clear();
     this.wand = null;
+    this.clockAt = -1;
     this.pole.clear();
     this.panel.clear();
     for (const c of this.crowd) c.clear();
@@ -865,14 +870,11 @@ export class Course {
     this.m.makeRotationY(yaw).multiply(this.q.makeRotationZ(Math.PI / 2)).multiply(this.q.makeScale(0.7, 0.62, 0.7)).setPosition(w.x, y0 + 0.5, w.z);
     this.wand = { o: this.pole.add(this.m, 0.75, 0.05, 0.02), x: w.x, y: y0 + 0.5, z: w.z, yaw, t: -1 };
     if (!open) {
-      const clock = this.signs.label('clock', 120, 60, (cx, a, b) => {
-        cx.fillStyle = '#0a0b0c';
-        cx.fillRect(-2, -2, a + 4, b + 4);
-        cx.fillStyle = '#ff3a1c';
-        fitText(cx, '0:05', a / 2, b / 2 + 3, a - 16, 48, 700);
-      });
       const cp = at(1.5, F - 0.105);
-      this.board(boards, clock, cp.x, H - 0.46, cp.z, 0.54, 0.27, yaw);
+      this.clockAt = boards.pos.length / 3;
+      this.clockShows = COUNTDOWN;
+      for (let s = 0; s <= COUNTDOWN; s++) this.digits(s);
+      this.board(boards, this.digits(COUNTDOWN), cp.x, H - 0.46, cp.z, 0.54, 0.27, yaw);
       const name = this.titleLabel(setup);
       const f = at(0, F - 0.125);
       this.board(boards, name, f.x, H + 0.03, f.z, 5.2, 0.4, yaw + Math.PI);
@@ -888,6 +890,26 @@ export class Course {
           }
       }
     }
+  }
+
+  private digits(second: number) {
+    return this.signs.label(`clock${second}`, 120, 60, (c, w, h) => {
+      c.fillStyle = '#0a0b0c';
+      c.fillRect(-2, -2, w + 4, h + 4);
+      c.fillStyle = '#ff3a1c';
+      fitText(c, `0:0${second}`, w / 2, h / 2 + 3, w - 16, 48, 700);
+    });
+  }
+
+  /** Seconds until the player may start, on the clock in the start house. */
+  countdown(seconds: number): void {
+    const s = Math.max(0, Math.min(COUNTDOWN, Math.ceil(seconds)));
+    if (this.clockAt < 0 || s === this.clockShows) return;
+    this.clockShows = s;
+    const r = this.digits(s);
+    const uv = this.banners.geometry.getAttribute('uv');
+    for (let k = 0; k < 4; k++) uv.setXY(this.clockAt + k, k === 0 || k === 3 ? r.u0 : r.u1, k < 2 ? r.v0 : r.v1);
+    uv.needsUpdate = true;
   }
 
   private titleLabel(setup: CourseSetup) {

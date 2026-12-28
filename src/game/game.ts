@@ -609,6 +609,7 @@ export class Game {
       else this.playStep(step);
       w.lifts.player = this.ride || this.phase === 'title' ? null : sim.state;
       w.lifts.update(step, sim.state.com, this.renderer.camera);
+      if (this.race) w.props.countdown(-this.race.clock);
       w.props.update(step, sim.state.com, this.renderer.camera);
       this.tracks();
     }

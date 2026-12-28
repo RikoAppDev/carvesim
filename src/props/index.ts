@@ -115,6 +115,11 @@ export class Props {
     return this.course.nets.runs;
   }
 
+  /** Seconds until the start, on the clock in the start house. */
+  countdown(seconds: number): void {
+    this.course.countdown(seconds);
+  }
+
   /** Markers and nets as they were before the run. */
   reset(): void {
     this.markers.reset();
