@@ -37,7 +37,7 @@ export class LostCard {
 
 /** Message in place of the game where it cannot be drawn. */
 export function cannotDraw(root: HTMLElement): void {
-  let l: Settings['language'] = 'sk';
+  let l: Settings['language'] = 'en';
   try {
     l = (JSON.parse(localStorage.getItem('skier.settings.v1') ?? '{}') as Partial<Settings>).language ?? l;
   } catch {

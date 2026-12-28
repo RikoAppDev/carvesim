@@ -79,7 +79,7 @@ export const DEFAULT_ENV: Environment = {
 };
 
 const DEFAULT_SETTINGS: Settings = {
-  language: 'sk',
+  language: 'en',
   quality: 'high',
   resolution: 1,
   volume: 0.8,

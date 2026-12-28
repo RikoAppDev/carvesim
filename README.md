@@ -1,6 +1,6 @@
 # CarveSim
 
-A realistic ski simulator that runs in the browser. Real mountains from elevation surveys, real pistes and lifts from OpenStreetMap, skis and snow computed with physics. The game speaks Slovak and English.
+A realistic ski simulator that runs in the browser. Real mountains from elevation surveys, real pistes and lifts from OpenStreetMap, skis and snow computed with physics. The game speaks English and Slovak.
 
 ![Skiing down a groomed piste](docs/screenshot.jpg)
 

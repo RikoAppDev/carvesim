@@ -5,13 +5,13 @@
   var box = document.getElementById('first');
   var last = performance.now();
   var pauses = [400, 900, 1800, 3000, 4500];
-  var english = false;
+  var slovak = false;
   try {
-    english = JSON.parse(localStorage.getItem('skier.settings.v1') || '{}').language === 'en';
+    slovak = JSON.parse(localStorage.getItem('skier.settings.v1') || '{}').language === 'sk';
   } catch (e) {}
-  var texts = english
-    ? ['No connection', 'The game could not be downloaded. Check your internet connection.', 'Try again']
-    : ['Spojenie vypadlo', 'Hru sa nepodarilo stiahnuť. Skontroluj pripojenie na internet.', 'Skúsiť znova'];
+  var texts = slovak
+    ? ['Spojenie vypadlo', 'Hru sa nepodarilo stiahnuť. Skontroluj pripojenie na internet.', 'Skúsiť znova']
+    : ['No connection', 'The game could not be downloaded. Check your internet connection.', 'Try again'];
   function wait(ms) {
     return new Promise(function (r) { setTimeout(r, ms); });
   }
