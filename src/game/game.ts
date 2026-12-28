@@ -21,7 +21,7 @@ import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
 import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
-import { GameUI, LESSONS } from '../ui';
+import { formatTime, GameUI, LESSONS } from '../ui';
 import { StayAwake } from '../ui/awake';
 import { touchOnly } from '../ui/device';
 import { liftTargets } from '../ui/map';
@@ -38,15 +38,17 @@ import { felled, Ground } from './ground';
 import { Impacts } from './impacts';
 import { Obstacles } from './obstacles';
 import { GateOpponents } from './opponents';
+import { handPrompt, type Offer } from './offer';
 import { OnFoot } from './onfoot';
 import { Patrol } from './patrol';
 import { Race, startOf } from './race';
 import { findSlope, School } from './school';
 import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
+import { Stage, type Playing, type Question } from './stage';
 import { newScene, setOff, touchPrompt, type TouchMove } from './touch';
 import { finishLane, keepRoom, stopBehind, Traffic } from './traffic';
 
-type Phase = 'title' | 'loading' | 'play' | 'paused' | 'results';
+type Phase = 'title' | 'loading' | 'stage' | 'play' | 'paused' | 'results';
 
 interface World {
   resort: Resort;
@@ -118,6 +120,10 @@ export class Game {
   race: Race | null = null;
   school: School | null = null;
 
+  /** Leads whoever plays in front of the camera; off with every other control. */
+  readonly stage: Stage;
+  private offer: Offer = '';
+  private readonly playing: Playing = { speed: 0, wild: false, prompt: false, waits: false };
   private readonly input: Input;
   private readonly control = neutralInput();
   private readonly metas = new Map<ResortId, UIResorts>();
@@ -222,9 +228,30 @@ export class Game {
     });
     this.ui.host(this.touch);
     this.tracker.onLost = () => {
-      if (this.phase === 'play') this.pause();
-      this.ui.toast(this.ui.t('tr_err_lost'), 'bad');
+      if (!this.stage.playing && !this.stage.busy) this.ui.toast(this.ui.t('tr_err_lost'), 'bad');
     };
+    this.stage = new Stage(
+      this.tracker,
+      {
+        freeze: () => {
+          if (this.phase !== 'loading') this.phase = 'stage';
+          this.input.clear();
+          this.audio.suspend();
+        },
+        run: () => {
+          this.phase = 'play';
+          void this.audio.resume();
+        },
+        loaded: () => (this.phase === 'stage' ? 1 : Math.min(0.99, this.coming?.haul.view().share ?? 0.99)),
+        counts: () => this.race?.phase === 'countdown',
+        pause: () => this.pause(),
+        act: () => this.action(this.ride || this.offer === '' ? 'interact' : this.offer),
+        answer: (q, side) => this.answer(q, side),
+        play: (n) => void this.audio.unlock().then(() => this.audio.play(n)),
+      },
+      this.ui.stageMemory,
+      (m) => this.ui.keepStage(m),
+    );
     this.applySettings(this.ui.settings);
     this.hud = {
       mode: 'free',
@@ -471,6 +498,7 @@ export class Game {
 
   private showTitle(): void {
     this.phase = 'title';
+    this.stage.close();
     this.ui.showTitle();
     if (this.world && !this.busy) this.titleScene();
     else this.ui.backdrop(true, true);
@@ -501,6 +529,7 @@ export class Game {
     void this.audio.resume();
     this.request = req;
     this.phase = 'loading';
+    if (this.byBody) this.stage.enter();
     try {
       this.env = req.env;
       if (!(await this.bring(req.resort)) || this.request !== req) return;
@@ -546,7 +575,7 @@ export class Game {
     } else {
       if (req.mode === 'school') {
         const lesson = LESSONS[req.lesson] ?? LESSONS[0];
-        this.school = new School(lesson, req.lesson, this.ui.settings.language, w.terrain);
+        this.school = new School(lesson, req.lesson, this.ui.settings.language, w.terrain, this.byBody);
         const s = findSlope(meta, w.terrain, lesson.slopeDeg);
         if (s) ({ x, z, heading } = s);
         else ({ x, z, heading } = meta.spawns.find((p) => p.kind === 'school') ?? meta.spawns[0]);
@@ -567,11 +596,10 @@ export class Game {
     if (req.mode !== 'race') this.foot = this.onFoot();
     this.input.clear();
     void this.audio.resume();
-    this.phase = 'play';
+    this.phase = this.byBody ? 'stage' : 'play';
     this.ui.enterGame(req.mode);
     if (touchOnly()) this.touch.show(true);
-    // After a reload the camera stays off until the player turns it on.
-    if (this.ui.settings.control === 'camera' && (this.tracker.status === 'off' || this.tracker.status === 'error' || !this.tracker.calibrated)) this.ui.toast(this.ui.t('tr_not_ready'), 'bad');
+    if (this.byBody && !this.stage.busy) this.stage.enter();
   }
 
   private site(): Ways {
@@ -658,12 +686,14 @@ export class Game {
       dayOver: (entries) => {
         this.phase = 'results';
         this.ui.showDayOver(entries);
+        this.ask('day', this.ui.t('day_over'));
       },
       hurt: (blow) => {
         this.phase = 'paused';
         this.input.clear();
         this.audio.suspend();
         this.ui.showHurt(blow);
+        this.ask('hurt', this.ui.t('hard_hit'));
       },
     });
   }
@@ -761,10 +791,12 @@ export class Game {
 
   /** One frame of game time. Public so that checks can drive the game without waiting for the display. */
   tick(dt: number): void {
+    if (this.byBody) this.stage.update(dt, this.doing());
+    this.updateTracker();
     const w = this.world;
     const sim = this.sim;
     if (!w || !sim) return;
-    const frozen = this.phase === 'paused' || this.phase === 'loading' || (this.ui.mapOpen && !this.ride);
+    const frozen = this.phase === 'paused' || this.phase === 'loading' || this.phase === 'stage' || (this.ui.mapOpen && !this.ride);
     const running = !frozen;
     const step = running ? dt : 0;
     this.time += step;
@@ -790,8 +822,8 @@ export class Game {
     this.renderer.render();
     if (this.unveil > 0 && this.phase === 'title' && --this.unveil === 0) this.ui.backdrop(false);
     if (this.phase === 'play' || this.phase === 'results') this.updateHud(dt);
-    this.awake.want(this.phase === 'play' && this.input.usingTouch);
-    this.updateTracker();
+    // Neither a resting thumb nor a player in front of the camera counts as use of the device.
+    this.awake.want(this.phase === 'stage' || (this.phase === 'play' && (this.input.usingTouch || this.byBody)));
   }
 
   private titleStep(dt: number): void {
@@ -840,10 +872,7 @@ export class Game {
           walkByBody(p, c);
           if (!this.toldWalk) this.ui.toast(this.ui.t('tr_foot'));
           this.toldWalk = true;
-        } else if (!hand && s.speed < 1.5 && p.wedge < 0.3 && this.hud.slopeDeg < 5) {
-          // Nobody can skate in a living room, so the skier pushes off alone on flat ground.
-          c.push = true;
-        }
+        } else if (!hand) c.push = p.push;
       }
       if (this.ahead !== null && this.input.usingTouch && (s.speed > 4 || down || this.foot?.active || setOff(c, s.heading, this.ahead))) this.ahead = null;
       this.patrol?.hold(c);
@@ -859,7 +888,7 @@ export class Game {
         c.pose = null;
       }
 
-      if (this.held && (s.speed > 0.1 || c.push || c.back || c.jump || Math.abs(c.steer) + c.brake + c.wedge + c.tuck > 0.05 || (c.pose && Math.abs(c.pose.lean) + c.pose.flexion > 0.5))) this.held = false;
+      if (this.held && (s.speed > 0.1 || c.push || c.back || c.jump || Math.abs(c.steer) + c.brake + c.wedge + c.tuck > 0.05 || (c.pose && (c.pose.turn !== 0 || c.pose.hop || c.pose.wedge > 0.3 || c.pose.flexion > 0.5)))) this.held = false;
       me.rest(dt);
       if (this.foot?.update(dt, c)) {
         if (this.foot.active) {
@@ -924,6 +953,9 @@ export class Game {
         if (this.finishDelay > 2.2) {
           this.phase = 'results';
           this.ui.showResults(this.race.results(), this.race.setup.course);
+          const me = this.race.results().find((r) => r.player);
+          if (me?.time) this.ask('results', formatTime(me.time, this.ui.settings.language), `${this.ui.t('place')} ${me.rank}`);
+          else this.ask('results', this.ui.t('no_finish'));
         }
       }
     }
@@ -933,6 +965,7 @@ export class Game {
       if (this.school.done && !was) {
         this.phase = 'results';
         this.ui.showLessonDone(this.school.view.index, this.school.stars);
+        this.ask(LESSONS[this.school.view.index + 1] ? 'lesson' : 'school', '★'.repeat(this.school.stars), this.school.view.title);
       }
     }
     if (s.mode === 'crash') {
@@ -1143,6 +1176,44 @@ export class Game {
     return text === own ? this.ui.t(`cue_${cue}`) : text;
   }
 
+  /** The player has chosen to ski in front of the camera. */
+  private get byBody(): boolean {
+    return this.ui.settings.control === 'camera';
+  }
+
+  private doing(): Playing {
+    const p = this.playing;
+    const s = this.sim?.state;
+    if (!s) return p;
+    p.speed = this.ride ? 0 : s.speed;
+    p.wild = s.mode === 'crash' || s.mode === 'air' || !!this.foot?.rescuing;
+    p.prompt = this.ride ? this.ride.canSkip : this.offer !== '';
+    p.waits = !this.ride && !this.foot?.active && !p.wild && s.speed < 0.4 && !(this.race && !this.race.started);
+    return p;
+  }
+
+  private ask(q: Question, title: string, sub = ''): void {
+    if (this.byBody) this.stage.ask(q, title, sub);
+  }
+
+  /** A raised hand has answered the open screen: right goes on, left is the way out. */
+  private answer(q: Question, side: 'left' | 'right'): void {
+    const { ui } = this;
+    if (side === 'right') {
+      if (q === 'pause' || q === 'hurt') ui.resume();
+      else if (q === 'map') ui.back();
+      else if (q === 'results' || q === 'day') ui.restart();
+      else ui.go(q === 'lesson' ? 'next' : q === 'school' ? 'free' : 'same');
+    } else if (q === 'hurt') {
+      this.takeDown();
+      ui.resume();
+    } else if (q === 'lesson' || q === 'school') ui.restart();
+    else {
+      ui.quit();
+      this.ask('title', '');
+    }
+  }
+
   /** The body controls the skier: camera chosen, running and calibrated. An uncalibrated pose would hold the skis straight against the keys. */
   private get byCamera(): boolean {
     return this.ui.settings.control === 'camera' && this.tracker.status !== 'off' && this.tracker.calibrated;
@@ -1304,6 +1375,7 @@ export class Game {
     this.pisteTimer -= dt;
     if (this.pisteTimer <= 0) {
       this.pisteTimer = 0.4;
+      this.offer = '';
       h.piste = this.findPiste(s.com.x, s.com.z);
       const near = !this.ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
       if (this.line.length && !this.nearLine(s.com.x, s.com.z)) this.line = [];
@@ -1314,6 +1386,7 @@ export class Game {
         : near && !this.foot?.active && !this.foot?.rescuing
           ? `[E] ${this.ui.t('act_use')}: ${w.resort.meta.lifts[near.index].name || this.ui.t('lift_' + w.resort.meta.lifts[near.index].type)}`
           : (this.foot?.prompt() ?? null);
+      if (this.byBody) ({ text: h.prompt, act: this.offer } = handPrompt(h.prompt, !!this.foot?.active));
     }
     if (this.ride) h.prompt = this.liftPrompt(this.ride.cue, this.ride.lift.type);
     h.pad = this.input.usingGamepad;
@@ -1410,7 +1483,11 @@ export class Game {
     v.video = t.status === 'off' ? null : t.video;
     v.landmarks = t.landmarks;
     v.pose = t.pose;
+    v.advice = t.advice;
+    v.stance = t.stance;
+    v.calibrated = t.calibrated;
     this.ui.updateTracker(v);
+    this.ui.stage.update(this.stage.view, v);
   }
 
   /** Dynamic resolution: gives up pixels before it gives up frames, and remembers what the GPU could not hold. */
@@ -1448,7 +1525,7 @@ export class Game {
         this.ui.toast(this.ui.t('pad_lost'), 'bad');
         return;
       case 'pause':
-        if (this.phase === 'play') this.pause();
+        if (this.phase === 'play' || this.phase === 'stage') this.pause();
         return;
       case 'map':
         if (this.phase === 'play') this.ui.toggleMap();
@@ -1494,6 +1571,8 @@ export class Game {
     this.input.clear();
     this.audio.suspend();
     this.ui.showPause();
+    if (this.ui.mapOpen) this.ask('map', this.ui.t('map'));
+    else this.ask('pause', this.ui.t('paused'));
   }
 
   private resume(): void {
@@ -1502,11 +1581,17 @@ export class Game {
     void this.audio.resume();
     this.ui.hidePause();
     this.last = performance.now();
+    if (this.byBody) this.stage.enter();
+    else this.stage.close();
   }
 
   private applySettings(s: Settings): void {
     // Leaving the webcam mode turns the camera off.
-    if (this.control0 === 'camera' && s.control !== 'camera') this.tracker.stop();
+    if (this.control0 === 'camera' && s.control !== 'camera') {
+      this.tracker.stop();
+      this.stage.close();
+      if (this.phase === 'stage') this.phase = 'play';
+    }
     this.control0 = s.control;
     this.audio.setVolume(s.volume);
     // The renderer is being filled; `build` comes back here at its end.
@@ -1532,9 +1617,13 @@ export class Game {
         this.showTitle();
       },
       onSettings: (s) => this.applySettings(s),
-      onTrackerStart: () => this.tracker.start(),
+      onTrackerStart: () =>
+        this.tracker.start().then(() => {
+          if (!this.stage.busy) this.tracker.findPlace();
+        }),
       onTrackerStop: () => this.tracker.stop(),
       onCalibrate: () => this.tracker.calibrate(),
+      onPractice: (on) => this.stage.practise(on),
       onTeleport: (x, z) => this.teleport(x, z),
       onSkipLift: () => this.skipLift(),
       onTakenDown: () => this.takeDown(),

@@ -1,4 +1,5 @@
 import './style.css';
+import './camera.css';
 import './phone.css';
 import type { RaceCourse } from '../core/types';
 import type { Trouble } from '../core/download';
@@ -28,12 +29,14 @@ import {
   resultsScreen,
   settingsScreen,
   titleScreen,
-  trackerScreen,
   type App,
   type Screen,
   type ScreenName,
 } from './screens';
 import type { TouchLayer } from './touch';
+
+import { StageLayer } from './stage';
+import { trackerScreen } from './tracker';
 
 export { formatTime } from './format';
 export { CONDITIONS, FAULTS, LESSONS, ZONES, type FaultId, type InstrumentId, type L10n, type Lesson, type LessonCondition, type LessonStep } from './lessons';
@@ -43,6 +46,7 @@ export { courseProfile, type CourseWithProfile } from './profile';
 const SETTINGS_KEY = 'skier.settings.v1';
 const PLAN_KEY = 'skier.plan.v1';
 const STARS_KEY = 'skier.stars.v1';
+const CAMERA_KEY = 'skier.camera.v1';
 
 const IDS = RESORTS.map((r) => r.id);
 /** Screens that show nothing of a resort. */
@@ -61,6 +65,9 @@ export class GameUI implements App {
   private readonly hudSlot = h('div', { class: 'hud-slot' });
   private readonly layer = h('div', { class: 'layer' });
   private readonly toasts = h('div', { class: 'toasts', role: 'status' });
+  /** The large layer for whoever stands away from the screen. */
+  readonly stage: StageLayer;
+  readonly stageMemory = load(CAMERA_KEY, { practised: false, whole: true });
   private readonly nav: Nav;
   private hud: Hud | null = null;
   private list: UIResorts[] = [];
@@ -100,7 +107,9 @@ export class GameUI implements App {
     repair(this.plan, [], IDS);
     this.hasPlayed = played;
     this.stars = load<{ s: number[] }>(STARS_KEY, { s: [] }).s;
-    this.ui = h('div', { class: 'ui' }, this.hudSlot, this.layer, this.toasts);
+    this.ui = h('div', { class: 'ui' }, this.hudSlot, this.layer);
+    this.stage = new StageLayer(this, this.ui, () => this.trouble !== null && this.top === 'loading', () => this.leaveStage());
+    this.ui.append(this.stage.el, this.toasts);
     root.append(this.ui);
     this.nav = new Nav(
       () => (this.stack.length ? this.layer : null),
@@ -265,6 +274,32 @@ export class GameUI implements App {
 
   updateTracker(view: TrackerView): void {
     this.screen?.tracker?.(view);
+  }
+
+  get practises(): boolean {
+    return !this.stageMemory.practised;
+  }
+
+  keepStage(m: { practised: boolean; whole: boolean }): void {
+    store(CAMERA_KEY, m);
+  }
+
+  /** From the large layer to the ordinary menus: the pause of a run, or the title while the resort is still on its way. */
+  private leaveStage(): void {
+    if (this.playing === null) this.quit();
+    else this.handlers.onPause();
+  }
+
+  /** Starts without a click: the next lesson, a free run in the same resort, or the same run once more. */
+  go(what: 'next' | 'free' | 'same'): void {
+    const p = this.plan;
+    if (what === 'next') p.lesson++;
+    else if (what === 'free') {
+      p.mode = 'free';
+      if (this.current) p.spawn = defaultSpawn(this.current, 'free');
+    }
+    this.savePlan();
+    this.start();
   }
 
   updateHud(d: HudData): void {
@@ -451,6 +486,11 @@ export class GameUI implements App {
 
   private readonly onKey = (e: KeyboardEvent): void => {
     if (touchOnly()) this.ui.classList.add('pad');
+    if (this.stage.key(e)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (!this.stack.length) {
       if (this.lifting && e.key === 'Enter' && !e.repeat) {
         e.preventDefault();

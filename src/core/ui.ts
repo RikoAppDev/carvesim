@@ -59,6 +59,46 @@ export interface TrackerView {
   /** 33 points as x, y (0..1, mirrored for display), visibility. */
   landmarks: Float32Array | null;
   pose: BodyPose | null;
+  /** While the player finds the place: the one next thing, what is wrong with the stance, and whether both are done. */
+  advice?: string;
+  stance?: string;
+  calibrated?: boolean;
+}
+
+/** A move of the body that the game answers to. */
+export type StageMove = 'left' | 'right' | 'crouch' | 'plough' | 'stop' | 'spread' | 'push';
+
+/** What stands large on the screen for somebody who plays in front of the camera. */
+export interface StageView {
+  act: 'off' | 'place' | 'practice' | 'count' | 'play' | 'menu';
+  /** Text key of the one thing to do now, and the name of the sign drawn beside it. */
+  say: string;
+  sign: string;
+  tone: 'do' | 'good' | 'bad';
+  /** Share of the quiet standing that is done. */
+  ring: number;
+  /** Seconds to go, 0 = no countdown. */
+  count: number;
+  /** Share of the resort that has arrived. */
+  load: number;
+  /** Feet belong to the control. */
+  whole: boolean;
+  /** The player has just left the picture. */
+  lost: boolean;
+  /** Why the camera does not run. */
+  fault: string;
+  moves: readonly StageMove[];
+  move: number;
+  /** One bit for every move that was recognised. */
+  done: number;
+  /** Text keys of what the raised hands do, and how long they have been held, 0..1. */
+  right: string;
+  left: string;
+  holdRight: number;
+  holdLeft: number;
+  /** Headline of a screen that waits for an answer, already translated. */
+  title: string;
+  sub: string;
 }
 
 /** Calls from the UI into the game. */
@@ -72,6 +112,8 @@ export interface UIHandlers {
   onTrackerStart(): Promise<void>;
   onTrackerStop(): void;
   onCalibrate(): Promise<boolean>;
+  /** In front of the camera: the practice of the moves comes after the next calibration, or not (any more). */
+  onPractice(on: boolean): void;
   /** Free skiing: jump to a spawn, a lift bottom or a lift top picked on the map. */
   onTeleport(x: number, z: number): void;
   onSkipLift(): void;

@@ -8,11 +8,11 @@ export interface FrameMessage {
   bitmap: ImageBitmap;
   t: number;
 }
-export type ToWorker = { type: 'init'; base: string } | FrameMessage | { type: 'close' };
+export type ToWorker = { type: 'init'; base: string } | FrameMessage | { type: 'people'; n: number } | { type: 'close' };
 export type FromWorker =
   | { type: 'ready'; delegate: 'GPU' | 'CPU' }
   | { type: 'error'; message: string }
-  | { type: 'pose'; t: number; ms: number; data: Float32Array | null };
+  | { type: 'pose'; t: number; ms: number; people: number; data: Float32Array | null };
 
 /* The library reports usage statistics to its maker. Nothing may leave the computer in this mode: only own files load. */
 const load = self.fetch.bind(self);
@@ -51,6 +51,17 @@ async function init(base: string): Promise<void> {
   }
 }
 
+/** The player is the one who stands large and in the middle. Others count when they are really somebody else. */
+function pick(all: readonly (readonly { x: number; y: number }[])[]): { main: number; people: number } {
+  const size = (p: (typeof all)[number]) => Math.hypot(p[11].x + p[12].x - p[23].x - p[24].x, p[11].y + p[12].y - p[23].y - p[24].y) / 2;
+  const mid = (p: (typeof all)[number]) => (p[11].x + p[12].x + p[23].x + p[24].x) / 4;
+  let main = 0;
+  for (let i = 1; i < all.length; i++) if (size(all[i]) * (1 - Math.abs(mid(all[i]) - 0.5)) > size(all[main]) * (1 - Math.abs(mid(all[main]) - 0.5))) main = i;
+  let people = all.length ? 1 : 0;
+  for (let i = 0; i < all.length; i++) if (i !== main && size(all[i]) > 0.5 * size(all[main]) && Math.abs(mid(all[i]) - mid(all[main])) > 0.35 * size(all[main])) people++;
+  return { main, people };
+}
+
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   if (m.type === 'init') {
@@ -59,8 +70,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     const t0 = performance.now();
     try {
       const r = marker?.detectForVideo(m.bitmap, m.t);
-      const img = r?.landmarks[0];
-      const world = r?.worldLandmarks[0];
+      const { main, people } = r ? pick(r.landmarks) : { main: 0, people: 0 };
+      const img = r?.landmarks[main];
+      const world = r?.worldLandmarks[main];
       let data: Float32Array | null = null;
       if (img && world) {
         data = new Float32Array(LANDMARKS * LM_STRIDE);
@@ -74,12 +86,14 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
           data[o + 5] = world[i].z;
         }
       }
-      post({ type: 'pose', t: m.t, ms: performance.now() - t0, data }, data ? [data.buffer] : []);
+      post({ type: 'pose', t: m.t, ms: performance.now() - t0, people, data }, data ? [data.buffer] : []);
     } catch (err) {
       post({ type: 'error', message: String(err) });
     } finally {
       m.bitmap.close();
     }
+  } else if (m.type === 'people') {
+    void marker?.setOptions({ numPoses: m.n });
   } else {
     marker?.close();
     marker = null;

@@ -13,7 +13,6 @@ import { disc, liftTargets, PisteMap, spawnPiste, spawnTargets, targetName, targ
 import { PRESETS, SKIS, WEATHERS, defaultSpawn, type Plan, type PresetId } from './plan';
 import { hosted, touchOnly } from './device';
 import { fingerTable } from './touch-help';
-import { drawTracker, FrameCheck, type Check } from './pose';
 import { ProfileView, steepest, type SplitMark } from './profile';
 
 export type ScreenName = 'title' | 'plan' | 'conditions' | 'settings' | 'controls' | 'about' | 'tracker' | 'loading' | 'pause' | 'map' | 'results' | 'lessonDone' | 'dayOver' | 'hurt';
@@ -32,6 +31,8 @@ export interface App {
   readonly runStats: { distance: number; drop: number; top: number; time: number };
   /** The download has given up. */
   readonly trouble: Trouble | null;
+  /** In front of the camera the practice of the moves comes before the run. */
+  readonly practises: boolean;
   open(s: ScreenName, replace?: boolean): void;
   back(): void;
   start(): void;
@@ -44,6 +45,16 @@ export interface App {
   /** Rebuilds the open screen after a change of language or resort. */
   refresh(): void;
 }
+
+/** Hides the picture of the camera behind a drawn skier. */
+export function figureField(a: App): HTMLElement {
+  const t = tr(a);
+  return field(t('figure'), t('figure_help'), toggle(t('figure'), a.settings.cameraPicture === 'figure', (v) => a.change({ cameraPicture: v ? 'figure' : 'video' })));
+}
+
+/** What each move in front of the camera does. */
+export const moveList = (t: (k: string) => string): HTMLElement =>
+  h('dl', { class: 'cam-moves' }, ...['lean', 'crouch', 'plough', 'side', 'arms', 'push', 'jump', 'hand', 'back'].flatMap((m) => [h('dt', null, t(`tr_m_${m}`)), h('dd', null, t(`tr_m_${m}_do`))]));
 
 export interface Screen {
   el: HTMLElement;
@@ -59,7 +70,7 @@ const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 /* ------------------------------------------------------------ building blocks */
 
 /** Full-screen working surface: header, a column with choices, a stage. */
-function frame(a: App, title: string, o: { tools?: Node | null; side: (Node | null)[]; foot?: (Node | null)[]; stage: Node; cls?: string }): HTMLElement {
+export function frame(a: App, title: string, o: { tools?: Node | null; side: (Node | null)[]; foot?: (Node | null)[]; stage: Node; cls?: string }): HTMLElement {
   const t = tr(a);
   return h(
     'section',
@@ -410,7 +421,7 @@ function schoolScreen(a: App): Screen {
       return h('div', { class: 'explain' }, ins.el, h('p', null, t('exp_' + ins.kind)));
     });
     sheet.replaceChildren(
-      h('div', { class: 'lesson-main' }, h('h2', null, x.title[l]), h('p', { class: 'lead' }, x.goal[l]), h('p', null, x.why[l]), h('h3', null, t('steps')), h('ol', { class: 'steps' }, ...x.steps.map((s) => h('li', null, s.text[l])))),
+      h('div', { class: 'lesson-main' }, h('h2', null, x.title[l]), h('p', { class: 'lead' }, x.goal[l]), h('p', null, x.why[l]), ...(a.settings.control === 'camera' ? [h('p', { class: 'by-body' }, ico('camera'), x.body.map((s) => s[l]).join(' '))] : []), h('h3', null, t('steps')), h('ol', { class: 'steps' }, ...x.steps.map((s) => h('li', null, s.text[l])))),
       h('div', { class: 'lesson-track' }, lessonDiagram(x.id, t('track')), h('p', { class: 'note' }, showsLoad(x.id) ? t('track_load') : t('track'))),
       h('div', { class: 'lesson-tools' }, h('h3', null, t('watch')), h('p', { class: 'note' }, t('zone_legend')), ...tools),
     );
@@ -709,6 +720,9 @@ export function controlsScreen(a: App): Screen {
         ),
       ),
       h('p', { class: 'note' }, t('control_help')),
+      h('h2', null, t('tr_before')),
+      h('p', null, t('tr_before_text')),
+      moveList(t),
       h('div', { class: 'actions' }, plate(t('webcam'), 'camera', () => a.open('tracker'))),
     ),
   };
@@ -1015,183 +1029,3 @@ export function lessonDoneScreen(a: App, index: number, count: number): Screen {
     ),
   };
 }
-
-/* ----------------------------------------------------------------- tracker */
-
-function figureField(a: App): HTMLElement {
-  const t = tr(a);
-  return field(t('figure'), t('figure_help'), toggle(t('figure'), a.settings.cameraPicture === 'figure', (v) => a.change({ cameraPicture: v ? 'figure' : 'video' })));
-}
-
-type CalState = 'idle' | 'count' | 'hold' | 'done' | 'fail';
-
-export function trackerScreen(a: App): Screen {
-  const t = tr(a);
-  const canvas = h('canvas', { width: 1280, height: 720 });
-  const ctx = canvas.getContext('2d')!;
-  const checks = new FrameCheck();
-  const overlay = h('div', { class: 'cam-over' });
-  const status = h('p', { class: 'cam-status', role: 'status' });
-  const stage = h('div', { class: 'cam' }, canvas, overlay, status);
-  let cal: CalState = 'idle';
-  let last = -1;
-  let gone = false;
-  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-  const checkRow = (key: string): { el: HTMLElement; set: (c: Check) => void } => {
-    const text = h('span', null, t('tr_wait'));
-    const el = h('li', null, ico('check'), h('b', null, t(key)), text);
-    let prev: Check = 'wait';
-    return {
-      el,
-      set(c) {
-        if (c === prev) return;
-        prev = c;
-        el.className = c === 'ok' ? 'ok' : c === 'wait' ? '' : 'bad';
-        text.textContent = c === 'ok' ? t('tr_ok') : c === 'wait' ? t('tr_wait') : t(c);
-      },
-    };
-  };
-  const body = checkRow('tr_body');
-  const dist = checkRow('tr_dist');
-  const light = checkRow('tr_light');
-
-  const meter = (key: string, centre: boolean): { el: HTMLElement; set: (v: number) => void } => {
-    const mark = h('i');
-    if (centre) mark.style.transform = 'translateX(50%)';
-    const out = h('b', null, centre ? '0°' : '0\u00a0%');
-    return {
-      el: h('div', { class: `meter ${centre ? 'centre' : ''}` }, h('span', null, t(key)), h('div', { class: 'meter-bar' }, mark), out),
-      set(v) {
-        const f = centre ? 0.5 + Math.max(-0.5, Math.min(0.5, v / 1.2)) : Math.max(0, Math.min(1, v));
-        mark.style.transform = `translateX(${(f * 100).toFixed(1)}%)`;
-        out.textContent = centre ? `${intStr(Math.abs(v) * 57.3)}°` : `${intStr(v * 100)}\u00a0%`;
-      },
-    };
-  };
-  const lean = meter('tr_lean', true);
-  const flex = meter('tr_flex', false);
-  const tasks = { l: h('li', null, ico('check'), h('span', null, t('tr_lean_l'))), r: h('li', null, ico('check'), h('span', null, t('tr_lean_r'))), c: h('li', null, ico('check'), h('span', null, t('tr_crouch'))) };
-
-  const calText = h('p', null, t('tr_cal_text'));
-  const calButton = plate(t('tr_cal_go'), 'target', () => void calibrate(), { class: 'strong', disabled: true });
-  const calibrate = async (): Promise<void> => {
-    if (cal === 'count' || cal === 'hold') return;
-    cal = 'count';
-    calButton.disabled = true;
-    for (let i = 5; i > 0 && !gone; i--) {
-      overlay.replaceChildren(h('strong', { class: 'cased big' }, String(i)), h('span', { class: 'cased' }, t('tr_cal_text')));
-      a.handlers.onSound('beep');
-      await wait(1000);
-    }
-    if (gone) return;
-    cal = 'hold';
-    overlay.replaceChildren(h('strong', { class: 'cased big hold' }, t('tr_cal_hold')));
-    let ok = false;
-    try {
-      ok = await a.handlers.onCalibrate();
-    } catch {
-      ok = false;
-    }
-    if (gone) return;
-    overlay.replaceChildren();
-    cal = ok ? 'done' : 'fail';
-    calText.textContent = t(ok ? 'tr_cal_done' : 'tr_cal_fail');
-    calText.className = ok ? 'good-text' : 'bad-text';
-    calButton.disabled = false;
-    calButton.lastElementChild!.textContent = t('tr_cal_again');
-    steps[1].classList.toggle('done', ok);
-    steps[2].inert = !ok;
-    use.disabled = !ok;
-    if (ok) use.focus({ preventScroll: true });
-  };
-
-  const use = board(
-    'go',
-    t('tr_use'),
-    null,
-    () => {
-      a.change({ control: 'camera' });
-      a.back();
-    },
-    { disabled: true },
-  );
-  const steps = [
-    h('div', { class: 'cam-step' }, h('h2', null, t('tr_step_place')), h('ul', { class: 'checks' }, body.el, dist.el, light.el)),
-    h('div', { class: 'cam-step' }, h('h2', null, t('tr_step_cal')), calText, calButton),
-    h('div', { class: 'cam-step', inert: true }, h('h2', null, t('tr_step_test')), h('ul', { class: 'checks' }, tasks.l, tasks.r, tasks.c), lean.el, flex.el),
-  ];
-
-  const enable = async (): Promise<void> => {
-    try {
-      await a.handlers.onTrackerStart();
-    } catch {
-      // the reason arrives through updateTracker with status 'error'
-    }
-  };
-  const showGate = (v: TrackerView | null): void => {
-    const s = v?.status ?? 'off';
-    if (s === 'off') overlay.replaceChildren(h('p', null, t('tr_off')), board('go', t('tr_enable'), null, () => void enable(), { 'data-first': true }), h('span', null, t('tr_camera_off_hint')));
-    else if (s === 'loading') overlay.replaceChildren(h('p', null, t('tr_loading')), h('i', { class: 'busy' }));
-    else if (s === 'error') overlay.replaceChildren(h('p', null, t('tr_error')), h('span', null, t(v?.message ? `tr_err_${v.message}` : 'tr_error_help')), board('go', t('tr_retry'), null, () => void enable()));
-    else if (cal !== 'count' && cal !== 'hold') overlay.replaceChildren();
-  };
-  showGate(null);
-  let shown = 'off ';
-  let tick = 0;
-
-  return {
-    el: frame(a, t('tr_title'), {
-      side: [h('p', { class: 'note' }, t('tr_privacy')), figureField(a), ...steps],
-      foot: [
-        use,
-        plate(t('tr_without'), 'keys', () => {
-          a.handlers.onTrackerStop();
-          if (a.settings.control === 'camera') a.change({ control: 'keys' });
-          a.back();
-        }),
-      ],
-      stage,
-      cls: 'tracker',
-    }),
-    dispose: () => {
-      gone = true;
-      if (a.settings.control !== 'camera') a.handlers.onTrackerStop();
-    },
-    tracker(v) {
-      if (`${v.status} ${v.message}` !== shown) {
-        shown = `${v.status} ${v.message}`;
-        showGate(v);
-        stage.dataset.status = v.status;
-      }
-      // Drawn also when nothing runs: a canvas left alone would keep showing the last picture of the room.
-      const w = v.video?.videoWidth ? Math.round((720 * v.video.videoWidth) / v.video.videoHeight) : canvas.width;
-      if (canvas.width !== w) canvas.width = w;
-      drawTracker(ctx, w, 720, v, 9, a.settings.cameraPicture === 'figure');
-      const now = performance.now();
-      if (now - tick < 160) return;
-      tick = now;
-      const c = checks.run(v);
-      body.set(c.body);
-      dist.set(c.distance);
-      light.set(c.light);
-      steps[0].classList.toggle('done', c.ready);
-      if (cal !== 'count' && cal !== 'hold') calButton.disabled = !c.ready;
-      const ms = Math.round(v.latencyMs);
-      const text = v.status === 'searching' ? t('tr_searching') : v.status === 'tracking' ? `${t('tr_tracking')}, ${t('tr_latency')} ${ms}\u00a0ms` : '';
-      if (ms !== last || status.textContent !== text) {
-        last = ms;
-        status.textContent = text;
-      }
-      if (v.pose && cal === 'done') {
-        lean.set(v.pose.lean);
-        flex.set(v.pose.flexion);
-        if (v.pose.lean < -0.2) tasks.l.className = 'ok';
-        if (v.pose.lean > 0.2) tasks.r.className = 'ok';
-        if (v.pose.flexion > 0.5) tasks.c.className = 'ok';
-        steps[2].classList.toggle('done', Boolean(tasks.l.className && tasks.r.className && tasks.c.className));
-      }
-    },
-  };
-}
-

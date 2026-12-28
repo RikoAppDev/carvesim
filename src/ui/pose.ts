@@ -61,8 +61,11 @@ export function drawTracker(ctx: CanvasRenderingContext2D, w: number, h: number,
   }
 }
 
-/** A skier in the manner of a piste sign: one silhouette, arms set off from the trunk by a gap in the ground colour. */
-function drawFigure(ctx: CanvasRenderingContext2D, p: Float32Array, ox: number, oy: number, sw: number, sh: number): void {
+/**
+ * A skier in the manner of a piste sign: one silhouette, arms set off from the trunk by a gap in the ground colour.
+ * `gear`: of a real player the skis hang down under the feet; those of a drawn one can point where the feet do.
+ */
+export function drawFigure(ctx: CanvasRenderingContext2D, p: Float32Array, ox: number, oy: number, sw: number, sh: number, gear: 'hung' | 'skis' | 'none' = 'hung'): void {
   const X = (i: number): number => ox + p[i * 3] * sw;
   const Y = (i: number): number => oy + p[i * 3 + 1] * sh;
   const seen = (i: number): boolean => p[i * 3 + 2] >= 0.4;
@@ -89,12 +92,17 @@ function drawFigure(ctx: CanvasRenderingContext2D, p: Float32Array, ox: number, 
     }
   };
 
-  for (let k = 0; k < 2; k++) {
+  for (let k = 0; k < 2 && gear !== 'none'; k++) {
     if (seen(27 + k)) {
       const fx = X(27 + k);
       const fy = Y(27 + k);
       const out = Math.sign(fx - X(28 - k)) || 1;
-      limb([fx, fx + out * u * 0.03, fx + out * u * 0.09], [fy, fy + u * 0.3, fy + u * 0.52], [u * 0.07, u * 0.1, u * 0.055], C.orange);
+      if (gear === 'skis') {
+        /* Heel to toe is a seventh of the height; a ski is as long as the skier stands tall. */
+        const dx = (X(31 + k) - X(29 + k)) * 3.4;
+        const dy = Math.max(u * 0.12, (Y(31 + k) - Y(29 + k)) * 3.4 + u * 0.2);
+        limb([fx - dx * 0.7, fx + dx * 0.55, fx + dx * 0.8], [fy + u * 0.1 - dy * 0.35, fy + u * 0.1 + dy * 0.75, fy + u * 0.1 + dy * 0.9], [u * 0.06, u * 0.085, u * 0.045], C.orange);
+      } else limb([fx, fx + out * u * 0.03, fx + out * u * 0.09], [fy, fy + u * 0.3, fy + u * 0.52], [u * 0.07, u * 0.1, u * 0.055], C.orange);
     }
     if (seen(15 + k)) {
       const side = Math.sign(X(15 + k) - nx) || 1;
@@ -159,53 +167,5 @@ function drawFigure(ctx: CanvasRenderingContext2D, p: Float32Array, ox: number, 
     /* The sleeve grows out of the shoulder: no gap there. */
     limb([X(11 + k), (X(11 + k) * 2 + nx) / 3], [Y(11 + k) + u * 0.01, (Y(11 + k) * 2 + ny) / 3 + u * 0.03], [u * 0.15, u * 0.17], C.white);
     if (hand) limb([X(15 + k), X(15 + k)], [Y(15 + k), Y(15 + k) + u * 0.03], [u * 0.1, u * 0.1], C.orange);
-  }
-}
-
-export type Check = 'wait' | 'ok' | string;
-
-export interface FrameChecks {
-  body: Check;
-  distance: Check;
-  light: Check;
-  ready: boolean;
-}
-
-/** Judges the camera frame at a few hertz; values other than wait and ok are translation keys of the remedy. */
-export class FrameCheck {
-  private readonly probe = document.createElement('canvas');
-  private readonly ctx: CanvasRenderingContext2D;
-  readonly result: FrameChecks = { body: 'wait', distance: 'wait', light: 'wait', ready: false };
-
-  constructor() {
-    this.probe.width = 32;
-    this.probe.height = 24;
-    this.ctx = this.probe.getContext('2d', { willReadFrequently: true })!;
-  }
-
-  run(v: TrackerView): FrameChecks {
-    const r = this.result;
-    if (v.video && v.video.readyState >= 2 && v.video.videoWidth > 0) {
-      this.ctx.drawImage(v.video, 0, 0, 32, 24);
-      const d = this.ctx.getImageData(0, 0, 32, 24).data;
-      let sum = 0;
-      for (let i = 0; i < d.length; i += 4) sum += d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722;
-      const mean = sum / (d.length / 4);
-      r.light = mean < 38 ? 'tr_light_dark' : mean > 228 ? 'tr_light_bright' : 'ok';
-    } else r.light = 'wait';
-    const p = v.landmarks;
-    if (v.status !== 'tracking' || !p || p.length < 99) {
-      r.body = 'wait';
-      r.distance = 'wait';
-    } else {
-      const seen = (i: number): boolean => p[i * 3 + 2] > 0.5 && p[i * 3 + 1] > 0.01 && p[i * 3 + 1] < 0.995;
-      r.body = seen(0) && seen(11) && seen(12) && seen(23) && seen(24) && seen(27) && seen(28) ? 'ok' : 'tr_body_bad';
-      const tall = Math.max(p[27 * 3 + 1], p[28 * 3 + 1]) - p[1];
-      const shoulders = Math.abs(p[11 * 3] - p[12 * 3]);
-      if (r.body === 'ok') r.distance = tall < 0.45 ? 'tr_dist_far' : tall > 0.88 ? 'tr_dist_near' : 'ok';
-      else r.distance = shoulders > 0.2 ? 'tr_dist_near' : 'wait';
-    }
-    r.ready = r.body === 'ok' && r.distance === 'ok' && r.light === 'ok';
-    return r;
   }
 }

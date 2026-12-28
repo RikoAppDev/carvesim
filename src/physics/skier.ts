@@ -704,6 +704,12 @@ export class SkierSim {
     if (this.brakeSide !== 0) this.lastBrake = this.brakeSide;
   }
 
+  /** The key, or in front of the camera the body turned sideways or the arms spread. */
+  private brakeAsked(input: ControlInput): number {
+    const key = sat(input.brake), pose = input.pose;
+    return pose ? Math.max(key, Math.max(Math.abs(pose.stop), pose.brake) * this.poseBlend) : key;
+  }
+
   /* ------------------------------------------------------------------ standing and stepping */
 
   /** Set at rest by `reset` until the first stand. */
@@ -749,12 +755,15 @@ export class SkierSim {
     const pose = input.pose;
     this.poseBlend = lp(this.poseBlend, pose ? sat((pose.confidence - 0.35) / 0.25) : 0, 0.25);
     let steer = clamp(input.steer, -1, 1);
-    /* In front of the camera a clear lean means the same as the key. */
-    if (pose && this.poseBlend > 0.5 && Math.abs(pose.lean) > 0.16) steer = clamp(pose.lean / 0.35, -1, 1);
+    let wedgeIn = sat(input.wedge);
+    if (pose && this.poseBlend > 0.5) {
+      if (pose.turn !== 0) steer = pose.turn;
+      wedgeIn = Math.max(wedgeIn, sat(pose.wedge));
+    }
     this.steer = lp(this.steer, 0, 0.05);
-    this.brake = lp(this.brake, sat(input.brake), 0.08);
+    this.brake = lp(this.brake, this.brakeAsked(input), 0.08);
     this.brakeTurn = lp(this.brakeTurn, 0, 0.1);
-    this.wedge = lp(this.wedge, st.slide > 0 ? 0 : sat(input.wedge), 0.14);
+    this.wedge = lp(this.wedge, st.slide > 0 ? 0 : wedgeIn, 0.14);
     this.tuck = lp(this.tuck, 0, 0.2);
     this.jumpWas = false;
     /* Somebody or something pushes: the stance gives way. */
@@ -960,23 +969,26 @@ export class SkierSim {
       tuckIn += (sat((pose.flexion - 0.45) / 0.4) * sat((pose.torsoPitch - 0.35) / 0.5) - tuckIn) * pb;
       wedgeIn += (sat(pose.wedge) - wedgeIn) * pb;
       /* The lean itself sets the path further down; as a key it gives the rhythm of the turns and the side of a stop. */
-      const key = Math.sign(pose.lean) * sat((Math.abs(pose.lean) - 0.05) / 0.25);
+      const key = pose.stop !== 0 ? 0.3 * Math.sign(pose.stop) : Math.sign(pose.lean) * sat((Math.abs(pose.lean) - 0.05) / 0.25);
       steerIn += (key - steerIn) * pb;
     }
     /* Nobody pushes from a tuck: the poles come first, the tuck follows once the skis run. */
     if (input.push && (this.stroke.phase >= 0 || speed < PUSH_TOP - 1.5)) tuckIn = 0;
+    let brakeIn = this.brakeAsked(input);
+    /* A stop against the running turn: the body comes over the skis first, then they go across. */
+    if (pose && pose.stop !== 0 && this.brake < 0.1 && lean * Math.sign(pose.stop) * dir < -0.15) brakeIn = sat(input.brake);
     this.steer = lp(this.steer, steerIn, 0.05);
-    this.brake = lp(this.brake, sat(input.brake), 0.08);
+    this.brake = lp(this.brake, brakeIn, 0.08);
     this.wedge = lp(this.wedge, wedgeIn, 0.14);
     this.tuck = lp(this.tuck, tuckIn, 0.2);
     const wedge = this.wedge;
     /* Light braking inside a turn is a drift; without a turn, or near full braking, the skis go across the path at once. */
     const inTurn = sat(Math.abs(this.steer) * 3 - 0.5) * (1 - sat((this.brake - 0.45) / 0.3));
-    this.brakeTurn = lp(this.brakeTurn, inTurn, inTurn > this.brakeTurn ? 0.05 : 0.35 - 0.25 * sat((input.brake - 0.7) / 0.2));
+    this.brakeTurn = lp(this.brakeTurn, inTurn, inTurn > this.brakeTurn ? 0.05 : 0.35 - 0.25 * sat((brakeIn - 0.7) / 0.2));
     const brake = this.brake * (1 - this.brakeTurn);
     const across = Math.min(1, brake * 1.6);
     const drifting = this.brake * this.brakeTurn;
-    this.pickSide(h, input.brake, steerIn, dir, lean);
+    this.pickSide(h, brakeIn, steerIn, dir, lean);
 
     /* How far the skis run inside the loose layer instead of on a firm base. */
     this.deep = lp(this.deep, (1 - (L.snow.groomed + R.snow.groomed) / 2) * sat((Math.min(L.snow.loose, R.snow.loose) - 0.05) / 0.1) * sat(((L.hs - L.y + R.hs - R.y) / 2 - 0.004) / 0.025), 0.1);
@@ -1038,8 +1050,10 @@ export class SkierSim {
     const over = tilted > 0 ? psi + Math.atan2(vl, Math.max(0.25, vf)) : 0;
     /* Short swings lean the same to both sides, so the slope tightens those that lead back into the fall line. */
     aWant -= 0.5 * G * sinA * Math.sin(over) * quick * tilted * Math.abs(this.steer);
-    if (pose && pb > 0) {
-      const a = gN * Math.tan(clamp(pose.lean * 1.5, -leanMax, leanMax)) * dir;
+    /* Turned sideways for a stop, the player still carries the lean of the turn before: it must not pull against the skis. */
+    if (pose && pb > 0 && pose.stop === 0) {
+      /* The same lean of the player asks for the same share of what is possible at this speed. */
+      const a = gN * Math.tan(clamp(pose.lean * 1.5 * Math.min(1, leanMax / 0.72), -leanMax, leanMax)) * dir;
       aWant += (a - aWant) * pb;
     }
     /* The slope already uses part of the platform force. */

@@ -9,6 +9,7 @@ import { LESSONS, type InstrumentId } from './lessons';
 import { pisteName } from './map';
 import { Minimap } from './minimap';
 import { drawTracker } from './pose';
+import { sign } from './signs';
 import type { SplitMark } from './profile';
 
 const ALL: InstrumentId[] = ['edge', 'outside', 'skid', 'foreaft', 'radius', 'g'];
@@ -204,7 +205,7 @@ export class Hud {
     this.coach = new Shown(h('div', { class: 'hud-coach', role: 'status' }, ico('check', 'ico tone-good'), ico('up', 'ico tone-fix'), h('span', { class: 'cased' }, this.coachText.node)));
     this.liftCar = h('i', { class: 'ride-car' }, h('i'));
     this.liftFill = h('i', { class: 'ride-fill' });
-    this.skip = new Shown(h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, h('kbd', null, this.skipKey.node), h('span', null, this.skipText.node)));
+    this.skip = new Shown(h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, s.control === 'camera' ? h('i', { class: 'hand', html: sign('raise') }) : h('kbd', null, this.skipKey.node), h('span', null, this.skipText.node)));
     this.lift = new Shown(
       h(
         'div',
@@ -489,5 +490,5 @@ export function promptParts(s: string): (Node | string)[] {
   return s
     .split(/(\[[^\]]+\])/)
     .filter((p) => p.trim())
-    .map((p) => (p.startsWith('[') ? h('kbd', null, p.slice(1, -1)) : h('span', null, p.trim())));
+    .map((p) => (p === '[hand]' ? h('i', { class: 'hand', html: sign('raise') }) : p.startsWith('[') ? h('kbd', null, p.slice(1, -1)) : h('span', null, p.trim())));
 }

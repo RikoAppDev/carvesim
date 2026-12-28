@@ -58,7 +58,21 @@ Na notebooku s dotykovou obrazovkou sa ovládanie ukáže pri prvom dotyku v hre
 
 ### Jazda s webkamerou
 
-Na počítači v nastaveniach zapni ovládanie kamerou, postav sa asi dva metre od nej a chvíľu stoj rovno. Náklon tela zatáča, podrep zníži postoj, široký postoj urobí pluh, výskok je skok. Obraz spracúva len tvoj počítač, nikam sa neposiela.
+Na počítači otvor *Jazda s kamerou*, vyber jazdu a choď na miesto. Notebook polož na stôl vysoký 70 až 80 cm, obrazovku nastav zvislo a postav sa 2,5 až 3 m od nej, aby ťa kamera videla od hlavy po nohy. Hra ti povie, čo opraviť, skalibruje sa sama, keď stojíš rovno, nechá ťa vyskúšať pohyby a odpočíta štart. Potom už nepotrebuješ klávesy ani myš.
+
+| Pohyb | Čo urobí |
+|---|---|
+| Náklon do strany | zatáčanie |
+| Podrep a predklon | zjazdový postoj |
+| Nohy široko, päty von | pluh |
+| Celé telo bokom | zastavenie smykom |
+| Rozpažené ruky | úplné zastavenie |
+| Švih oboma rukami dole | odpich palicami |
+| Výskok | skok |
+| Ruka hore na sekundu | pauza; v ponuke pravá potvrdí a ľavá odíde |
+| Odchod zo záberu | pauza; po návrate ideš ďalej |
+
+Ak máš menej miesta, asi od 1,5 m sa dá lyžovať aj bez nôh v zábere. Zatáčaš trupom a zastavíš rozpažením; pluh, smyk a skok vtedy nejdú. Obraz spracúva len tvoj počítač, nikam sa neposiela.
 
 ## Ako hra vznikla
 

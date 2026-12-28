@@ -198,6 +198,14 @@ export interface BodyPose {
   arms: { upperL: V3; foreL: V3; upperR: V3; foreR: V3 };
   /** True during the frame in which a hop take-off was detected. */
   hop: boolean;
+  /** A clear lean while the skier stands: turns on the spot, -1..1, positive to the right. */
+  turn: number;
+  /** Whole body turned sideways: a hockey stop to that side, -1..1, positive to the right. */
+  stop: number;
+  /** Arms spread out: a full stop, 0..1. */
+  brake: number;
+  /** Both hands swing down and back: a push with the poles. */
+  push: boolean;
 }
 
 export interface ControlInput {

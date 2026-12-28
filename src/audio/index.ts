@@ -1,7 +1,7 @@
 import { SEG_STRIDE, type Environment, type SkierState } from '../core/types';
 import { SkierEvents, type Cue } from './events';
 
-export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'wood' | 'person' | 'branches' | 'marker' | 'net' | 'shout';
+export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'wood' | 'person' | 'branches' | 'marker' | 'net' | 'shout' | 'ready' | 'done' | 'lost' | 'stop';
 
 /** Ridge spacing of groomed corduroy, metres. An edge crossing it hums at speed / spacing. */
 const CORDUROY = 0.065;
@@ -433,6 +433,23 @@ export class AudioEngine {
     o.stop(t + len);
   }
 
+  /** A struck bell: the note and its octave with a fast start and a long end. Heard also while the run stands still. */
+  private bell(freq: number, gain: number, len: number, delay = 0): void {
+    const c = this.ctx!;
+    const t = c.currentTime + delay;
+    for (const [k, part, short] of [[1, 1, 1], [2, 0.35, 0.6], [3.01, 0.12, 0.3]]) {
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.frequency.value = freq * k;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain * part, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + len * short);
+      o.connect(g).connect(this.master);
+      o.start(t);
+      o.stop(t + len * short + 0.02);
+    }
+  }
+
   /** A short call: two formants of an open vowel over a falling voice. */
   private voice(freq: number, gain: number, len: number, delay = 0): void {
     const c = this.ctx!;
@@ -520,6 +537,21 @@ export class AudioEngine {
         this.burst(1400, 0.5 * force, 0.4, 0.5);
         this.burst(3000, 0.25 * force, 0.25, 0.8);
         return this.thump(55, 0.4 * force, 0.3);
+      /* Signs for somebody who stands away from the screen: a rise, a chord that resolves, a fall, two short knocks. */
+      case 'ready':
+        this.bell(587, 0.1, 0.22);
+        return this.bell(784, 0.1, 0.35, 0.11);
+      case 'done':
+        this.bell(784, 0.13, 0.25);
+        this.bell(988, 0.13, 0.3, 0.1);
+        return this.bell(1175, 0.15, 0.7, 0.2);
+      case 'lost':
+        this.bell(659, 0.16, 0.35);
+        this.bell(494, 0.16, 0.4, 0.2);
+        return this.bell(330, 0.18, 0.8, 0.42);
+      case 'stop':
+        this.bell(440, 0.16, 0.12);
+        return this.bell(440, 0.16, 0.3, 0.13);
       case 'shout':
         return this.voice(190 + 90 * Math.random(), 0.32 * force, 0.32);
     }

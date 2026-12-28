@@ -76,13 +76,14 @@ export class School {
     index: number,
     private readonly lang: 'sk' | 'en',
     private readonly terrain: TerrainSampler,
+    byBody = false,
   ) {
     this.view = {
       index,
       title: lesson.title[lang],
       goal: lesson.goal[lang],
       steps: lesson.steps.map((s) => ({ text: s.text[lang], done: false })),
-      tip: lesson.why[lang],
+      tip: (byBody ? lesson.body[0] : lesson.why)[lang],
       tone: 'info',
       progress: 0,
     };

@@ -1,0 +1,668 @@
+/* Everything for the player in front of the camera. From 2.5 m a letter needs 16 arc minutes, which is 6 % of the height
+   of a 14-inch picture: capitals are 0.7 of the font size, so nothing that has to be read is smaller than --far. */
+.ui {
+  --far: 8.7vh;
+}
+
+/* --------------------------------------------------------- the large layer */
+
+.stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.stage canvas {
+  display: block;
+}
+.st-top {
+  position: absolute;
+  inset: 0 0 27vh;
+  display: none;
+  background: var(--blue);
+}
+.stage:is([data-act='place'], [data-act='practice']) .st-top {
+  display: flex;
+}
+.st-plan {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+}
+.st-live {
+  display: none;
+  flex: none;
+  height: 100%;
+  max-width: 47%;
+  object-fit: cover;
+}
+.with-picture .st-live {
+  display: block;
+}
+/* A board for the raised hand stands under the picture and hides nothing of it. */
+.stage.offers .st-live {
+  height: calc(100% - 15vh);
+}
+
+/* The board with the one sentence. */
+.st-band {
+  position: absolute;
+  inset: auto 0 0;
+  height: 27vh;
+  display: flex;
+  align-items: center;
+  gap: 3.2vh;
+  padding: 0 4vh;
+  background: var(--white);
+  border-top: 1.1vh solid var(--blue);
+  transition: border-color 200ms;
+}
+.stage[data-tone='good'] .st-band {
+  border-color: var(--green);
+}
+.stage[data-tone='bad'] .st-band {
+  border-color: var(--red);
+}
+.st-band::before {
+  content: '';
+  position: absolute;
+  inset: -1.1vh 0 auto;
+  height: 1.1vh;
+  background: var(--orange);
+  transform: scaleX(var(--ring, 0));
+  transform-origin: left;
+}
+.silent .st-band {
+  display: none;
+}
+/* While skiing the hint lies on the snow like the lettering of the HUD. */
+.stage[data-act='play'] .st-band {
+  inset: auto 0 4vh;
+  height: auto;
+  justify-content: center;
+  padding: 0 19vw 0 21vw;
+  background: none;
+  border: 0;
+}
+.stage[data-act='play'] .st-band::before {
+  display: none;
+}
+.stage[data-act='play'] .st-say {
+  flex: 0 1 auto;
+  text-align: left;
+}
+.stage[data-act='count'] .st-band {
+  height: 17vh;
+}
+.st-disc {
+  position: relative;
+  flex: none;
+  width: 20vh;
+  height: 20vh;
+}
+.stage:is([data-act='count'], [data-act='play']) .st-disc {
+  width: 12vh;
+  height: 12vh;
+}
+.st-disc > span {
+  position: absolute;
+  inset: 12%;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--blue);
+  color: var(--white);
+  transition: background-color 200ms;
+}
+.stage[data-tone='good'] .st-disc > span {
+  background: var(--green);
+}
+.stage[data-tone='bad'] .st-disc > span {
+  background: var(--red);
+}
+.st-disc > span svg {
+  width: 68%;
+  height: 68%;
+}
+.st-ring {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+.st-ring circle {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 11;
+}
+.st-ring .st-ring-on {
+  stroke: var(--orange);
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transition: stroke-dashoffset 90ms linear;
+}
+.st-say {
+  flex: 1;
+  min-width: 0;
+}
+.st-say p {
+  font-size: var(--far);
+  font-weight: 750;
+  font-stretch: 82%;
+  line-height: 1.06;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+.st-say small {
+  display: block;
+  margin-top: 0.8vh;
+  font-size: 5.2vh;
+  font-weight: 650;
+  font-stretch: 80%;
+  line-height: 1.12;
+  color: var(--ink2);
+}
+/* Where to click is read at the computer. */
+.st-say small.desk {
+  font-size: 2.9vh;
+  font-stretch: 100%;
+  line-height: 1.2;
+}
+.st-say small:empty {
+  display: none;
+}
+.st-marks {
+  flex: none;
+  display: none;
+  grid-template-columns: repeat(3, 6.6vh);
+  gap: 1.4vh;
+}
+.stage[data-act='practice'] .st-marks {
+  display: grid;
+}
+.st-marks li {
+  width: 6.6vh;
+  height: 6.6vh;
+  padding: 1.1vh !important;
+  border-radius: 50%;
+  background: #c2d1de;
+  color: transparent;
+}
+.st-marks li svg {
+  display: block;
+}
+.st-marks .now {
+  background: var(--orange);
+}
+.st-marks .ok {
+  background: var(--green);
+  color: var(--white);
+}
+
+.st-count {
+  position: absolute;
+  inset: 12vh 0 auto;
+  text-align: center;
+  font-size: 48vh;
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 1;
+}
+.st-count:empty {
+  display: none;
+}
+
+/* Headline over a screen that waits for an answer. */
+.st-head {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-content: center;
+  justify-items: center;
+  gap: 2vh;
+  padding: 4vh 4vw 32vh;
+  text-align: center;
+  background: rgb(233 240 246 / 0.86);
+}
+.stage[data-act='menu'] .st-head {
+  display: grid;
+}
+.st-head strong {
+  font-size: 19vh;
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 1;
+  text-wrap: balance;
+}
+.st-head span {
+  font-size: var(--far);
+  font-weight: 700;
+  font-stretch: 84%;
+  line-height: 1.1;
+}
+.st-head :empty {
+  display: none;
+}
+
+/* Direction boards for the raised hands, on the side of the hand that answers. */
+.st-hands {
+  position: absolute;
+  inset: auto 0 5vh;
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+}
+.stage:is([data-act='place'], [data-act='practice']) .st-hands {
+  bottom: 27vh;
+}
+.st-hand {
+  width: 48vw;
+}
+.st-hand.st-right {
+  margin-left: auto;
+}
+.st-hand[hidden] {
+  display: none;
+}
+.st-board {
+  --tip: 7vh;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1.6vh;
+  min-height: 22vh;
+  padding: 1.5vh calc(var(--tip) + 1vh) 1.5vh 3vh;
+  background: var(--orange);
+  color: var(--ink);
+  clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%);
+}
+.st-left .st-board {
+  flex-direction: row-reverse;
+  padding: 1.5vh 3vh 1.5vh calc(var(--tip) + 1vh);
+  background: var(--black);
+  color: var(--white);
+  clip-path: polygon(var(--tip) 0, 100% 0, 100% 100%, var(--tip) 100%, 0 50%);
+}
+.st-board strong {
+  position: relative;
+  flex: 1;
+  font-size: var(--far);
+  font-weight: 780;
+  font-stretch: 78%;
+  line-height: 1;
+}
+.st-left strong {
+  text-align: right;
+}
+.st-raise {
+  position: relative;
+  flex: none;
+  width: 13vh;
+  height: 13vh;
+}
+.st-left .st-raise {
+  transform: scaleX(-1);
+}
+.st-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--white);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.st-left .st-fill {
+  background: var(--red);
+  transform-origin: right;
+}
+.stage:is([data-act='place'], [data-act='practice']) .st-board {
+  min-height: 15vh;
+}
+.stage:is([data-act='place'], [data-act='practice']) .st-hand {
+  width: 47%;
+}
+.stage:is([data-act='place'], [data-act='practice']) .st-raise {
+  width: 10vh;
+  height: 10vh;
+}
+
+/* Small tools for somebody who still sits at the computer. */
+.st-near {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  display: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  pointer-events: auto;
+}
+.stage.near:is([data-act='place'], [data-act='practice']) .st-near {
+  display: flex;
+}
+.st-near .plate {
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* ------------------------------------------------ the run, seen from afar */
+
+/* Letters this large need a thinner edge, or its ring of shadows shows as steps. */
+.ui.far {
+  --r: 0.085em;
+  --st: 0.15em;
+}
+.far .toasts {
+  top: 2vh;
+  width: 92vw;
+}
+.far .toast {
+  max-width: 92vw;
+  padding: 1.2vh 2.4vh;
+  gap: 2vh;
+  font-size: var(--far);
+  font-weight: 700;
+  font-stretch: 80%;
+  line-height: 1.04;
+}
+.far .toast .ico {
+  flex: none;
+  padding: 1vh;
+}
+.far .toast:not(:last-child) {
+  display: none;
+}
+.far .speed-main b {
+  font-size: 14vh;
+}
+.far .speed-main span,
+.far .hud-summary {
+  font-size: 4vh;
+}
+.far .speed-sub {
+  display: none;
+}
+/* The name of the run is read once, at its beginning. */
+.far .hud-sign {
+  gap: 1.6vh;
+}
+.far .hud-sign .disc {
+  width: 10vh;
+  height: 10vh;
+  font-size: 5.6vh;
+}
+.far .hud-sign .disc-long {
+  font-size: 3.6vh;
+}
+.far .sign-name {
+  font-size: var(--far);
+  font-stretch: 78%;
+  letter-spacing: -0.01em;
+}
+.far .race-clock {
+  font-size: 11vh;
+}
+.far .race-facts {
+  font-size: var(--far);
+  font-stretch: 78%;
+  font-weight: 700;
+}
+.far .race-section {
+  display: none;
+}
+.far .race-facts > span:not(:last-child) {
+  margin-right: 1vh;
+}
+.far .race-split,
+.far .race-missed,
+.far .race-split b {
+  font-size: var(--far);
+  font-stretch: 80%;
+}
+.far .hud-tl {
+  width: 70vw;
+}
+.far .hud .hud-count {
+  height: 48vh;
+  inset: 12vh 0 auto;
+  font-size: 48vh;
+}
+.far .hud-message strong {
+  font-size: 14vh;
+}
+.far .hud-message span {
+  font-size: var(--far);
+}
+.far .hud-bc {
+  left: 26vw;
+  right: 24vw;
+  height: 50vh;
+}
+.far .hud-prompt,
+.far .hud-prompt.urgent,
+.far .hud-coach {
+  font-size: var(--far);
+  font-weight: 780;
+  font-stretch: 80%;
+  line-height: 1.02;
+  text-align: center;
+  text-wrap: balance;
+}
+.far .hud-prompt {
+  flex-wrap: nowrap;
+  gap: 1.6vh;
+  text-align: left;
+}
+.far .hud-prompt .hand,
+.far .hud-lift .hand {
+  flex: none;
+  width: 11vh;
+  height: 11vh;
+  padding: 1.4vh;
+  border-radius: 50%;
+  background: var(--orange);
+  color: var(--ink);
+  box-shadow: 0 0 0 0.5vh var(--white);
+}
+.far .hud-prompt.over {
+  bottom: 25vh !important;
+}
+.far .hud-prompt.over:not(.away) ~ .hud-lift .ride-text {
+  visibility: hidden;
+}
+/* One sentence at a time. */
+.ui:has(.stage[data-act='play'] .st-say p:not(:empty)) .hud-coach {
+  visibility: hidden;
+}
+.far .hud-lift .plate {
+  min-height: 12vh;
+  gap: 1.6vh;
+  font-size: var(--far);
+  font-weight: 750;
+  font-stretch: 78%;
+}
+.far .ride-text span {
+  font-size: var(--far);
+  font-weight: 750;
+}
+.far .ride-text b {
+  display: none;
+}
+/* Of a lesson the step being practised and the advice of the coach stay. */
+.far .hud-lesson {
+  width: 66vw;
+  padding: 1.6vh 2.4vh;
+}
+.far .hud-lesson :is(h2, p, li:not(.now)) {
+  display: none;
+}
+.far .hud-lesson li {
+  font-size: var(--far);
+  font-weight: 700;
+  font-stretch: 78%;
+  line-height: 1.04;
+}
+.far .hud-lesson .ico {
+  width: 6vh;
+  height: 6vh;
+}
+.far .hud-coach .ico {
+  flex: none;
+  padding: 1vh;
+}
+.far .hud-tr {
+  display: none;
+}
+.far .hud-pip {
+  width: 24vh;
+  height: 18vh;
+  right: 0;
+  bottom: 0;
+}
+.far .hud-br .mini {
+  display: none;
+}
+.far .curtain p {
+  max-width: 92vw;
+  font-size: var(--far);
+  font-weight: 750;
+  font-stretch: 80%;
+  line-height: 1.08;
+}
+.ui:has(.stage:is([data-act='place'], [data-act='practice'], [data-act='count']):not([hidden])) .hud-slot {
+  visibility: hidden;
+}
+
+/* Points of the body are being written down. */
+.recording {
+  position: fixed;
+  top: 1.5vh;
+  left: 50%;
+  width: 3vh;
+  height: 3vh;
+  border-radius: 50%;
+  background: var(--red);
+  border: 0.5vh solid var(--white);
+}
+
+/* ------------------------------------------- the screen at the computer */
+
+.cam {
+  margin: 1.5rem;
+  background: var(--blue);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.cam canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.cam-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.875rem 1.25rem !important;
+  background: var(--white);
+  font-size: 2.25rem;
+  font-weight: 750;
+  font-stretch: 84%;
+  line-height: 1.1;
+}
+.cam-line:empty {
+  display: none;
+}
+.cam-line.bad {
+  background: var(--red);
+  color: var(--white);
+}
+.cam-steps {
+  display: grid;
+  gap: 0.5rem;
+  counter-reset: step;
+}
+.cam-steps li {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  gap: 0.625rem;
+  align-items: start;
+}
+.cam-steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--blue);
+  color: var(--white);
+  font-size: var(--s);
+  font-weight: 750;
+}
+.cam-moves {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  width: 100%;
+  font-size: var(--s);
+}
+.cam-moves dt {
+  font-weight: 650;
+}
+.cam-moves dd {
+  color: var(--ink2);
+}
+.sheet-body .cam-moves {
+  width: auto;
+  max-width: 40rem;
+  font-size: inherit;
+}
+.by-body {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  font-weight: 650;
+}
+.by-body .ico {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--blue);
+}
+.tracker .side-scroll {
+  padding-block: 1.125rem 0.75rem;
+  gap: 0.875rem;
+}
+
+/* An upright phone has no room beside the picture. */
+@media (max-aspect-ratio: 1/1) {
+  .ui {
+    --far: 4.4vh;
+  }
+  .with-picture .st-plan {
+    display: none;
+  }
+  .st-live {
+    max-width: none;
+    width: 100%;
+  }
+  .st-band {
+    padding: 0 2vh;
+    gap: 2vh;
+  }
+  .st-disc {
+    width: 11vh;
+    height: 11vh;
+  }
+  .st-board {
+    min-height: 12vh;
+    --tip: 4vh;
+  }
+  .st-raise {
+    width: 6vh;
+    height: 6vh;
+  }
+  .st-head strong {
+    font-size: 9vh;
+  }
+}

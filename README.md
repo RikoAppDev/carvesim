@@ -60,7 +60,21 @@ A laptop with a touch screen shows these controls from the first touch in the ga
 
 ### Skiing with a webcam
 
-On a computer, turn on camera control in the settings, stand about two metres away and hold still for a moment. Leaning turns, squatting lowers the stance, a wide stance makes a snowplough, a jump is a jump. The picture is processed only on your computer and never sent anywhere.
+On a computer, open *Ski with your camera*, choose a run and step back. Put the laptop on a table 70 to 80 cm high with the screen upright and stand 2.5 to 3 m away, so that the camera sees you from head to toe. The game tells you what to correct, calibrates by itself as soon as you stand straight, lets you practise the moves and counts down. After that you need neither keys nor mouse.
+
+| Move | What it does |
+|---|---|
+| Lean to a side | turn |
+| Crouch and bend forward | tuck |
+| Feet wide, heels out | plough |
+| Turn the whole body sideways | hockey stop |
+| Spread both arms | full stop |
+| Swing both arms down | push off with the poles |
+| Jump | jump |
+| Hold a hand up for a second | pause; in menus the right hand confirms and the left one leaves |
+| Leave the picture | pause; you go on when you are back |
+
+With less room, from about 1.5 m, you can ski without your feet in the picture. The trunk steers and spread arms stop you; plough, hockey stop and jump are not available then. The picture is processed only on your computer and never sent anywhere.
 
 ## How it works
 

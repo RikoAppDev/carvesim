@@ -65,6 +65,8 @@ export interface Lesson {
   goal: L10n;
   /** One sentence on why the skill matters, shown before the lesson. */
   why: L10n;
+  /** What to do in front of the camera, where nobody presses keys. The first sentence is also said during the lesson. */
+  body: readonly L10n[];
   steps: readonly LessonStep[];
   /** Said while the skier does it right; rotate them. */
   good: readonly L10n[];
@@ -199,6 +201,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Postoj a rovnováha', en: 'Stance and balance' },
     goal: { sk: 'Stoj uvoľnene nad stredom lyží a udrž rovnováhu za jazdy.', en: 'Stand relaxed over the middle of your skis and stay balanced on the move.' },
     why: { sk: 'Z dobrého postoja vychádza každý ďalší pohyb. Keď sedíš na pätkách, lyže ťa prestanú počúvať.', en: 'Every other movement starts here. Sit back and the skis stop listening.' },
+    body: [
+      { sk: 'Stoj uvoľnene, nohy na šírku bokov.', en: 'Stand relaxed, feet hip-width apart.' },
+      { sk: 'Rozbehneš sa tak, že švihneš oboma rukami dole.', en: 'Swing both arms down to get going.' },
+    ],
     steps: [
       { condition: 'stance_hold', params: { min: -0.03, max: 0.08, hold: 5 }, text: { sk: 'Rozbehni sa a 5\u00a0s drž váhu nad stredom chodidiel', en: 'Start gliding and keep your weight over mid-foot for 5\u00a0s' } },
       { condition: 'flex_cycles', params: { deep: 0.6, tall: 0.25, count: 3 }, text: { sk: 'Za jazdy trikrát zníž a zdvihni ťažisko', en: 'Flex down and rise again three times while gliding' } },
@@ -218,6 +224,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Pluh a brzdenie', en: 'The wedge and braking' },
     goal: { sk: 'Spomaľ a zastav pluhom presne tam, kde chceš.', en: 'Slow down and stop with a wedge exactly where you want to.' },
     why: { sk: 'Pluh je tvoja prvá brzda. Päty od seba, špičky pri sebe, obe lyže na vnútorných hranách.', en: 'The wedge is your first brake: heels apart, tips together, both skis on their inside edges.' },
+    body: [
+      { sk: 'Nohy daj široko a päty vytoč von.', en: 'Set your feet wide with the heels out.' },
+      { sk: 'Čím širšie stojíš, tým viac brzdíš.', en: 'The wider you stand, the harder you brake.' },
+    ],
     steps: [
       { condition: 'wedge_hold', params: { wedge: 0.5, hold: 3 }, text: { sk: 'Za jazdy vytlač päty do strán a drž pluh, spolu 3\u00a0s', en: 'While gliding, push your heels out and hold the wedge, 3\u00a0s in total' } },
       { condition: 'wedge_speed_control', params: { min: 1.5, max: 4.5, distance: 50 }, text: { sk: 'Prejdi 50\u00a0m pomaly, najviac 16\u00a0km/h', en: 'Ski 50\u00a0m slowly, 16\u00a0km/h at most' } },
@@ -237,6 +247,9 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Oblúk v pluhu', en: 'Wedge turns' },
     goal: { sk: 'Zatoč na obe strany tým, že zaťažíš vonkajšiu lyžu.', en: 'Turn both ways by weighting the outside ski.' },
     why: { sk: 'Zaťažíš pravú lyžu a ideš doľava. Tento princíp platí až po preteky.', en: 'Weight the right ski and you go left. The same rule holds all the way to racing.' },
+    body: [
+      { sk: 'Nohy široko a celým telom sa nakloň, kam chceš ísť.', en: 'Feet wide, and lean your whole body the way you want to go.' },
+    ],
     steps: [
       { condition: 'wedge_turn_left', params: { turn: 50 }, text: { sk: 'V pluhu zaťaž pravú lyžu a zatoč doľava', en: 'In a wedge, weight the right ski and turn left' } },
       { condition: 'wedge_turn_right', params: { turn: 50 }, text: { sk: 'Zaťaž ľavú lyžu a zatoč doprava', en: 'Weight the left ski and turn right' } },
@@ -256,6 +269,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Zošuchovanie a zastavenie', en: 'Sideslip and hockey stop' },
     goal: { sk: 'Zošuchni sa bokom a rýchlo zastav obomi lyžami naraz.', en: 'Slip sideways and stop fast with both skis together.' },
     why: { sk: 'Keď vieš hranu povoliť aj zatlačiť, zvládneš bezpečne aj strmý či zľadovatený úsek.', en: 'Once you can release and set an edge, steep and icy sections become safe.' },
+    body: [
+      { sk: 'Zastavíš tak, že sa celým telom rýchlo otočíš bokom.', en: 'To stop, turn your whole body sideways, fast.' },
+      { sk: 'V stoji sa zošuchneš, keď dáš nohy široko.', en: 'Once you stand, set your feet wide to slip down.' },
+    ],
     steps: [
       { condition: 'sideslip', params: { distance: 8 }, text: { sk: 'Zastav naprieč svahom, podrž pluh a zošuchni sa 8\u00a0m', en: 'Stop across the hill, hold the wedge and slip down 8\u00a0m' } },
       { condition: 'hockey_stop_left', params: { from: 6, time: 3 }, text: { sk: 'Z rýchlosti 22\u00a0km/h prudko zastav doľava', en: 'From 22\u00a0km/h, stop sharply to the left' } },
@@ -275,6 +292,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Paralelný oblúk', en: 'Parallel turns' },
     goal: { sk: 'Zatáčaj s lyžami vedľa seba od začiatku po koniec oblúka.', en: 'Turn with your skis side by side from start to finish.' },
     why: { sk: 'Obe lyže prehraníš naraz. Jazda je rýchlejšia, istejšia a menej unavuje.', en: 'Both skis change edges together. It is faster, steadier and less tiring.' },
+    body: [
+      { sk: 'Nakláňaj celé telo plynulo zo strany na stranu.', en: 'Lean your whole body smoothly from side to side.' },
+      { sk: 'Nohy nechaj na šírku bokov.', en: 'Keep your feet hip-width apart.' },
+    ],
     steps: [
       { condition: 'parallel_turn', params: { turn: 60, wedge: 0.12 }, text: { sk: 'Urob oblúk na každú stranu bez pluhu', en: 'Make one turn each way without a wedge' } },
       { condition: 'outside_ski_turns', params: { count: 4, turn: 60, share: 0.65 }, text: { sk: 'V 4 oblúkoch drž na vonkajšej lyži aspoň 65\u00a0% váhy', en: 'In 4 turns, keep at least 65% of your weight on the outside ski' } },
@@ -294,6 +315,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Carving', en: 'Carving' },
     goal: { sk: 'Postav lyže na hranu a nechaj ich zatočiť bez šmyku.', en: 'Set the skis on edge and let them turn without skidding.' },
     why: { sk: 'Lyža je vykrojená. Keď ju nakloníš a zaťažíš, prehne sa a vyreže oblúk sama. V snehu ostanú dve tenké čiary.', en: 'A ski has a sidecut. Tip it and load it and it bends and cuts the turn itself, leaving two thin lines in the snow.' },
+    body: [
+      { sk: 'Nakláňaj celé telo od členkov, pokojne a výrazne.', en: 'Lean your whole body from the ankles, calmly and far.' },
+      { sk: 'Čím väčší náklon, tým ostrejší oblúk.', en: 'The more you lean, the tighter the turn.' },
+    ],
     steps: [
       { condition: 'edge_hold', params: { edge: 30, hold: 1 }, text: { sk: 'Nakloň lyže aspoň na 30° a drž hranu 1\u00a0s', en: 'Tip your skis to at least 30° and hold the edge for 1\u00a0s' } },
       { condition: 'carved_turn', params: { turn: 60, skid: 0.25 }, text: { sk: 'Vyrež jeden oblúk takmer bez zošuchu', en: 'Carve one turn with almost no skid' } },
@@ -313,6 +338,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Zjazdový postoj', en: 'The tuck' },
     goal: { sk: 'Zlož sa do vajíčka, udrž stabilitu a bezpečne zabrzdi.', en: 'Fold into a tuck, stay stable and brake safely.' },
     why: { sk: 'Pri 100\u00a0km/h ťa brzdí hlavne vzduch. Nízky postoj zníži jeho odpor zhruba na polovicu.', en: 'At 100\u00a0km/h air is what slows you most. A low tuck roughly halves the drag.' },
+    body: [
+      { sk: 'Urob podrep, predkloň sa a ruky daj pred seba.', en: 'Crouch, bend forward and hold your hands in front.' },
+      { sk: 'Zastavíš tak, že sa vystrieš a rozpažíš.', en: 'To stop, stand up and spread your arms.' },
+    ],
     steps: [
       { condition: 'tuck_hold', params: { tuck: 0.8, hold: 5 }, text: { sk: 'Zlož sa do zjazdového postoja a drž ho 5\u00a0s', en: 'Fold into the tuck and hold it for 5\u00a0s' } },
       { condition: 'tuck_speed', params: { speed: 16.7 }, text: { sk: 'Dosiahni v postoji 60\u00a0km/h', en: 'Reach 60\u00a0km/h in the tuck' } },
@@ -333,6 +362,10 @@ export const LESSONS: readonly Lesson[] = [
     title: { sk: 'Nerovnosti a skok', en: 'Bumps and jumps' },
     goal: { sk: 'Pohlť nerovnosti nohami, odraz sa a mäkko dopadni.', en: 'Absorb bumps with your legs, take off and land softly.' },
     why: { sk: 'Nohy fungujú ako pruženie. Trup ostáva v pokoji a lyže kopírujú terén.', en: 'Your legs are the suspension. The upper body stays quiet while the skis follow the ground.' },
+    body: [
+      { sk: 'Vlny pohlcuj kolenami.', en: 'Soak up the rollers with your knees.' },
+      { sk: 'Na hrane vyskoč a dopadni do mäkkých kolien.', en: 'Jump at the lip and land into soft knees.' },
+    ],
     steps: [
       { condition: 'absorb_bumps', params: { count: 3 }, text: { sk: 'Prejdi 3 vlny tak, aby lyže neodlepili od snehu', en: 'Ride 3 rollers without the skis leaving the snow' } },
       { condition: 'jump_airtime', params: { air: 0.4 }, text: { sk: 'Odraz sa na hrane a leť aspoň 0,4\u00a0s', en: 'Take off at the lip and stay in the air for 0.4\u00a0s' } },

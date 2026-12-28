@@ -1,4 +1,4 @@
-/** Keeps the screen of a phone on while somebody skis: a thumb that rests on the glass is no touch for it. */
+/** Keeps the screen on while somebody skis without touching it: a thumb that rests on the glass is no touch, and in front of the camera nobody is near. */
 export class StayAwake {
   private wanted = false;
   private busy = false;

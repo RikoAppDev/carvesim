@@ -82,7 +82,11 @@ export class Crowd {                          // many AI skiers, instanced, LOD
 // src/motion/index.ts
 export class BodyTracker {
   start(): Promise<void>; stop(): void;
-  calibrate(): Promise<boolean>;              // neutral stance, about 2 s
+  findPlace(whole?: boolean): void;           // place and stance; `whole` = feet belong to the control
+  calibrate(): Promise<boolean>;              // takes the stance of now, for those who press a key
+  readonly advice: Advice; readonly stance: StanceFault | ''; readonly progress: number;   // the one next thing, 0..1 of the ring
+  onReady: () => void;                        // neutral stance found, the body steers
+  readonly hands: Hands; handsOn: boolean; onHand: (side: 'left' | 'right') => void; // a hand held up for a second
   readonly pose: BodyPose; readonly video: HTMLVideoElement; readonly landmarks: Float32Array;
   readonly status: 'off' | 'loading' | 'searching' | 'tracking' | 'error';
   readonly latencyMs: number;
@@ -90,7 +94,7 @@ export class BodyTracker {
   onLost: () => void;                         // a running camera went away
 }
 
-The pose steers only when the tracker is calibrated; otherwise the keys do. Leaving the webcam mode turns the camera off. On foot (`src/motion/walk.ts`) a side lean turns and a forward bend walks.
+The pose steers only when the tracker is calibrated; otherwise the keys do. Leaving the webcam mode turns the camera off. On foot (`src/motion/walk.ts`) a side lean turns and a forward bend walks. The way from the first picture to the run is described under [In front of the camera](#in-front-of-the-camera).
 
 // src/audio/index.ts
 export class AudioEngine {
@@ -127,6 +131,28 @@ The title stands in front of a picture (`#backdrop`) until the resort behind it 
 | `src/ui/awake.ts` | keeps the screen on while somebody skis |
 
 The stick answers on a curve: 7 % of the way is dead, half the steering lies at 70 %. The centre stays within one radius of the thumb, so a change of direction works at once however far the thumb has wandered. In the air only a movement away from the middle turns or tucks, so letting the stick go does not spin the skier. A finger that the system takes away counts as lifted. Going to the background, turning the phone while moving, and a lost gamepad pause the game.
+
+## In front of the camera
+
+The player stands 2.5 m from the screen and never touches the computer, so everything there is said, confirmed and stopped without keys.
+
+| File | Content |
+|---|---|
+| `src/motion/solve.ts` | 33 points to `Measure` (angles and lengths in trunk lengths) and, against a neutral stance, to `BodyPose` |
+| `src/motion/framing.ts` | `Advisor`: the one thing that is wrong with the place, most important first |
+| `src/motion/stance.ts` | `Calibrator`: refuses a stance that is not upright, names the reason, takes the average of a calm second and a half; `Centre` follows a slow drift while the player stands or skis straight |
+| `src/motion/gestures.ts` | raised hands, held for a second |
+| `src/motion/picture.ts` | brightness, taller camera formats, cameras that follow the face by themselves |
+| `src/motion/figure.ts` | a body seen through a lens, for tests and measurements without a camera |
+| `src/game/stage.ts` | `Stage`: place, practice, countdown, run, and the questions answered with a hand |
+| `src/ui/stage.ts`, `setup.ts`, `signs.ts`, `camera.css` | the large layer: letters of 6 % of the picture height, one sentence at a time |
+| `src/motion/recording.ts`, `src/game/recorder.ts` | with `?debug` the key N writes down the points of the body, never pictures, and saves them as a file |
+
+`node tools/physics/run.mjs body` measures braking and turning of a figure in front of a noisy camera. `node tools/physics/run.mjs replay <file> [out.html]` plays a recording through the recognition as it is now and draws what it has seen.
+
+A plough brakes by the distance of the feet, because the tracker does not see the heels. Spread arms are the stop that works without feet in the picture and without room for a turn.
+
+The tracker is a guess from a flat picture and errs in two ways that the code puts right. Dark or loose clothes make it take the front of a body for its back: a real turn is seen from the side on the way, a mistake jumps at once and is turned round again (`turnRound`). Of feet below the picture it makes shorter legs inside the picture, so `advise` trusts the feet only when the tracker is sure of them.
 
 ## On foot and back to the run
 

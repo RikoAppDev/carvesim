@@ -3,7 +3,8 @@ import type { ControlInput } from '../src/core/types';
 import { BodyTracker, faultOf } from '../src/motion';
 import { emptyMeasure, emptyPose, LANDMARKS, LM_STRIDE, measure, neutralFrom, PoseSolver } from '../src/motion/solve';
 import { byHand, walkByBody } from '../src/motion/walk';
-import { neutralInput } from '../src/physics';
+import { neutralInput, SkierSim } from '../src/physics';
+import { DT, plane, softPlane } from '../tools/physics/lab';
 
 class Track extends EventTarget {
   readyState = 'live';
@@ -122,7 +123,7 @@ describe('on foot in front of the camera', () => {
 
   it('turns with a clear lean and walks with a bend', () => {
     const c = input();
-    walkByBody({ ...emptyPose(), lean: -0.28, torsoPitch: 0.5 }, c);
+    walkByBody({ ...emptyPose(), turn: -0.8, torsoPitch: 0.5 }, c);
     expect(c.steer).toBeCloseTo(-0.8);
     expect(c.push).toBe(true);
   });
@@ -148,7 +149,7 @@ describe('on foot in front of the camera', () => {
 
   it('leaves a held key alone', () => {
     const c = { ...input(), steer: 1 };
-    walkByBody({ ...emptyPose(), lean: -0.5 }, c);
+    walkByBody({ ...emptyPose(), turn: -1 }, c);
     expect(c.steer).toBe(1);
   });
 });
@@ -162,4 +163,42 @@ describe('keys and pad before the body', () => {
   it('ignores a stick at rest', () => {
     expect(byHand({ ...neutralInput(), steer: 0.05 })).toBe(false);
   });
+});
+
+describe('a stop with the body turned sideways', () => {
+  /** The player leans into a turn for 0.8 s and then turns sideways, with a lean that fades slowly. */
+  const stop = (ground: ReturnType<typeof plane>, kmh: number, lean: number, side: number) => {
+    const sim = new SkierSim(ground, {}), input = neutralInput(), s = sim.state;
+    const p = (input.pose = { ...emptyPose(), confidence: 1, lean });
+    sim.reset(0, -1200, Math.PI, kmh / 3.6);
+    input.assist = 0.7;
+    let t = 0, h = s.heading, turned = 0;
+    while (t < 15 && s.mode !== 'crash' && (t < 1 || s.speed > 0.83)) {
+      if (t > 0.8) {
+        p.lean *= 0.98;
+        p.stop = side;
+      }
+      sim.step(DT, input);
+      if (t > 0.8) turned += Math.atan2(Math.sin(s.heading - h), Math.cos(s.heading - h));
+      h = s.heading;
+      t += DT;
+    }
+    return { mode: s.mode as string, speed: s.speed, side: Math.sign(turned) };
+  };
+
+  for (const [name, ground] of [['a piste', plane({ slope: 18 })], ['settled snow', softPlane(18, 'settled')]] as const)
+    it(`holds with and against the running turn on ${name}`, () => {
+      const sides = new Set<number>();
+      for (const kmh of [35, 54, 70])
+        for (const lean of [0, 0.32, -0.32]) {
+          const r = stop(ground, kmh, lean, 1), l = stop(ground, kmh, lean, -1);
+          for (const a of [r, l]) {
+            expect(a.mode, `${kmh} km/h, lean ${lean}`).not.toBe('crash');
+            expect(a.speed).toBeLessThan(0.84);
+          }
+          expect(l.side).toBe(-r.side);
+          sides.add(r.side);
+        }
+      expect(sides.size).toBe(1);
+    });
 });
