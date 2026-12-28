@@ -123,6 +123,7 @@ export class Poling {
     if (this.planted[i]) {
       const x = p / POLE_RELEASE, e = lerp(curve(X, ELBOW_SLOW, x), curve(X, ELBOW, x), this.long) + this.bend[i].step(dt);
       if (this.sit(i, this.tip[i], chord(e), 13 + 5 * x)) {
+        this.apart[i] = dot(a.pole, s.RT) * g;
         this.watch(i, dt);
         return;
       }
@@ -190,7 +191,7 @@ export class Poling {
     add(t2, t1, sub(t3, a.grip, a.wrist));
     const up = clamp((s.over(t2) - 0.02 * (1 - near)) / POLE_LEN, 0.1, 1);
     lean = Math.max(lean, Math.acos(up));
-    const wide = 0.1 + 0.1 * Math.sin(lean);
+    const wide = lerp(this.apart[i], 0.1 + 0.1 * Math.sin(lean), smooth(0, 0.3, y));
     for (let k = 0; k < 3; k++) t2[k] = -s.N[k] * Math.cos(lean) - s.F[k] * Math.sin(lean) + s.RT[k] * g * wide;
     norm(t2, t2);
     if (near > 0) {
@@ -208,13 +209,15 @@ export class Poling {
     s.elbow(i, lerp(s.swivel, 17, w));
     copy(a.pole, t2);
     s.orientHand(i);
-    if (near < 0.5) s.poleBody(i);
+    if (near < 0.5) s.poleBody(i, smooth(0, 0.25, y));
     s.poleUp(i, w < 1 ? 0.005 : 0);
     this.watch(i, dt);
   }
   private push = 0;
   private readonly aside = [new Lag(), new Lag()];
   private readonly wasIn = [false, false];
+  /** Sideways part of the pole when it left the snow. */
+  private readonly apart = [0.1, 0.1];
   private readonly dir = vec();
 
   /** The tip goes in: its place stays the same in the world until the release. */

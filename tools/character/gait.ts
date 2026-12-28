@@ -78,9 +78,8 @@ export function stepping(kind: 'side' | 'herringbone' | 'back' | 'turn' | 'none'
       const p = feet[i], k = s.skis[i], w = i ? share : 1 - share;
       const across = Math.atan(grades(t, p.x, p.z, p.h)[1]);
       p.edge = across + Math.sign(across) * 9 * RAD * clamp(Math.abs(across) / 0.09, 0, 1) - (i ? 1 : -1) * 0.35 * open;
-      p.edge = -p.edge;
       lay(k, t, p);
-      k.edge = -p.edge;
+      k.edge = p.edge;
       k.lifted = p.lift > 0.006;
       k.contact = !k.lifted;
       sx += p.x * w; sz += p.z * w; sy += t.height(p.x, p.z) * w;

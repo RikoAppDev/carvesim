@@ -26,10 +26,12 @@ export const B = {
   /** Per side: + 11 * side. */
   hip: 24, thigh0: 25, thigh1: 26, knee: 27, shank: 28, foot: 29, ski0: 30,
   hem: 46,
+  /** Loop around the wrist, + side. */
+  strap: 52,
 } as const;
 export const SKI_BONES = 5;
 export const HEM_BONES = 6;
-export const BONES = 52;
+export const BONES = 54;
 /** Bone positions along the ski as a fraction of the half length, tail to tip. */
 export const SKI_S = [-0.86, -0.45, 0, 0.45, 0.86] as const;
 
@@ -51,10 +53,21 @@ const DEG = Math.PI / 180;
 const REACH = (L_THIGH + L_SHANK) * 0.9965;
 /** Sideways give of the boot shaft, rad. */
 const BOOT_GIVE = 0.07;
-/** Share of the lean that is taken back by bending sideways at the hips. */
-const BEND = 0.52;
+/** Share of the lean that is taken back by bending sideways at the hips; at rest and in a plough it is more. */
+const BEND = 0.32;
+/** Side bend for each radian the boots are tipped further than the body leans. */
+const BEND_TIP = 1.6;
 /** Hand at this distance from the shoulder, m: the elbow is bent by 55 degrees. Farther out the arm gives way softly. */
 const EASY = 0.47;
+/** Trunk ahead of shins that run parallel to it, and its pitch in a downhill tuck (rad and degrees). */
+const SPINE = 0.05;
+const TUCK_PITCH = 68;
+/** Sudden change of the acceleration that throws the arms out, and that throws them out fully, m/s2. A hard turn stays below. */
+const KNOCK = [10, 20] as const;
+/** Share of the bend that the shins still take once the cuffs press. */
+const FLEX = 0.24;
+/** Stiffness of the thigh against turning in the hip, as a share of the one of the boot against tipping sideways. */
+const HIP_GIVE = 0.25;
 const KNEE_MIN = Math.sqrt(L_THIGH ** 2 + L_SHANK ** 2 - 2 * L_THIGH * L_SHANK * Math.cos(42 * DEG));
 
 function off(a: readonly number[], b: readonly number[]): Vec {
@@ -69,6 +82,8 @@ const O = {
 };
 /** Fastest turn of a wrist that lifts a pole out of the snow, rad/s. */
 const WRIST_RATE = 7;
+/** Pull to the outside on a pole that points against the way it wants to hang. */
+const ROUND = 0.8;
 const UP = vec(0, 1, 0);
 
 export interface ArmPose {
@@ -185,6 +200,14 @@ export class PoseSolver {
   readonly vel = vec();
   private prevVel = vec();
   acc = vec();
+  private steady = vec();
+  /** Balance reaction after a knock, 0..1, and the side from which it came, -1 left .. 1 right. */
+  private alarm = 0;
+  private hitSide = 0;
+  /** What a beginner has not learned yet, 0..1: shins into the cuffs, eyes ahead, quiet arms, hips and shoulders apart. */
+  private raw = 0;
+  /** How this person carries the arms (width, height) and the trunk, -1..1. */
+  private readonly own: readonly number[];
   /** World position of the root, normally the physics CoM. */
   readonly origin = vec();
   private prevOrigin = vec();
@@ -241,6 +264,7 @@ export class PoseSolver {
 
   constructor(seed = 1) {
     this.seed = ((Math.sin(seed * 127.1) * 43758.5453) % 1 + 1) % 1;
+    this.own = [37.7, 71.3, 113.9].map((k) => ((this.seed * k) % 1) * 2 - 1);
     this.poling = new Poling(this, this.seed);
     this.posture = new Posture(this, this.seed);
     this.walking = new Walking(this, this.seed);
@@ -308,7 +332,7 @@ export class PoseSolver {
 
   reset(): void {
     this.started = false;
-    this.fade = this.raised[0] = this.raised[1] = 0;
+    this.fade = this.raised[0] = this.raised[1] = this.alarm = 0;
     this.poling.reset();
     this.posture.reset();
     this.walking.reset();
@@ -355,6 +379,7 @@ export class PoseSolver {
     if (dt > 1e-4 && !first) {
       const k = lag(dt, 0.05);
       for (let i = 0; i < 3; i++) this.acc[i] += (clamp((this.vel[i] - this.prevVel[i]) / dt, -60, 60) - this.acc[i]) * k;
+      this.feel(state, dt);
     }
     copy(this.prevVel, this.vel);
 
@@ -377,6 +402,21 @@ export class PoseSolver {
     this.started = true;
     this.shape.live = key === 'ski' || key === 'foot';
     if (this.shape.live) this.report();
+  }
+
+  /** A knock, a hard landing: whoever is thrown off balance spreads the arms and takes them back slowly. */
+  private feel(state: SkierState, dt: number): void {
+    const { acc, steady, RT } = this, k = lag(dt, 0.08);
+    let d = 0;
+    for (let i = 0; i < 3; i++) {
+      steady[i] += (acc[i] - steady[i]) * k;
+      d += (acc[i] - steady[i]) ** 2;
+    }
+    d = Math.sqrt(d);
+    const on = state.mode === 'ski' || state.mode === 'air' ? smooth(KNOCK[0], KNOCK[1], d) * (1 - this.wTuck) : 0;
+    if (on > this.alarm) this.hitSide = clamp((-(acc[0] - steady[0]) * RT[0] - (acc[1] - steady[1]) * RT[1] - (acc[2] - steady[2]) * RT[2]) / d, -1, 1);
+    this.alarm += (on - this.alarm) * lag(dt, on > this.alarm ? 0.05 : 0.45);
+    this.raw = 1 - smooth(0.12, 0.5, state.skill ?? 1);
   }
 
   /** The drawn pose, for the physics of a fall. */
@@ -499,7 +539,7 @@ export class PoseSolver {
     const flat = this.wTuck;
     const rp = lerp(leanAxis, rho, 0.62) + this.hipRoll, rc = rho + (rho - leanAxis) * 0.12;
     const yp = psi * 0.5 + this.hipYaw;
-    const tp = th * lerp(0.70, 0.86, flat) - 0.02, tc = th * lerp(1.10, 1.05, flat) + 0.05;
+    const tp = th * lerp(0.80, 0.74, flat) - 0.02, tc = th * lerp(1.08, 1.12, flat) + 0.05;
     const t = this.turns;
     t[0] = rp; t[1] = yp; t[2] = tp;
     t[3] = lerp(rp, rc, 0.3); t[4] = lerp(yp, psi, 0.25); t[5] = lerp(tp, tc, 0.32);
@@ -537,17 +577,12 @@ export class PoseSolver {
     set(a5, m[0], m[1], m[2]);
     perp(a2, a4, a1);
     cross(a3, a1, a2);
+    // Sideways the boot is a stiff spring and the thigh turning in the hip a soft one: the knee rests where they balance.
     const A = ca * dot(a1, a5), P = sa * dot(a2, a5), Q = sa * dot(a3, a5);
-    const amp = Math.sqrt((P) ** 2 + (Q) ** 2);
     let psi = 0;
-    if (amp > 1e-5) {
-      const want = clamp(A + P, -BOOT_GIVE, BOOT_GIVE);
-      const q = clamp((want - A) / amp, -1, 1);
-      const b = Math.atan2(Q, P), ac = Math.acos(q);
-      const x = Math.atan2(Math.sin(b + ac), Math.cos(b + ac)), y = Math.atan2(Math.sin(b - ac), Math.cos(b - ac));
-      psi = Math.abs(x) < Math.abs(y) ? x : y;
-      // a nearly straight leg has no swivel authority: fade it out
-      psi = clamp(psi, -0.9, 0.9) * smooth(0.02, 0.16, sa);
+    for (let k = 0; k < 3; k++) {
+      const c = Math.cos(psi), s = Math.sin(psi), d1 = Q * c - P * s;
+      psi -= ((A + P * c + Q * s) * d1 + HIP_GIVE * psi) / (d1 * d1 + HIP_GIVE);
     }
     const cp = Math.cos(psi) * sa, sp = Math.sin(psi) * sa;
     for (let k = 0; k < 3; k++) g.knee[k] = g.ankle[k] + L_SHANK * (a1[k] * ca + a2[k] * cp + a3[k] * sp);
@@ -587,7 +622,6 @@ export class PoseSolver {
     const w = this.wPose;
     scale(a1, this.mid, -1);
     const lean = Math.atan2(dot(a1, RT), dot(a1, N));
-    const flex = (state.flexion[0] + state.flexion[1]) / 2;
     this.wTuck += (smooth(0.15, 0.85, state.tuck) * (1 - this.wAir * 0.4) - this.wTuck) * lag(dt, 0.12);
     const still = (state.speed < 0.6 || state.gait.kind !== 'none') && state.stroke < 0 && state.spring < 0.05 ? 1 : 0;
     this.wIdle += (still - this.wIdle) * lag(dt, 0.35);
@@ -596,10 +630,16 @@ export class PoseSolver {
 
     // The legs swing from side to side under a quiet trunk. The bend at the hips follows the lean late: a turn starts with
     // the whole body tipping in, the shoulders come level as it builds up, and at the change they already lead the way over.
-    const bend = this.lagBend.step(BEND * lean, dt, 0.12);
+    const raw = this.raw * (1 - this.wTuck);
+    // in a plough the trunk goes over the outside ski
+    const rides = smooth(0.8, 3.5, state.speed), tip = (state.angulation * lean > 0 ? 1 : 0.5) * state.angulation * (1 - this.wAir) * (1 - state.wedge) * rides;
+    const bend = this.lagBend.step(((BEND + 0.2 * Math.max(state.wedge, 1 - rides)) * lean + BEND_TIP * tip) * (1 - 0.55 * raw) * (1 + 0.8 * state.wedge), dt, 0.12 - 0.06 * rides);
     let rhoT = lean - bend;
     // the chest looks to the outside of the turn
-    let psiT = clamp(state.counter, -0.9, 0.9) * 0.3 - bend * 0.35;
+    let psiT = clamp(state.counter, -0.9, 0.9) * 0.3 - bend * 0.35 + raw * clamp(state.curvature * 3, -0.3, 0.3);
+    // and to the valley when the skis run across the slope without turning
+    const plumb = Math.atan2(RT[1], N[1]), side = Math.abs(state.curvature) * state.speed * state.speed;
+    psiT -= Math.sign(plumb) * 0.34 * smooth(0.05, 0.4, Math.abs(plumb)) * (1 - smooth(0.5, 4, side)) * (1 - this.wAir) * (1 - this.wTuck);
     if (pose && w > 0.001) {
       psiT = lerp(psiT, clamp(state.counter * 0.5 + clamp(pose.twist, -0.8, 0.8), -1, 1), w);
       rhoT = lerp(rhoT, clamp(lean - clamp(pose.angulation, -0.6, 0.6), lean - 0.72, lean + 0.72), w * 0.6);
@@ -610,17 +650,19 @@ export class PoseSolver {
 
     this.poling.advance(state, dt);
     const pole = this.poling.w * (1 - this.wTuck);
-    // Favourite shank lean and torso pitch. One CoM leaves one freedom: a low stance is shared between pressing into
-    // the boots and bending at the hips, in the ratio `share`.
-    const phiT = (15 + 9 * this.wTuck - 4 * this.wIdle) * DEG + clamp(state.foreAft, -0.15, 0.15) * 0.45;
-    // resting and in the wedge the trunk is more upright and the knees take the rest
-    const calm = Math.max(this.wIdle, 0.75 * clamp(state.wedge * 1.6, 0, 1));
-    const thT = lerp(lerp(lerp(lerp(37 + 6 * flex, 13, calm), posture.pitch, stood), 79, this.wTuck), this.poling.pitch(), pole) * DEG;
-    const share = lerp(lerp(lerp(lerp(0.52, 1, calm), 2.6, stood), 0.12, this.wTuck), 1.1, pole);
+    // One CoM leaves one freedom: how far the trunk bends forward. In a balanced stance shin and spine run parallel, until
+    // the cuffs of the boots stop the shins; from there on only hips and knees give way. Resting, poling and in a tuck the
+    // trunk has a pitch of its own and the shins take what is left.
+    // The faster it goes, the lower the trunk; without load the shins stand as the boots are built.
+    const tuck = this.wTuck, cuff = lerp(lerp(26, 17, raw), 21, this.wAir) * DEG;
+    const ahead = SPINE + 0.03 * this.own[2] + 0.14 * raw + 0.26 * smooth(15, 30, state.speed) + 0.36 * smooth(24, 29, state.speed);
+    const own = lerp(lerp(posture.pitch, TUCK_PITCH, tuck), this.poling.pitch(), pole) * DEG;
+    const stiff = lerp(lerp(2.6, 1, tuck), 1.1, pole), shin = lerp(10, 27, tuck) * DEG, held = Math.max(stood, tuck, pole);
+    this.outside = 0.5 - 0.3 * clamp(lean / 0.35, -1, 1);
     // somebody who steps keeps the trunk plumb and lets hips and knees give way
     const most = lerp(0.25, 0.05, stood);
-    let lo = lerp(lerp(3, -14, stood), 52, this.wTuck) * DEG;
-    const hi = lerp(62, 81, Math.max(this.wTuck, pole)) * DEG;
+    let lo = lerp(lerp(3, -14, stood), 52, tuck) * DEG;
+    const hi = lerp(70, 81, Math.max(tuck, pole)) * DEG;
     if (this.wAir > 0.5) lo = 10 * DEG;
     // start from the last pose; the pelvis is stored relative to the CoM, so it is a good guess
     let iter = this.full ? 12 : 4;
@@ -639,7 +681,8 @@ export class PoseSolver {
       this.theta = th;
       this.rho = rho0 + trim;
       this.place(axis);
-      const e = this.place(axis) - phiT - share * (th - thT);
+      const free = th - ahead, both = free + cuff, over1 = free - cuff;
+      const e = this.place(axis) - lerp(lerp((both - Math.sqrt(over1 * over1 + 0.01)) / 2, free, FLEX), shin + stiff * (th - own), held);
       if (k > 0 && Math.abs(th - th0) > 0.004) this.slope += (clamp((e - e0) / (th - th0), -1.9, -0.25) - this.slope) * 0.5;
       e0 = e;
       th0 = th;
@@ -693,8 +736,10 @@ export class PoseSolver {
     mad(this.sum, this.sum, this.shift, -M_ALL);
     mad(p, p, this.sum, -1 / M_PELVIS);
     this.limitLegs();
-    return (f0 + f1) / 2;
+    return f0 + (f1 - f0) * this.outside;
   }
+  /** Share of the right leg in the balance: the outside leg of a turn counts more. */
+  private outside = 0.5;
   private sum = vec();
   /** Wanted place of the body's centre of mass relative to the one of the physics, m. */
   readonly shift = vec();
@@ -763,7 +808,7 @@ export class PoseSolver {
     const x = a2[0] * BC[0] + a2[1] * BC[1] + a2[2] * BC[2];
     const y = a2[0] * BC[3] + a2[1] * BC[4] + a2[2] * BC[5];
     const z = -(a2[0] * BC[6] + a2[1] * BC[7] + a2[2] * BC[8]);
-    const gaze = this.lastMode === 'foot' ? this.walking.gaze : this.posture.gaze, yaw = clamp(Math.atan2(x, Math.max(0.05, z)) + gaze[0], -1.15, 1.15), pit = clamp(Math.asin(clamp(y, -1, 1)) + gaze[1], -0.6, 1.2);
+    const gaze = this.lastMode === 'foot' ? this.walking.gaze : this.posture.gaze, yaw = clamp(Math.atan2(x, Math.max(0.05, z)) + gaze[0], -1.15, 1.15), pit = clamp(Math.asin(clamp(y, -1, 1)) + gaze[1] - 0.2 * this.raw * (1 - this.posture.w), -0.6, 1.2);
     this.look[0] = this.lagLook[0].step(yaw, dt, 0.09);
     this.look[1] = this.lagLook[1].step(pit, dt, 0.09);
     // nod under changing load
@@ -825,10 +870,14 @@ export class PoseSolver {
       // --- free skiing: hands ahead of the hips, a forearm's length in front, wider in the air
       const calm = this.wIdle;
       const slow = (1 - smooth(1, 4.5, state.speed)) * (1 - air) * (1 - tuck);
-      let f = 0.36 - Math.max(0.035 * calm, 0.09 * slow) + asym, o = 0.175 - 0.06 * calm + 0.09 * air;
-      let u = -0.21 - Math.max(0.065 * calm, 0.11 * slow) + 0.05 * crouch + 0.07 * air - sag;
+      let f = 0.285 - 0.02 * Math.max(calm, slow) + asym, o = 0.17 - 0.05 * calm + 0.09 * air;
+      let u = -0.25 - Math.max(0.03 * calm, 0.05 * slow) + 0.05 * crouch + 0.09 * air - sag;
       f += -0.62 * back + 0.07 * swing; u += -0.17 * back + 0.2 * swing; o += 0.05 * swing - 0.02 * back;
       f += 0.08 * p; u += -0.02 * p; o += 0.01 * p;
+      const raw = this.raw * (1 - air), loud = this.alarm;
+      f += 0.02 * loud - 0.03 * raw;
+      o += 0.02 * this.own[0] + 0.07 * raw + 0.19 * loud;
+      u += 0.02 * this.own[1] - 0.02 * raw + 0.2 * loud * (1 + 0.5 * s * this.hitSide);
       for (let k = 0; k < 3; k++) this.tgt[k] = a.shoulder[k] + qF[k] * f + qR[k] * o * s + qU[k] * u;
       if (this.wIdle > 0.01 && !this.towing) {
         // at rest the hands lean on the upright poles
@@ -838,7 +887,7 @@ export class PoseSolver {
       if (tuck > 0.001) {
         // --- downhill tuck: fists in front of the chin, elbows ahead of the knees
         at(a1, this.head, BC, 0, 0, 0);
-        for (let k = 0; k < 3; k++) a1[k] += qF[k] * 0.235 + qR[k] * s * 0.060 - qU[k] * 0.165;
+        for (let k = 0; k < 3; k++) a1[k] += qF[k] * 0.275 + qR[k] * s * 0.060 - qU[k] * 0.15;
         mix(this.tgt, this.tgt, a1, tuck);
       }
       if (this.towing && i === rod && this.seatM) {
@@ -1067,6 +1116,11 @@ export class PoseSolver {
     // inertia: the tip lags behind the hand
     for (let k = 0; k < 3; k++) a2[k] -= this.acc[k] * 0.010 * (1 - tuck);
     norm(a2, a2);
+    /* from the front to the back the tip goes round on the outside of the ski, never between the legs */
+    const x = this.poleS[i].x, xf = dot(x as Vec, F), xr = dot(x as Vec, RT), tf = dot(a2, F), tr = dot(a2, RT);
+    const against = 0.5 - (0.5 * (xf * tf + xr * tr)) / Math.max(0.05, Math.sqrt((xf * xf + xr * xr) * (tf * tf + tr * tr)));
+    mad(a2, a2, RT, s * ROUND * against * smooth(0.1, -0.2, tf) * (1 - tuck));
+    norm(a2, a2);
     const q = this.poleS[i].step(a2, dt);
     const l = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) || 1;
     set(a.pole, q[0] / l, q[1] / l, q[2] / l);
@@ -1093,9 +1147,11 @@ export class PoseSolver {
     this.pulseWas[i] = pulse;
     if (this.planted[i]) {
       this.plantRel(i, a4);
+      sub(a5, a4, this.legs[i].foot);
+      const beside = dot(a5, RT) * s;
       sub(a4, a4, this.gp);
       const d = len(a4), back = -dot(a4, F);
-      if (pulse < 0.05 || d > POLE_LEN * 1.22 || back > 0.55 || d < 0.5) {
+      if (pulse < 0.05 || d > POLE_LEN * 1.22 || back > 0.55 || d < 0.5 || beside < 0.1) {
         this.planted[i] = false;
         this.spent[i] = true;
       } else {
@@ -1170,8 +1226,8 @@ export class PoseSolver {
   private fd = vec();
   private gp = vec();
 
-  /** Keeps the shaft outside the leg on its side. */
-  poleBody(i: number): void {
+  /** Keeps the shaft outside the leg on its side, `w` 0..1 of the way. */
+  poleBody(i: number, w = 1): void {
     const a = this.arms[i], s = i ? 1 : -1, g = this.legs[i], RT = this.RT;
     let need = 0;
     for (let t = 0.3; t <= 1.001; t += 0.175) {
@@ -1188,7 +1244,7 @@ export class PoseSolver {
       }
     }
     if (need > 0) {
-      mad(a.pole, a.pole, RT, s * Math.min(need, 0.6));
+      mad(a.pole, a.pole, RT, s * Math.min(need, 0.6) * w);
       norm(a.pole, a.pole);
       this.orientHand(i);
     }
@@ -1562,6 +1618,9 @@ export class PoseSolver {
       this.put(B.fore1 + o, a.elbow, m3);
       this.put(B.hand + o, a.wrist, a.handB);
       this.put(B.pole + o, a.held, a.poleB);
+      // the loop of a pole in the other hand goes along with it
+      mixMat(m3, a.handB, a.poleB, smooth(0.02, 0.12, len(sub(a5, a.held, a.grip))));
+      this.put(B.strap + i, a.held, m3);
 
       const g = this.legs[i];
       this.legBones(i, g.hip, g.knee, g.ankle, this.BP);

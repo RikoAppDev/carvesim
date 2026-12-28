@@ -10,14 +10,18 @@ import type { PoseSolver } from './solver';
 import { Support, reachOut } from './support';
 
 const DEG = Math.PI / 180;
-/** Longest leg of somebody who stands or steps: the knee keeps 25 degrees. */
+/** Longest leg of somebody who steps, the knee keeps 27 degrees, and of somebody who rests on it, 12 degrees. */
 const LEG = (L_THIGH + L_SHANK) * 0.972;
+const LEG_REST = (L_THIGH + L_SHANK) * 0.9945;
 const t1 = vec(), t2 = vec(), t3 = vec(), t4 = vec();
 
 /** People in a lane to a lift stride up to this speed, m/s; above it they glide. */
 const STRIDES = 2.7;
 /** From this speed on the poles are carried: they would have to stand for longer than an arm reaches, m/s. */
 const CARRY = 1.7;
+
+/** A tip stands at least this far beside the middle of its ski, m: half a shovel, the basket and a gap that can be seen. */
+const BESIDE = 0.15;
 
 /** Ways to hold the poles while waiting. */
 const REST = 0, LEAN = 1, HIP = 2, HANG = 3, FRONT = 4;
@@ -80,6 +84,8 @@ export class Posture {
   private readonly akimbo = [0, 0];
   private readonly drift = vec();
   private slope = 0;
+  private valley = 0;
+  private hill = 0;
   /** On a moving belt, where no pole can stand. */
   private belt = false;
   /** Too fast for standing poles. */
@@ -87,6 +93,9 @@ export class Posture {
   /** Share of the weight on the right leg, 0..1. */
   private readonly weight = new Lag();
   private readonly tall = new Lag();
+  /** Longest leg, and the centre of mass ahead of the middle of the soles, m. */
+  private readonly reach = new Lag();
+  private readonly toes = new Lag();
   private readonly lead = new Lag();
   private readonly moved = new Spring(3, 19, 0.95);
   private readonly lifted = new Lag();
@@ -103,7 +112,7 @@ export class Posture {
     this.free.fill(0);
     this.given.fill(0);
     this.support.reset();
-    for (const l of [...this.lags, this.weight, this.tall, this.lead, this.moved, this.lifted, this.pace]) l.reset();
+    for (const l of [...this.lags, this.weight, this.tall, this.reach, this.toes, this.lead, this.moved, this.lifted, this.pace]) l.reset();
   }
 
   private random(): number {
@@ -117,10 +126,10 @@ export class Posture {
     const queue = !!lift && (lift.phase === 'queue' || lift.phase === 'board') && lift.seat === null;
     const belt = !!lift && lift.kind === 'magic_carpet' && lift.phase === 'ride';
     const up = state.stroke < 0 && state.spring < 0.05 && state.mode !== 'air';
-    const on = up && (stepping || (queue && state.speed < STRIDES) || belt || state.speed < 0.25);
+    const on = up && (stepping || (queue && state.speed < STRIDES) || belt || state.speed < (state.mode === 'idle' ? 0.7 : 0.25));
     /* a push, a jump or the pull of a bar cannot wait, a glide begins at leisure */
     const leave = up ? Math.max(0.2, 0.5 - 0.3 * Math.max(0, state.speed - 0.4)) : 0.2;
-    this.ramp = clamp(this.ramp + (on ? dt / 0.36 : -dt / leave), 0, 1);
+    this.ramp = clamp(this.ramp + (on ? dt / (stepping || queue ? 0.36 : 0.6) : -dt / leave), 0, 1);
     this.w = smooth(0, 1, this.ramp);
     if (this.w < 0.004 && !on) {
       if (this.w > 0) this.reset();
@@ -135,7 +144,9 @@ export class Posture {
     this.slope = Math.acos(clamp(N[1], -1, 1)) / DEG;
     set(this.drift, state.vel.x, state.vel.y, state.vel.z);
     const plumb = Math.atan2(RT[1], N[1]), rise = Math.asin(clamp(F[1], -1, 1)) / DEG;
-    let on1 = 0.5, tall = 0.95, lead = 0.12, hike = 0, turn = 0, roll = 0, pitch = 0, tau = 0.05;
+    /* Across the slope: the side of the valley and how much of the stance it asks for. */
+    const across = Math.abs(plumb) / DEG, valley = (this.valley = -Math.sign(plumb)), hill = (this.hill = smooth(2, 22, across));
+    let on1 = 0.5, tall = 0.95, lead = 0.12, hike = 0, turn = 0, roll = 0, pitch = 0, tau = 0.05, face = 0;
     if (stepping) {
       this.wait = 0;
       this.hold = REST;
@@ -160,19 +171,23 @@ export class Posture {
       this.wait += dt;
       tau = 0.42;
       this.idle(dt, queue, queue && lift.phase === 'board' && lift.kind === 'chair_lift', state.speed);
-      const c = this.leg * (queue ? 1 : 0.75) * (1 - this.shuffle);
-      on1 = 0.5 + 0.27 * c;
-      tall = 0.948 + 0.012 * this.seed;
-      hike = -4 * c;
-      roll = -1.6 * c;
-      turn = 4 * c;
-      pitch = this.hold === LEAN ? 14 : this.hold === REST ? 5 : 2;
+      /* the weight goes from one straight leg to the other: the hip rises over the leg that carries, the shoulders stay */
+      const c = this.leg * (queue ? 1 : 0.8) * (1 - this.shuffle) * (1 - 0.75 * hill);
+      on1 = 0.5 + 0.17 * c + 0.05 * valley * hill;
+      tall = 1.02;
+      /* on a slope the lower leg stays long, the upper hip rises and goes ahead, and the body faces the valley */
+      hike = -2.6 * c + valley * 0.2 * across;
+      roll = 0.8 * c + valley * 5 * hill;
+      face = valley * 26 * hill;
+      turn = 3 * c + face * 0.35;
+      pitch = (this.hold === LEAN ? 11 : this.hold === REST ? 4 : 2.5) + 4 * hill;
     }
     this.glide(queue ? state.speed : 0, dt);
     const L = this.lags, fast = stepping ? 0.05 : tau;
     /* the body stands plumb over the foot that carries, at the height of a leg that is not quite straight */
     const x = this.weight.step(on1, dt, tau), h = this.tall.step(tall, dt, 0.12), a = s.skis[0].pos, b = s.skis[1].pos;
-    for (let k = 0; k < 3; k++) t1[k] = a[k] + (b[k] - a[k]) * x + F[k] * 0.04;
+    const long = this.reach.step(stepping ? LEG : LEG_REST, dt, stepping ? 0.05 : 0.25), ahead = this.toes.step(stepping ? 0.04 : 0.008, dt, 0.2);
+    for (let k = 0; k < 3; k++) t1[k] = a[k] + (b[k] - a[k]) * x + F[k] * ahead;
     /* the physics moves the body as fast as a leg can push; the picture leads it by a hand's width */
     const most = this.lead.step(lead, dt, 0.1), give = most / Math.sqrt(most * most + t1[0] * t1[0] + t1[2] * t1[2]);
     t1[0] *= give;
@@ -182,7 +197,7 @@ export class Posture {
     for (const g of s.legs) {
       sub(t2, g.hip, s.bodyCom);
       const d = Math.hypot(t1[0] + t2[0] - g.ankle[0], t1[2] + t2[2] - g.ankle[2]);
-      const over = t1[1] + t2[1] - g.ankle[1] - Math.sqrt(Math.max(0.16, LEG * LEG - d * d)) + 0.025;
+      const over = t1[1] + t2[1] - g.ankle[1] - Math.sqrt(Math.max(0.16, long * long - d * d)) + 0.025;
       if (over > 0) t1[1] -= over < 0.05 ? over * over * 10 : over - 0.025;
     }
     t1[1] = clamp(t1[1], -0.22, 0.22);
@@ -196,7 +211,7 @@ export class Posture {
     this.gaze[0] = L[5].step(back ? back * 1.5 : this.lookYaw, dt, 0.13) * w;
     this.gaze[1] = L[6].step(back ? -0.05 : this.lookPitch, dt, 0.15) * w;
     /* the shoulders follow a long look */
-    this.yaw = L[7].step(back ? back * 0.55 : this.lookYaw * 0.22 - (stepping ? turn * DEG * 0.8 : 0), dt, 0.24) * w;
+    this.yaw = L[7].step(back ? back * 0.55 : this.lookYaw * 0.17 + (face - (stepping ? turn * 0.8 : 0)) * DEG, dt, 0.24) * w;
   }
 
   /** What people do while nothing happens. */
@@ -240,6 +255,12 @@ export class Posture {
     }
   }
 
+  /** From the middle of one boot to the other, across the skis, m. */
+  private apart(): number {
+    const [a, b] = this.s.legs, m = this.s.skis[0].B;
+    return Math.abs((b.foot[0] - a.foot[0]) * m[0] + (b.foot[1] - a.foot[1]) * m[1] + (b.foot[2] - a.foot[2]) * m[2]);
+  }
+
   /** Place for a tip beside the own ski, wherever it points: ahead of the boot, outward, and seconds of the drift. */
   private place(i: number, f: number, out: number, v: number): Vec {
     const s = this.s, m = s.skis[i].B, foot = s.legs[i].foot, o = i ? out : -out;
@@ -251,6 +272,7 @@ export class Posture {
   arm(i: number, dt: number): void {
     const s = this.s, a = s.arms[i], g = i ? 1 : -1, sup = this.support;
     let free = 0, given = 0;
+    sup.most = this.w;
     if (this.kind !== 'none') {
       const y = STYLE[this.kind as 'side'], mine = (y.cross ? 1 - this.side : this.side) === i;
       /* the body moves away from the lower pole and towards the upper one */
@@ -263,11 +285,16 @@ export class Posture {
       given = (h === HIP || h === HANG) && !main ? 1 : 0;
       const wide = (this.seed * 97.31 + i * 0.31) % 1, walk = this.shuffle;
       if (h === LEAN) sup.arm(i, stands, this.place(i, 0.62, 0.1 + 0.1 * wide, 0), 0.4, 0, -0.27, -1, dt, 38, 0.3, 0.6);
-      else if (h === FRONT) sup.arm(i, stands, this.place(i, 0.44 + 0.03 * g, -0.05, 0), 0.31 + 0.03 * g, -0.1, -0.29, -1, dt, 44, 0.3, 0.6);
+      /* both tips in the middle between the skis */
+      else if (h === FRONT) sup.arm(i, stands, this.place(i, 0.44 + 0.03 * g, -0.5 * this.apart(), 0), 0.31 + 0.03 * g, -0.1, -0.29, -1, dt, 44, 0.3, 0.6);
       else {
         const f = 0.2 + 0.16 * wide + 0.12 * walk;
         const step = walk > 0.2 && (this.phase < 0.5 ? 1 : 0) === i ? clamp(((this.phase * 2) % 1) / 0.85, 0, 1) : -1;
-        sup.arm(i, stands, this.place(i, f, 0.2 + 0.09 * wide, walk * 0.25), 0.28 + 0.06 * wide, 0.1, -0.31, step, dt, 34, 0.34, 0.5);
+        /* the pole above stands close to its ski and well ahead, so that it leans back to a hand at the height of the ribs */
+        const upper = (i ? 1 : -1) === -this.valley, near = upper ? 1 - 0.7 * this.hill : 1;
+        /* the pole below stands beside the boot on a steep slope: farther out the snow is too deep for it */
+        const out = Math.max(BESIDE, (0.2 + 0.09 * wide) * (upper ? near : 1 - 0.7 * smooth(14, 34, this.slope)));
+        sup.arm(i, stands, this.place(i, f + 0.55 * (1 - near), out, walk * 0.25), 0.28 + 0.06 * wide - 0.16 * (1 - near), 0.1, -0.31 - 0.06 * (1 - near), step, dt, 34, 0.12 + 0.22 * smooth(0, 0.3, walk), 0.5);
       }
     }
     const k = lag(dt, 0.2);
@@ -276,11 +303,11 @@ export class Posture {
     const w = smooth(0, 1, this.free[i]) * this.w;
     /* an arm that goes back to its pole starts from where it is */
     if (free && this.kind === 'none') this.akimbo[i] += ((this.hold === HIP && i !== this.main ? 1 : 0) - this.akimbo[i]) * (w < 0.01 ? 1 : lag(dt, 0.2));
-    if (w > 0.002) this.loose(i, w, smooth(0, 1, this.akimbo[i]));
+    if (w > 0.002) this.loose(i, w, smooth(0, 1, this.akimbo[i]), dt);
   }
 
   /** An arm that does not lean on a pole: on the hip or hanging. */
-  private loose(i: number, w: number, hip: number): void {
+  private loose(i: number, w: number, hip: number, dt: number): void {
     const s = this.s, a = s.arms[i], g = i ? 1 : -1, main = i === this.main, breath = Math.sin(s.time * 1.6 + this.seed * 9) * 0.004;
     /* hanging beside the hip, the pole of the carrying hand trails */
     reachOut(t2, a.shoulder, s, i, main ? 0.14 : 0.06, 0.07, (main ? -0.45 : -0.49) + breath);
@@ -302,7 +329,7 @@ export class Posture {
     mix(a.pole, a.pole, t3, w);
     norm(a.pole, a.pole);
     s.orientHand(i);
-    s.poleUp(i, 0.005);
+    s.poleOver(i, lerp(-0.075, 0.005, smooth(0, 0.7, w)), dt);
   }
 
   /** Both poles in one hand. */

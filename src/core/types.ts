@@ -314,6 +314,8 @@ export interface SkierState {
   foreAft: number;
   /** Upper-body yaw relative to the skis, positive to the right. */
   counter: number;
+  /** What the skier has learned, 0 = first day .. 1 = racer; none = a trained skier. */
+  skill?: number;
   tuck: number;
   wedge: number;
   /** Felt load, multiples of g. */

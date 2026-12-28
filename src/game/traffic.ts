@@ -182,6 +182,7 @@ export class Traffic {
     for (const b of this.agents) if (b !== a && Math.hypot(b.state.com.x - x, b.state.com.z - z) < 14) return;
     const e = a ?? this.join(new SkierSim(this.terrain, { detail: 'lite' }));
     e.pilot = new Pilot(l, { skill, style, width, seed: Math.floor(this.rand() * 1e6) });
+    e.state.skill = skill;
     this.settle(e, x, z, Math.atan2(dx, -dz), first ? 3 + 6 * skill : 1.5);
     e.width = width;
     e.endX = l[l.length - 2];

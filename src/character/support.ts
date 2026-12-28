@@ -9,17 +9,23 @@ export const ARM_REACH = 0.516;
 const MOST = 0.51;
 /** A pole is put down at most this far beside the shoulder, m. */
 const AWAY = 0.5;
+/** From shoulder to tip at which a place counts as near enough to lean on, m: a pole that only just reaches would be pulled out again. */
+const WITHIN = 1.54;
 /** A place that moves farther than this in one picture is another place, m. */
 const OTHER = 0.05;
 const ZERO = vec();
 
 const top = vec(), hand = vec(), up = vec(), on = vec(), fist = vec(), t1 = vec(), t2 = vec(), t3 = vec(), t4 = vec(), t5 = vec();
 
+/** Distance of the hand from the shoulder, m, for the distance from tip to shoulder and the angle between that line and the shaft. */
+const apart = (l: number, open: number): number => Math.sqrt(Math.max(0.0576, l * l + POLE_LEN * POLE_LEN - 2 * l * POLE_LEN * Math.cos(open)));
+
 /**
  * Arm i on a pole with its tip at T (relative to the body). The wrist is d away from the shoulder and lies on the side of
  * `hint` of the line from tip to shoulder; `swivel` turns the elbow outwards, degrees. False when the arm is too short.
+ * Near a stretched arm the distance says little about the place of the hand: `open`, the angle at the tip, decides if given.
  */
-export function holdPole(s: PoseSolver, i: number, T: Vec, d: number, hint: Vec, swivel: number, reach = ARM_REACH): boolean {
+export function holdPole(s: PoseSolver, i: number, T: Vec, d: number, hint: Vec, swivel: number, reach = ARM_REACH, open = -1): boolean {
   const a = s.arms[i];
   sub(hand, a.grip, a.wrist);
   for (let n = 0; n < 4; n++) {
@@ -27,6 +33,7 @@ export function holdPole(s: PoseSolver, i: number, T: Vec, d: number, hint: Vec,
     sub(up, top, T);
     const l = len(up);
     scale(up, up, 1 / (l || 1));
+    if (open >= 0) d = apart(l, open);
     if (l > POLE_LEN + d - 0.003) {
       d = l - POLE_LEN + 0.003;
       if (d > reach) return false;
@@ -114,9 +121,13 @@ export class Support {
   private readonly place = [vec(), vec()];
   private readonly rest = [new Spring(3, 20, 1), new Spring(3, 20, 1)];
 
+  /** Upper bound of the weight, 0..1: a pose that fades takes its poles along. */
+  most = 1;
+
   constructor(private readonly s: PoseSolver) {}
 
   reset(): void {
+    this.most = 1;
     for (let i = 0; i < 2; i++) {
       this.w[i] = this.ramp[i] = 0;
       this.known[i] = false;
@@ -159,7 +170,7 @@ export class Support {
   arm(i: number, active: boolean, place: Vec, f: number, out: number, u0: number, swing: number, dt: number, swivel: number, slack = 0.3, tau = 0.3): void {
     const { s } = this, o = s.origin, a = s.arms[i], tip = this.tip[i];
     this.ramp[i] = clamp(this.ramp[i] + (active ? dt / tau : -dt / 0.25), 0, 1);
-    const w = (this.w[i] = smooth(0, 1, this.ramp[i]));
+    const w = (this.w[i] = smooth(0, 1, this.ramp[i]) * this.most);
     if (w <= 0) {
       this.known[i] = false;
       this.open[i] = -1;
@@ -175,6 +186,14 @@ export class Support {
     const away = Math.hypot(t1[0], t1[2]), near = away > AWAY ? AWAY / away : 1;
     set(t1, a.shoulder[0] + t1[0] * near + o[0], place[1] + o[1], a.shoulder[2] + t1[2] * near + o[2]);
     this.land(t1);
+    /* where the snow falls away the place comes closer to the skier, until the arm reaches it */
+    const deep = Math.hypot(t1[0] - o[0] - a.shoulder[0], t1[1] - o[1] - a.shoulder[1], t1[2] - o[2] - a.shoulder[2]) - WITHIN;
+    if (deep > 0 && away > 0.01) {
+      const less = Math.max(0, 1 - (deep * 1.4) / (away * near));
+      t1[0] = lerp(a.shoulder[0] + o[0], t1[0], less);
+      t1[2] = lerp(a.shoulder[2] + o[2], t1[2], less);
+      this.land(t1);
+    }
     t1[1] += this.high[i];
     /* a pole that is under way turns to a new place in a curve */
     const rest = this.rest[i];
@@ -245,10 +264,9 @@ export class Support {
     const limit = soft(wide, Math.max(0.004, spare * 3), 0.05), angle = Math.acos(clamp(dot(t2, up), -1, 1));
     const free = soft(angle, limit, 0.06), was = this.open[i];
     const bend = (this.open[i] = was < 0 || free < was ? free : was + (free - was) * lag(dt, 0.1));
-    const d = Math.sqrt(Math.max(0.0576, l * l + POLE_LEN * POLE_LEN - 2 * l * POLE_LEN * Math.cos(bend)));
     copy(a.wrist, a.shoulder);
     add(a.grip, a.wrist, this.fist[i]);
-    if (!holdPole(s, i, t1, d, t2, swivel, 0.524)) {
+    if (!holdPole(s, i, t1, 0, t2, swivel, 0.524, bend)) {
       /* out of reach: a stretched arm points at the tip */
       mad(a.wrist, a.shoulder, up, -ARM_REACH);
       scale(a.pole, up, -1);

@@ -9,6 +9,9 @@ import { G } from './params';
 const RAD = Math.PI / 180;
 /** Boots side by side, m. */
 const NARROW = 0.3;
+/** On a steep slope the skis lie closer, so that the upper leg need not fold, and the upper one goes ahead, m. */
+const CLOSE = 0.2;
+const AHEAD = 0.1;
 /** Distance from the boot to the points about which the skis are stepped round: behind it near the tails, ahead near the tips, m. */
 const TAIL = -0.66;
 const TIP = 0.72;
@@ -82,6 +85,8 @@ export class Stepper {
   private readonly from: Place = place();
   private readonly to: Place = place();
 
+  /** The skis still lie as the skier came to rest on them. */
+  private arrived = false;
   /** The wedge key counts for a sideslip once it was released at rest. */
   private slipReady = false;
   private wasBack = true;
@@ -143,6 +148,7 @@ export class Stepper {
     this.wasBack = input.back && !fresh;
     this.backing = false;
     this.slipReady = fresh;
+    this.arrived = !fresh;
     this.halt();
     this.turnReady = fresh;
     this.asked = 0;
@@ -264,8 +270,8 @@ export class Stepper {
     if (move === 'settle') {
       /* Standing: skis parallel, in the wedge that is held, or with the tips apart when they point up the hill. */
       const rise = Math.asin(clamp(fy, -1, 1)) / RAD;
-      this.open = rise > 4 ? vee(rise) : -0.52 * wedge;
-      this.wide = rise > 4 ? apart(this.open, 0) : NARROW + 0.5 * wedge;
+      this.open = rise > 4 ? vee(rise) : -0.48 * wedge;
+      this.wide = rise > 4 ? apart(this.open, 0) : NARROW + (CLOSE - NARROW) * this.steep() * (1 - wedge) + 0.6 * wedge;
       const away = (i: number) => {
         this.goal(i);
         const p = this.feet[i], t = this.to;
@@ -273,11 +279,13 @@ export class Stepper {
       };
       const l = away(0), r = away(1);
       this.second = false;
-      if (Math.max(l, r) < 0.07) {
+      /* Skis that lie a little wide after a stop stay where they are; only a steep slope asks for the closer stance. */
+      if (Math.max(l, r) < 0.07 + (this.arrived ? 0.06 * (1 - sat((slope / RAD - 16) / 8)) : 0)) {
         this.move = 'none';
         this.rest();
         return;
       }
+      this.arrived = false;
       if (this.move === 'none') this.gait.kind = 'turn';
       this.half = 0.32;
       this.launch(l > r ? 0 : 1);
@@ -346,12 +354,18 @@ export class Stepper {
     this.launch(foot);
   }
 
+  /** How much of the stance of a steep slope is needed with the skis as they lie at the last `frame` call, 0..1. */
+  private steep(): number {
+    return ease(sat((Math.abs(this.ry) - 0.03) / 0.22));
+  }
+
   /** Place of a foot in the pair the steps lead to. */
   private goal(i: number): void {
     const s = i === 0 ? -1 : 1;
     this.frame(this.gx, this.gz, this.gh);
-    this.to.x = this.gx + this.rx * s * this.wide * 0.5;
-    this.to.z = this.gz + this.rz * s * this.wide * 0.5;
+    const lead = 0.5 * AHEAD * s * Math.sign(this.ry) * this.steep() * (1 - sat(Math.abs(this.open) / 0.2));
+    this.to.x = this.gx + this.rx * s * this.wide * 0.5 + this.fx * lead;
+    this.to.z = this.gz + this.rz * s * this.wide * 0.5 + this.fz * lead;
     this.to.h = this.gh + s * this.open;
   }
 
@@ -381,12 +395,13 @@ export class Stepper {
     }
   }
 
-  /** Edge angle: the body stands plumb, the knees press the skis further into the hill; tips apart stand on the inside edges. */
+  /** Edge angle: the body stands plumb, the knees press the skis a little into the hill, much more on skis that climb with the tips apart. */
   private edge(i: number, wedge: number): void {
     const p = this.feet[i], s = i === 0 ? -1 : 1;
     this.frame(p.x, p.z, p.h);
     const plumb = Math.atan2(this.ry, this.n.ny);
-    const more = Math.sign(plumb) * (8 + 7 * sat(Math.abs(plumb) / 0.6)) * RAD * sat(Math.abs(plumb) / 0.09);
+    const steep = sat(Math.abs(plumb) / 0.6), climb = sat(this.open / 0.2);
+    const more = Math.sign(plumb) * (3 + 3 * steep + (5 + 4 * steep) * climb) * RAD * sat(Math.abs(plumb) / 0.09);
     const tips = Math.max(0, this.open) * sat(this.fy / 0.08);
     const flat = sat(this.slide / 0.5);
     p.edge = plumb * (1 - 0.22 * flat) + more * (1 - flat) - s * (0.35 * tips + 0.45 * wedge * sat(-this.fy / 0.05));

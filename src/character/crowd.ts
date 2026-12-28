@@ -7,14 +7,14 @@ import { SHADOW_LAYER, patchMaterial } from '../render';
 import { crowdMaterial, crowdPalette, crowdVertex } from './materials';
 import { getModel, type MeshName } from './model';
 import { crowdOutfit, OUTFITS } from './outfits';
-import { Bind, MATRIX_BONES, skinRows } from './skinning';
-import { PoseSolver } from './solver';
+import { Bind, skinRows } from './skinning';
+import { BONES, PoseSolver } from './solver';
 
 /** Upper distance of each level at a 60 degree field of view, m. */
 const LOD_END = [34, 105, 1400];
 const NAMES: readonly MeshName[] = ['lod1', 'lod2', 'lod3'];
 const SHADOW_END = 130;
-const WIDTH = MATRIX_BONES * 3 + 1;
+const WIDTH = BONES * 3 + 1;
 
 interface Slot {
   solver: PoseSolver;

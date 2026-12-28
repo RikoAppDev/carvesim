@@ -3,12 +3,22 @@ import * as THREE from 'three';
 import { Crowd, SkierAvatar } from '../../src/character';
 import type { GaitOpts } from './gait';
 import { SCENES } from './scenes';
+import { RIDES, ride } from './situations';
 
 interface Shot extends GaitOpts {
   /** Turn of the camera against the usual view, degrees. */
   yaw?: number;
   scene: string;
+  /** Names of views or degrees from the front, clockwise from above, divided by commas. */
   view?: string;
+  /** Text over the first picture. */
+  title?: string;
+  /** Times of the frames instead of from, step and frames, s. */
+  at?: number[];
+  /** The figure in black on a plain ground. */
+  dark?: boolean;
+  /** The same ride to the other side. */
+  other?: boolean;
   /** Time of the first frame and between frames, s. */
   from?: number;
   step?: number;
@@ -28,8 +38,8 @@ interface Shot extends GaitOpts {
   outfit?: number;
   guards?: boolean; race?: boolean;
   hz?: number;
-  /** Looks at the boots or at the hips instead of the whole skier. */
-  focus?: 'boots' | 'hips';
+  /** Looks at the boots, the hips or the hands instead of the whole skier. */
+  focus?: 'boots' | 'hips' | 'hands';
   /** Light of the sky alone. */
   shade?: boolean;
   /** Draws the simplified figure of this distance step instead of the player's. */
@@ -120,23 +130,33 @@ const project = (p: ArrayLike<number>, o: ArrayLike<number>, w: number, h: numbe
   return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h];
 };
 
+const black = new THREE.MeshBasicMaterial({ color: 0x101418 });
+let last = document.createElement('canvas');
+
 export interface LabWindow extends Window {
   lab: (o: Shot) => Promise<string>;
+  /** Several calls of `lab` below each other in one picture. */
+  /** Several sheets on one, beside each other up to a width, px. */
+  rows: (o: Shot[], wide?: number) => Promise<string>;
   sheet: string;
   ready: boolean;
 }
 declare const window: LabWindow;
 
 window.lab = async (o) => {
-  const { from = 0, step = 0.1, frames = 24, cols = 8, w = 260, h = 300, size = 2.3, up = 0.82, hz = 60 } = o;
+  const views = (o.view ?? 'side').split(','), { from = 0, step = 0.1, frames = o.at ? o.at.length * views.length : 24, cols = 8, w = 260, h = 300, size = 2.3, up = 0.82, hz = 60 } = o;
   const n = o.people ?? 1, reach = 3 * Math.max(1, (n * (o.space ?? 0.8)) / 3);
   sun.shadow.camera.left = sun.shadow.camera.bottom = -reach;
   sun.shadow.camera.right = sun.shadow.camera.top = reach;
   sun.shadow.camera.updateProjectionMatrix();
   const team = Array.from({ length: n }, (_, i) => {
-    const s = SCENES[o.scene](o), seed = (o.seed ?? 1) + i;
-    const avatar = new SkierAvatar({ outfit: n > 1 ? i : (o.outfit ?? 0), seed, race: o.race, guards: o.guards });
-    avatar.object.traverse((m) => { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; });
+    const r = RIDES[o.scene], s = r ? ride({ ...r, ...(o.ski ? { ski: o.ski } : {}), other: o.other }) : SCENES[o.scene](o), seed = (o.seed ?? 1) + i;
+    const race = o.race ?? (!!r?.ski && r.ski !== 'freeride'), avatar = new SkierAvatar({ outfit: n > 1 ? i : (o.outfit ?? 0), seed, race, guards: o.guards });
+    avatar.object.traverse((m) => {
+      m.castShadow = m.receiveShadow = true;
+      m.frustumCulled = false;
+      if (o.dark && (m as THREE.Mesh).isMesh) (m as THREE.Mesh).material = black;
+    });
     scene.add(avatar.object);
     const across = (i - (n - 1) / 2) * (o.space ?? 0.8);
     return { s, avatar, dx: Math.cos(s.heading) * across, dz: Math.sin(s.heading) * across, ...seat() };
@@ -153,13 +173,12 @@ window.lab = async (o) => {
   el.width = cols * w;
   el.height = Math.ceil(frames / cols) * h;
   const c = el.getContext('2d')!;
-  const views = (o.view ?? 'side').split(',');
   const st = s.state, dt = 1 / hz;
   let shot = 0, eye: THREE.Vector3 | null = null;
   const mid = new THREE.Vector3();
   const every = Math.max(1, Math.round((step * hz) / 1)), start = Math.round(from * hz);
   const draw = (view: string) => {
-    const [yaw0, pitch] = VIEWS[view], yaw = yaw0 + (o.yaw ?? 0);
+    const [yaw0, pitch] = VIEWS[view] ?? [Number(view), 7], yaw = yaw0 + (o.yaw ?? 0);
     if (!eye || !o.still) {
       const [a, b] = st.skis;
       eye = mid.set((a.pos.x + b.pos.x) / 2, (a.pos.y + b.pos.y) / 2, (a.pos.z + b.pos.z) / 2);
@@ -170,15 +189,16 @@ window.lab = async (o) => {
         eye.x += Math.cos(s.heading) * 0.5 * (o.space ?? 0.8);
         eye.z += Math.sin(s.heading) * 0.5 * (o.space ?? 0.8);
       }
-      eye.y = Math.max(s.ground(eye.x, eye.z) + up, st.lift?.seat ? st.lift.seat[13] + up - (st.lift.kind === 'chair_lift' ? 0.48 : st.lift.kind === 'drag_lift' ? 0.9 : 0) : -1e9);
+      eye.y = Math.max(s.ground(eye.x, eye.z) + up, st.mode === 'air' ? st.com.y + up - 1 : -1e9, st.lift?.seat ? st.lift.seat[13] + up - (st.lift.kind === 'chair_lift' ? 0.48 : st.lift.kind === 'drag_lift' ? 0.9 : 0) : -1e9);
     }
     if (o.focus) {
       const q = avatar.solver, g = q.legs;
       if (o.focus === 'boots') for (const k of [0, 1, 2]) eye.setComponent(k, q.origin[k] + (g[0].ankle[k] + g[1].ankle[k]) / 2);
+      else if (o.focus === 'hands') for (const k of [0, 1, 2]) eye.setComponent(k, q.origin[k] + (q.arms[0].wrist[k] + q.arms[1].wrist[k]) / 2);
       else eye.set(q.origin[0] + q.pelvis[0], q.origin[1] + q.pelvis[1], q.origin[2] + q.pelvis[2]);
       eye.y += o.up ?? 0;
     }
-    const d = o.lod ? [13, 60, 150][o.lod - 1] : 13, hd = s.heading + (yaw * Math.PI) / 180, q = (pitch * Math.PI) / 180;
+    const d = o.lod ? [13, 60, 150][o.lod - 1] : 13, hd = (RIDES[o.scene] ? st.heading : s.heading) + (yaw * Math.PI) / 180, q = (pitch * Math.PI) / 180;
     camera.fov = (2 * Math.atan(size / 2 / d) * 180) / Math.PI;
     camera.position.set(eye.x + Math.sin(hd) * Math.cos(q) * d, eye.y + Math.sin(q) * d, eye.z - Math.cos(hd) * Math.cos(q) * d);
     camera.lookAt(eye);
@@ -198,6 +218,7 @@ window.lab = async (o) => {
     const f = s.heading, sx = Math.sin(f + 1.1), sz = -Math.cos(f + 1.1);
     sun.position.set(eye.x + sx * 7, eye.y + 11, eye.z + sz * 7);
     sun.target.position.copy(eye);
+    snow.visible = !o.dark;
     renderer.render(scene, camera);
     const x = (shot % cols) * w, y = Math.floor(shot / cols) * h;
     c.drawImage(renderer.domElement, x, y, w, h);
@@ -226,6 +247,11 @@ window.lab = async (o) => {
       const q0 = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(...u) * Math.hypot(...v));
       return ((Math.acos(Math.max(-1, Math.min(1, q0))) * 180) / Math.PI).toFixed(0);
     });
+    if (o.title && shot === 0) {
+      c.font = 'bold 13px sans-serif';
+      c.fillText(o.title, x + 3, y + 28);
+      c.font = '11px sans-serif';
+    }
     c.fillText(`${(shotTime).toFixed(2)}s ${(st.speed * 3.6).toFixed(0)}km/h p${st.stroke >= 0 ? st.stroke.toFixed(2) : st.gait.kind === 'none' ? '-' : st.gait.phase.toFixed(2)} el ${el0.join('/')} tr ${sol.metrics.torsoPitch.toFixed(0)} lean ${((st.lean * 180) / Math.PI).toFixed(0)}`, x + 3, y + 11);
     shot++;
   };
@@ -240,15 +266,41 @@ window.lab = async (o) => {
       p.avatar.object.position.z += p.dz;
     }
     shotTime = (k + 1) * dt;
-    if (k >= start && (k - start) % every === 0) {
+    if (o.at ? shot < frames && shotTime >= o.at[Math.floor(shot / views.length)] : k >= start && (k - start) % every === 0) {
       for (const v of views) if (shot < frames) draw(v);
       if (shot % 8 === 0) await new Promise((r) => setTimeout(r, 0));
     }
   }
   for (const p of team) scene.remove(p.avatar.object, p.chair);
   crowd?.dispose();
+  last = el;
   window.sheet = el.toDataURL('image/jpeg', 0.88);
   return `${shot} frames`;
+};
+window.rows = async (list, wide = 0) => {
+  const all: HTMLCanvasElement[] = [];
+  for (const o of list) {
+    await window.lab(o);
+    all.push(last);
+  }
+  const el = document.createElement('canvas');
+  el.width = Math.max(wide, ...all.map((c) => c.width));
+  const at: [number, number][] = [];
+  let x = 0, y = 0, high = 0;
+  for (const c of all) {
+    if (x + c.width > el.width) {
+      x = 0;
+      y += high;
+      high = 0;
+    }
+    at.push([x, y]);
+    x += c.width;
+    high = Math.max(high, c.height);
+  }
+  el.height = y + high;
+  all.forEach((c, i) => el.getContext('2d')!.drawImage(c, ...at[i]));
+  window.sheet = el.toDataURL('image/jpeg', 0.88);
+  return `${all.length} rows`;
 };
 
 await SkierAvatar.load();

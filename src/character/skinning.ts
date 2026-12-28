@@ -1,4 +1,4 @@
-import { B, BONES, HEM_BONES, PoseSolver } from './solver';
+import { BONES, PoseSolver } from './solver';
 
 /** Inverse bind frames: basis (9) and position (3) per bone. */
 export class Bind {
@@ -9,8 +9,6 @@ export class Bind {
     this.sole = this.solver.legs[0].foot[1];
   }
 }
-
-export const MATRIX_BONES = B.hem + HEM_BONES;
 
 /** Skinning matrices (bone frame x inverse bind frame). Row-major 3x4 for the crowd texture. */
 export function skinRows(s: PoseSolver, bind: Bind, out: Float32Array, at: number): void {
