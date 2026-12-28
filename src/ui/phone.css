@@ -61,26 +61,24 @@
   opacity: 0 !important;
 }
 /* a finger leaves no hover behind */
-@media (hover: none) {
-  .board:hover:not(:disabled) {
-    transform: none;
-  }
-  .board:active:not(:disabled) {
-    transform: translateX(0.5rem);
-  }
-  .plate:hover:not(:disabled) {
-    background: var(--white) !important;
-  }
-  .plate.quiet:hover:not(:disabled) {
-    background: none !important;
-  }
-  .plate.strong:hover:not(:disabled) {
-    background: var(--ink) !important;
-  }
-  .plate:active:not(:disabled),
-  .map-tool:active {
-    background: #bfd2e3 !important;
-  }
+:where(.coarse) .board:hover:not(:disabled) {
+  transform: none;
+}
+:where(.coarse) .board:active:not(:disabled) {
+  transform: translateX(0.5rem);
+}
+:where(.coarse) .plate:hover:not(:disabled) {
+  background: var(--white) !important;
+}
+:where(.coarse) .plate.quiet:hover:not(:disabled) {
+  background: none !important;
+}
+:where(.coarse) .plate.strong:hover:not(:disabled) {
+  background: var(--ink) !important;
+}
+:where(.coarse) .plate:active:not(:disabled),
+:where(.coarse) .map-tool:active {
+  background: #bfd2e3 !important;
 }
 
 /* ------------------------------------------------------------- what fingers do, in words */
