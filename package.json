@@ -20,6 +20,7 @@
     "check:bodies": "vitest run --config tools/check/vitest.config.ts bodies",
     "check:getoff": "vitest run --config tools/check/vitest.config.ts getoff",
     "check:guard": "vitest run --config tools/check/vitest.config.ts guard",
+    "check:company": "vitest run --config tools/check/vitest.config.ts company",
     "check:clearance": "vitest run --config tools/check/vitest.config.ts clearance"
   },
   "dependencies": {

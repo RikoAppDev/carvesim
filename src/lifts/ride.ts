@@ -119,6 +119,8 @@ export interface RideSetup {
   /** Speed of a carrier at the loading line, m/s. */
   slow: number;
   say: (key: LiftSay) => void;
+  /** The clock of the lift has been set forward. */
+  skipped: () => void;
   release: () => void;
 }
 
@@ -745,6 +747,7 @@ export class Ride implements LiftRide {
     this.lastSpeed = Math.abs(this.pose.speed) * s.car.drive.rate;
     this.fresh = true;
     this.write(0);
+    s.skipped();
     this.tell();
   }
 

@@ -106,6 +106,10 @@ const CABIN: [number, number][] = [[0.6, -0.7], [-0.6, -0.7], [0.6, 0.72], [-0.6
 const WAKE = 150;
 const SLEEP = 190;
 const PASSENGERS = 300;
+/** Way behind the player on which carriers are filled after a skipped ride, metres. */
+const BEHIND = 160;
+/** Room that people leave to the player beside them, metres. */
+const CLEAR = 1;
 const CROWD = 78;
 
 /** Models of one carrier type; the far shape is shared by all of a family. */
@@ -1346,10 +1350,14 @@ export class LiftSystem {
   /** People on the chairs that have left during the last minute. */
   private seatAhead(l: Moving): void {
     const { queue } = l;
+    this.seatOn(l, queue.next(0) - 1, queue.next(-Math.min(l.loop!.tUnload, PASSENGERS / l.lift.speed + 15)));
+  }
+
+  /** Fills the carriers from arrival `last` back to arrival `first` as the queue would have done it. */
+  private seatOn(l: Moving, last: number, first: number): void {
+    const { queue } = l;
     const { c } = queue;
-    const first = queue.next(0) - 1;
-    const most = Math.min(l.loop!.tUnload, PASSENGERS / l.lift.speed + 15);
-    for (let n = first; -queue.tau(n) < most; n--) {
+    for (let n = last; n >= first; n--) {
       for (let k = 0; k < Math.min(c.seats, c.foot ? 4 : 8); k++) {
         if ((hash(`${l.lift.id}${n}.${k}`) % 1000) / 1000 > queue.load || this.people.free < 28) continue;
         const p = this.people.take(l.lift.type, c.foot, Math.abs(n) * 7 + k);
@@ -1362,6 +1370,32 @@ export class LiftSystem {
         l.riders.push(p);
       }
     }
+  }
+
+  /** After a jump of the clock everybody is where his carrier is now, and the ones behind the player are not empty. */
+  private skipped(l: Moving): void {
+    const { queue, riders } = l;
+    const { start, end } = l.service;
+    const mine = this.me.arrival;
+    let last = mine;
+    for (let i = riders.length - 1; i >= 0; i--) {
+      const p = riders[i];
+      if (p.stage !== 'seat') continue;
+      const tau = start - queue.tau(p.arrival);
+      if (tau > end + 3) {
+        // He has got off and left in the meantime.
+        this.people.release(p);
+        riders[i] = riders[riders.length - 1];
+        riders.pop();
+        continue;
+      }
+      last = Math.max(last, p.arrival);
+      this.frameAt(l, Math.min(tau, end), p.place, NaN, p.seat, this.ridden, p.arrival);
+      p.x = p.seat[12];
+      p.y = p.seat[13];
+      p.z = p.seat[14];
+    }
+    if (l.loop && this.demand > 0) this.seatOn(l, Math.min(queue.next(0) - 1, queue.next(queue.tau(mine) + BEHIND / l.lift.speed)), last + 1);
   }
 
   /** Free way on which people come to the end of the line. */
@@ -1541,8 +1575,22 @@ export class LiftSystem {
     const end = n - 1;
     const foot = l.queue.c.foot;
     const walks = foot && p.off < l.walk;
-    const top = walks ? 1.35 : p.off > end ? 5 : 3;
-    p.v += Math.max(-1.5 * dt, Math.min(1.1 * dt, top - p.v));
+    let top = walks ? 1.35 : p.off > end ? 5 : 3;
+    // The player, also while he is still getting off himself: nobody goes through him.
+    const r = this.active;
+    const me = this.player?.com ?? (r?.phase === 'exit' ? r.com : null);
+    const vel = this.player?.vel ?? r?.velocity;
+    let hurry = 0.9;
+    if (me && vel && !walks) {
+      const ex = me.x - p.x;
+      const ez = me.z - p.z;
+      const along = ex * p.hx + ez * p.hz;
+      if (Math.abs(ex * -p.hz + ez * p.hx) < CLEAR && along > -CLEAR && along < 3.5) {
+        hurry = 1.8;
+        if (along > 0.2) top = Math.min(top, Math.max(0.5, vel.x * p.hx + vel.z * p.hz - 0.3));
+      }
+    }
+    p.v += Math.max((hurry > 1 ? -5 : -1.5) * dt, Math.min(1.1 * dt, top - p.v));
     p.off += p.v * dt;
     // Points are about a metre apart.
     const f = Math.min(end - 1e-3, p.off);
@@ -1567,15 +1615,14 @@ export class LiftSystem {
     hz /= q;
     // Around the player, who may stand in the way.
     let side = Math.max(-1.6, Math.min(1.6, p.side));
-    const o = this.player;
-    if (o) {
-      const ex = o.com.x - x;
-      const ez = o.com.z - z;
+    if (me) {
+      const ex = me.x - x;
+      const ez = me.z - z;
       const along = ex * hx + ez * hz;
       const over = ex * -hz + ez * hx;
       if (along > -1.5 && along < 5 && Math.abs(over - p.side) < 1.5) side = over + (p.side > over ? 1.5 : -1.5);
     }
-    p.side += Math.max(-0.9 * dt, Math.min(0.9 * dt, side - p.side));
+    p.side += Math.max(-hurry * dt, Math.min(hurry * dt, side - p.side));
     x += -hz * p.side;
     z += hx * p.side;
     const ground = this.groundAt(x, z);
@@ -2178,6 +2225,7 @@ export class LiftSystem {
           if (k === 'missed') l.guard = 0;
           this.say(k);
         },
+        skipped: () => this.skipped(l),
         release: () => {
           l.left = l.rider;
           l.leftFor = 3.5;

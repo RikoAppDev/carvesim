@@ -205,7 +205,7 @@ Lifts: one clock per lift moves all its carriers, so slowing down can never make
 | `src/lifts/attendant.ts` | slows or stops a lift for somebody in the way; the carrier that still arrives pushes and does not pass through |
 | `src/game/escort.ts` | leads a skier who got up in a station out of it by holding the keys |
 
-`check:clearance` moves every carrier along all lifts, `check:getoff` rides them with every way of getting off, `check:guard` puts somebody in the way of the carriers.
+`check:clearance` moves every carrier along all lifts, `check:getoff` rides them with every way of getting off, `check:guard` puts somebody in the way of the carriers, `check:company` skips rides and looks for the people who shared them.
 
 In mode `lift` `state.lift` tells the pose solver the phase, the seat and how far sitting down and the bar have moved (0 to 1); limbs are not animated in `src/lifts`.
 

@@ -429,7 +429,7 @@ describe('changing the line', () => {
           advance: (dt) => s.step(dt, (p) => p !== me && s.people.release(p)),
           ground: () => 0, floor: () => 0, world: (q, o) => Object.assign(o, { x: q.b, z: -q.a, hx: q.hb, hz: -q.ha }), seatAt: () => {},
           exit: { pts: new Float32Array([0, 0, 0, -9]), heading: 0, piste: null!, reason: '', climb: 0, price: 0 }, ramp: null, deck: 0, walk: 0, seatDrop: 2, stand: 0.48, platform1: 0, towers: new Float32Array(0),
-          kind: type === 'drag_lift' ? 'drag' : 'hang', tStart: 0, tEnd: 100, slow: 1, say: () => {}, release: () => {},
+          kind: type === 'drag_lift' ? 'drag' : 'hang', tStart: 0, tEnd: 100, slow: 1, say: () => {}, skipped: () => {}, release: () => {},
         }, { x: b0, z: -start.a, heading: -Math.PI / 2, speed: 2 + (run % 3) });
         let nearest = Infinity;
         let last = { ...at };
