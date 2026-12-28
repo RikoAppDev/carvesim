@@ -1,4 +1,5 @@
 import type { Lift, Piste, RaceCourse, ResortMeta } from '../core/types';
+import { fetchImage, files } from '../core/files';
 import type { UIResorts } from '../core/ui';
 import { h, ico, uiScale } from './dom';
 import { formatDistance, formatHeight, formatRemaining, num, type Lang, type Units } from './format';
@@ -153,14 +154,16 @@ export class PisteMap {
     this.credit.title = r.meta.attribution.join('\n');
     this.buildLegend(r.meta);
     if (r.preview) {
-      const img = new Image();
-      const meta = r.meta;
-      img.onload = () => {
-        if (this.geo?.meta !== meta) return;
-        this.paper = printPaper(img);
-        this.invalidate();
-      };
-      img.src = r.preview;
+      const { meta, preview } = r;
+      fetchImage(preview, {}, 40).then(
+        (img) => {
+          files.drop([preview]);
+          if (this.geo?.meta !== meta) return;
+          this.paper = printPaper(img);
+          this.invalidate();
+        },
+        () => undefined,
+      );
     }
     this.fit(false);
   }
@@ -1149,7 +1152,7 @@ export function innerSections(c: RaceCourse): RaceCourse['sections'] {
 }
 
 /** Turns a grey hillshade into the cool, light paper of a printed winter map. */
-function printPaper(img: HTMLImageElement): HTMLCanvasElement {
+function printPaper(img: ImageBitmap): HTMLCanvasElement {
   const s = Math.min(1, 2048 / Math.max(img.width, img.height));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(img.width * s));

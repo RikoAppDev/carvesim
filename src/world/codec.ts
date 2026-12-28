@@ -1,4 +1,5 @@
-import type { Resort, ResortId, ResortMeta } from '../core/types';
+import { isPacked, openGrid, unpackBand, type GridShape, type Steps } from '../core/pack';
+import type { Resort, ResortMeta } from '../core/types';
 
 /** Raster decoding for docs/DATA-FORMAT.md. Runs in the browser and in Node. */
 
@@ -7,7 +8,7 @@ async function gunzip(buf: ArrayBuffer): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** Heights: millimetres, Lorenzo predictor, zigzag, three byte planes. */
+/** Heights as build.py writes them: millimetres, Lorenzo predictor, zigzag, three byte planes. */
 export function unpackHeights(raw: Uint8Array, cols: number, rows: number): Float32Array {
   const n = cols * rows;
   if (raw.length !== n * 3) throw new Error(`height raster has ${raw.length} bytes, expected ${n * 3}`);
@@ -33,7 +34,7 @@ export function unpackHeights(raw: Uint8Array, cols: number, rows: number): Floa
   return out;
 }
 
-/** Bytes: horizontal delta per row. */
+/** Bytes as build.py writes them: horizontal delta per row. */
 export function unpackBytes(raw: Uint8Array, cols: number, rows: number): Uint8Array {
   if (raw.length !== cols * rows) throw new Error(`byte raster has ${raw.length} bytes, expected ${cols * rows}`);
   const out = new Uint8Array(raw.length);
@@ -62,37 +63,64 @@ export function unpackTrees(raw: Uint8Array, meta: ResortMeta): Float32Array {
 
 export const RESORT_FILES = ['core.bin', 'far.bin', 'pistedist.bin', 'pistedir.bin', 'canopy.bin', 'trees.bin'] as const;
 
-export async function decodeResort(
-  meta: ResortMeta,
-  files: Record<(typeof RESORT_FILES)[number], ArrayBuffer>,
-): Promise<Resort> {
-  const [core, far, dist, dir, canopy, trees] = await Promise.all(RESORT_FILES.map((f) => gunzip(files[f])));
-  const c = meta.core;
-  return {
-    meta,
-    rasters: {
-      core: unpackHeights(core, c.cols, c.rows),
-      far: unpackHeights(far, meta.far.cols, meta.far.rows),
-      pisteDist: unpackBytes(dist, c.cols, c.rows),
-      pisteDir: unpackBytes(dir, c.cols, c.rows),
-      canopy: unpackBytes(canopy, c.cols, c.rows),
-      trees: unpackTrees(trees, meta),
-    },
-  };
+export type ResortFile = (typeof RESORT_FILES)[number];
+
+/** One band of a packed grid, on its way to be unpacked. */
+export interface BandJob {
+  data: Uint8Array;
+  shape: GridShape;
+  steps: Steps;
+  mask: Uint8Array | null;
+  filled: Int32Array | null;
+  /** Heights leave as metres, everything else as bytes. */
+  metres: boolean;
 }
 
-export async function loadResort(id: ResortId, onProgress?: (fraction: number) => void): Promise<Resort> {
-  const base = `${import.meta.env.BASE_URL}resorts/${id}/`;
-  const meta = (await (await fetch(base + 'meta.json')).json()) as ResortMeta;
-  let done = 0;
-  const entries = await Promise.all(
-    RESORT_FILES.map(async (f) => {
-      const res = await fetch(base + f);
-      if (!res.ok) throw new Error(`${f}: HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      onProgress?.(++done / RESORT_FILES.length);
-      return [f, buf] as const;
+export function unpackJob(j: BandJob): Float32Array | Uint8Array {
+  const v = unpackBand(j.data, j.shape, j.steps, j.mask, j.filled);
+  if (!j.metres) return Uint8Array.from(v);
+  const out = new Float32Array(v.length);
+  for (let i = 0; i < v.length; i++) out[i] = v[i] * 0.001;
+  return out;
+}
+
+type Unpack = (job: BandJob) => Promise<Float32Array | Uint8Array> | Float32Array | Uint8Array;
+
+async function grid<T extends Float32Array | Uint8Array>(buf: ArrayBuffer, shape: GridShape, out: T, mask: Uint8Array | null, unpack: Unpack): Promise<T> {
+  const g = openGrid(new Uint8Array(buf));
+  if (g.cols !== shape.cols || g.rows !== shape.rows) throw new Error(`grid is ${g.cols} x ${g.rows}, expected ${shape.cols} x ${shape.rows}`);
+  const metres = out instanceof Float32Array;
+  await Promise.all(
+    g.bands.map(async (b) => {
+      const at = b.row * g.cols;
+      const rows = mask?.subarray(at, at + b.rows * g.cols) ?? null;
+      out.set(await unpack({ data: b.data, shape: { cols: g.cols, rows: b.rows }, steps: g.steps, mask: rows, filled: g.filled, metres }), at);
     }),
   );
-  return decodeResort(meta, Object.fromEntries(entries) as Record<(typeof RESORT_FILES)[number], ArrayBuffer>);
+  return out;
+}
+
+/** Files may still be on their way; each grid is unpacked as soon as what it needs is there. */
+export async function decodeResort(meta: ResortMeta, files: Record<ResortFile, ArrayBuffer | Promise<ArrayBuffer>>, unpack: Unpack = unpackJob): Promise<Resort> {
+  const heights = async (f: ResortFile, g: GridShape, mask: Promise<Uint8Array> | null) => {
+    const buf = await files[f];
+    if (!isPacked(new Uint8Array(buf, 0, 4))) return unpackHeights(await gunzip(buf), g.cols, g.rows);
+    return grid(buf, g, new Float32Array(g.cols * g.rows), await mask, unpack);
+  };
+  const c = meta.core;
+  const bytes = async (f: ResortFile) => {
+    const buf = await files[f];
+    if (!isPacked(new Uint8Array(buf, 0, 4))) return unpackBytes(await gunzip(buf), c.cols, c.rows);
+    return grid(buf, c, new Uint8Array(c.cols * c.rows), null, unpack);
+  };
+  const dist = bytes('pistedist.bin');
+  const [core, far, pisteDist, pisteDir, canopy, trees] = await Promise.all([
+    heights('core.bin', c, dist),
+    heights('far.bin', meta.far, null),
+    dist,
+    bytes('pistedir.bin'),
+    bytes('canopy.bin'),
+    (async () => unpackTrees(await gunzip(await files['trees.bin']), meta))(),
+  ]);
+  return { meta, rasters: { core, far, pisteDist, pisteDir, canopy, trees } };
 }

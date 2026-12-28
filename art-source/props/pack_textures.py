@@ -151,6 +151,6 @@ for i, (a, n, r) in enumerate(LAYERS):
     nrm[i * N : (i + 1) * N, :, 2] = np.round(np.clip(r, 0.05, 1) * 255)
 OUT.mkdir(parents=True, exist_ok=True)
 Image.fromarray(alb).save(OUT / "kit_albedo.webp", quality=82, method=6)
-Image.fromarray(nrm).save(OUT / "kit_normal.webp", quality=86, method=6)
+Image.fromarray(nrm).save(OUT / "kit_normal.webp", quality=74, method=6)
 for f in OUT.iterdir():
     print(f.name, f.stat().st_size // 1024, "KB")

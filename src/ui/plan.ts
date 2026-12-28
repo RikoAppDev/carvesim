@@ -63,16 +63,15 @@ export function defaultPlan(): Plan {
   return { resort: null, mode: 'free', spawn: 0, course: null, lesson: 0, opponents: 3, traffic: 20, ski: 'allmountain', conditions: { ...PRESETS.corduroy.conditions } };
 }
 
-/** Keeps a stored plan valid for the resorts that are really there. */
-export function repair(p: Plan, list: readonly UIResorts[]): UIResorts | null {
-  if (!list.length) return null;
-  let r = list.find((x) => x.meta.id === p.resort);
-  if (!r) {
-    r = list[0];
-    p.resort = r.meta.id;
-    p.spawn = defaultSpawn(r, p.mode);
+/** Keeps a stored plan valid for the resorts that exist. Null while the description of the chosen one is on its way. */
+export function repair(p: Plan, list: readonly UIResorts[], ids: readonly ResortId[]): UIResorts | null {
+  if (!p.resort || !ids.includes(p.resort)) {
+    p.resort = ids[0] ?? null;
+    p.spawn = -1;
     p.course = null;
   }
+  let r = list.find((x) => x.meta.id === p.resort);
+  if (!r) return null;
   if (p.mode === 'race' && !r.meta.courses.length) {
     const other = list.find((x) => x.meta.courses.length);
     if (other) {

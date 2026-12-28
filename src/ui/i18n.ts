@@ -9,7 +9,7 @@ const T = {
   on: ['Zapnuté', 'On'],
   off: ['Vypnuté', 'Off'],
   of: ['z', 'of'],
-  loading_resorts: ['Načítavam strediská', 'Loading resorts'],
+  loading_resort: ['Načítavam stredisko', 'Loading the resort'],
   needs_keys: ['Na jazdu potrebuješ počítač s klávesnicou alebo gamepad. Dotykové ovládanie hra zatiaľ nemá.', 'You need a computer with a keyboard or a gamepad to ski. There are no touch controls yet.'],
 
   // modes
@@ -35,7 +35,6 @@ const T = {
   pick_on_map: ['Vyber zo zoznamu alebo klikni do mapy.', 'Pick from the list or click the map.'],
   no_courses: ['Toto stredisko zatiaľ nemá pretekovú trať. Vyber iné stredisko hore.', 'This resort has no race course yet. Pick another resort above.'],
   no_spawns: ['Toto stredisko zatiaľ nemá miesta na štart. Vyber iné stredisko hore.', 'This resort has no start points yet. Pick another resort above.'],
-  no_resorts: ['Žiadne stredisko sa nepodarilo načítať. Obnov stránku a skús to znova.', 'No resort could be loaded. Reload the page and try again.'],
   change_conditions: ['Zmeniť podmienky', 'Change conditions'],
   spawn_piste: ['zjazdovka', 'piste'],
   spawn_freeride: ['voľný terén', 'off-piste'],
@@ -461,6 +460,14 @@ const T = {
   fact_fast: ['Najdlhšia lanovka', 'Longest lift'],
   fact_course: ['Preteková trať', 'Race course'],
   loading: ['Pripravujem svah', 'Preparing the slope'],
+  load_got: ['Stiahnuté', 'Downloaded'],
+  load_of: ['z', 'of'],
+  load_broken: ['Stredisko sa nepodarilo pripraviť. Skús to znova.', 'The resort could not be prepared. Try again.'],
+  trouble_line: ['Spojenie vypadlo', 'No connection'],
+  trouble_line_help: ['Skontroluj pripojenie na internet. Stiahnuté dáta zostávajú, sťahovanie bude pokračovať tam, kde skončilo.', 'Check your internet connection. What has been downloaded stays, the download will go on from where it stopped.'],
+  trouble_gone: ['Vyšla nová verzia hry', 'There is a new version of the game'],
+  trouble_gone_help: ['Obnov stránku, aby sa načítala.', 'Reload the page to get it.'],
+  reload: ['Obnoviť stránku', 'Reload the page'],
 
   // tracker
   tr_title: ['Lyžuj vlastným telom', 'Ski with your own body'],

@@ -1,5 +1,7 @@
 import type { RaceCourse, ResortMeta } from '../core/types';
-import type { CameraMode, GameMode, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { Trouble } from '../core/download';
+import { RESORTS } from '../core/files';
+import type { CameraMode, GameMode, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
 import { board, field, h, ico, plate, segmented, slider, toggle } from './dom';
 import { lessonDiagram, showsLoad } from './diagram';
 import { formatDelta, formatDistance, formatHeight, formatHour, formatSpeed, formatTemp, formatTime, intStr, num, type Lang } from './format';
@@ -27,6 +29,8 @@ export interface App {
   readonly stars: number[];
   readonly player: MapPlayer | null;
   readonly runStats: { distance: number; drop: number; top: number; time: number };
+  /** The download has given up. */
+  readonly trouble: Trouble | null;
   open(s: ScreenName, replace?: boolean): void;
   back(): void;
   start(): void;
@@ -44,7 +48,7 @@ export interface Screen {
   el: HTMLElement;
   dispose?: () => void;
   tracker?: (v: TrackerView) => void;
-  progress?: (f: number, label?: string) => void;
+  progress?: (v: LoadView | null, trouble: Trouble | null) => void;
 }
 
 const lang = (a: App): Lang => a.settings.language;
@@ -67,25 +71,25 @@ function frame(a: App, title: string, o: { tools?: Node | null; side: (Node | nu
 
 function resortTabs(a: App): HTMLElement {
   const root = h('div', { class: 'tabs', role: 'radiogroup', 'aria-label': tr(a)('resort') });
-  for (const r of a.resorts) {
+  for (const { id, name, country } of RESORTS) {
     root.append(
       h(
         'button',
         {
           type: 'button',
           role: 'radio',
-          'aria-checked': String(r === a.resort),
+          'aria-checked': String(id === a.plan.resort),
           onclick: () => {
-            if (r === a.resort) return;
-            a.plan.resort = r.meta.id;
-            a.plan.spawn = defaultSpawn(r, a.plan.mode);
-            a.plan.course = r.meta.courses[0]?.id ?? null;
+            if (id === a.plan.resort) return;
+            a.plan.resort = id;
+            a.plan.spawn = -1;
+            a.plan.course = null;
             a.savePlan();
             a.refresh();
           },
         },
-        h('b', null, r.meta.name),
-        h('span', null, r.meta.country),
+        h('b', null, name),
+        h('span', null, country),
       ),
     );
   }
@@ -140,7 +144,8 @@ export function titleScreen(a: App): Screen {
     a.savePlan();
     a.open('plan');
   };
-  const where = r ? `${r.meta.name}, ${planPlace(a, r)}` : t('loading_resorts');
+  const where = r ? `${r.meta.name}, ${planPlace(a, r)}` : (RESORTS.find((x) => x.id === a.plan.resort)?.name ?? '');
+  const status = loadStatus(a);
   const post = h(
     'nav',
     { class: 'signpost', 'aria-label': 'CarveSim' },
@@ -166,7 +171,54 @@ export function titleScreen(a: App): Screen {
         plate(t('about'), 'info', () => a.open('about')),
       ),
       h('div', { class: 'title-lang' }, languageSwitch(a)),
+      status.el,
     ),
+    progress: status.show,
+  };
+}
+
+function amount(a: App, v: LoadView): string {
+  const t = tr(a);
+  return `${num(v.got / 1e6, 1, lang(a))} ${t('load_of')} ${num(v.total / 1e6, 1, lang(a))}\u00a0MB`;
+}
+
+/** The line has failed: what happened and the way on. */
+function troublePanel(a: App, why: Trouble, ...more: (Node | null)[]): HTMLElement {
+  const t = tr(a);
+  return h(
+    'div',
+    { class: 'trouble', role: 'alert' },
+    h('h2', null, t(`trouble_${why}`)),
+    h('p', null, t(`trouble_${why}_help`)),
+    board('go', t(why === 'gone' ? 'reload' : 'tr_retry'), null, () => a.handlers.onRetry(), { 'data-retry': true }),
+    ...more,
+  );
+}
+
+/** The resort on its way behind the title. */
+function loadStatus(a: App): { el: HTMLElement; show: NonNullable<Screen['progress']> } {
+  const el = h('div', { class: 'on-its-way' });
+  const name = h('b');
+  const text = h('span');
+  const bar = h('div', { class: 'way-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i'));
+  const calm = h('div', { class: 'way' }, h('p', null, name, text), bar);
+  let state: Trouble | 'way' | null = null;
+  return {
+    el,
+    show(v, trouble) {
+      const next = trouble && (v || !a.resort) ? trouble : v ? 'way' : null;
+      if (next !== state) {
+        state = next;
+        el.replaceChildren(...(next === null ? [] : [next === 'way' ? calm : troublePanel(a, next)]));
+      }
+      if (next !== 'way' || !v) return;
+      const pct = Math.floor(v.share * 100);
+      name.textContent = v.name;
+      text.textContent = v.building ? tr(a)('loading') : `${pct}\u00a0%, ${amount(a, v)}`;
+      bar.setAttribute('aria-valuenow', String(pct));
+      bar.setAttribute('aria-label', v.name);
+      bar.style.setProperty('--f', v.share.toFixed(4));
+    },
   };
 }
 
@@ -205,6 +257,12 @@ function emptyScreen(a: App, title: string, text: string): Screen {
   return { el: frame(a, title, { tools: resortTabs(a), side: [h('p', { class: 'note' }, text)], stage: h('div') }) };
 }
 
+/** The description of the resort is not here yet. */
+function waitingScreen(a: App, title: string): Screen {
+  const what = a.trouble ? troublePanel(a, a.trouble) : h('p', { class: 'note', role: 'status' }, tr(a)('loading_resort'));
+  return { el: frame(a, title, { tools: resortTabs(a), side: [what], stage: h('div') }) };
+}
+
 function newMap(a: App, onPick: (t: MapTarget) => void): PisteMap {
   return new PisteMap(lang(a), a.settings.units, { onPick, reducedMotion: () => a.settings.reducedMotion });
 }
@@ -212,7 +270,7 @@ function newMap(a: App, onPick: (t: MapTarget) => void): PisteMap {
 function freeScreen(a: App): Screen {
   const t = tr(a);
   const r = a.resort;
-  if (!r) return emptyScreen(a, t('mode_free'), t('no_resorts'));
+  if (!r) return waitingScreen(a, t('mode_free'));
   if (!r.meta.spawns.length) return emptyScreen(a, t('mode_free'), t('no_spawns'));
   const targets = spawnTargets(r.meta);
   const list = h('div', { class: 'rows', role: 'radiogroup', 'aria-label': t('where_start') });
@@ -262,7 +320,7 @@ function courseSub(a: App, c: RaceCourse): string {
 function raceScreen(a: App): Screen {
   const t = tr(a);
   const r = a.resort;
-  if (!r) return emptyScreen(a, t('mode_race'), t('no_resorts'));
+  if (!r) return waitingScreen(a, t('mode_race'));
   if (!r.meta.courses.length) return emptyScreen(a, t('mode_race'), t('no_courses'));
   const map = newMap(a, () => {});
   map.setResort(r, []);
@@ -633,7 +691,7 @@ export function controlsScreen(a: App): Screen {
 
 export function aboutScreen(a: App): Screen {
   const t = tr(a);
-  const byResort = a.resorts.map((r) => h('li', null, h('b', null, r.meta.name), h('span', null, r.meta.attribution.join('; '))));
+  const byResort = RESORTS.map((r) => h('li', null, h('b', null, r.name), h('span', null, r.attribution.join('; '))));
   return {
     el: sheet(
       a,
@@ -669,16 +727,26 @@ export function loadingScreen(a: App, name: string): Screen {
   const label = h('span', null, t('loading'));
   const pct = h('b', null, '0\u00a0%');
   const bar = h('div', { class: 'load-slope', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 0 }, slopeShape(), ...poles, h('div', { class: 'load-text' }, pct, label));
-  let shown = 0;
+  const el = h('section', { class: 'screen loading' }, h('h1', null, name), m ? h('p', { class: 'lead' }, `${m.region}, ${m.country}`) : null, m ? facts(m, l, u, t) : null, bar);
+  let panel: HTMLElement | null = null;
   return {
-    el: h('section', { class: 'screen loading' }, h('h1', null, name), m ? h('p', { class: 'lead' }, `${m.region}, ${m.country}`) : null, m ? facts(m, l, u, t) : null, bar),
-    progress(f, text) {
-      const v = Math.max(shown, Math.max(0, Math.min(1, f)));
-      shown = v;
-      poles.forEach((p, i) => p.classList.toggle('set', i / (POLES - 1) <= v));
-      pct.textContent = `${intStr(v * 100)}\u00a0%`;
-      bar.setAttribute('aria-valuenow', String(Math.round(v * 100)));
-      if (text) label.textContent = text;
+    el,
+    progress(v, trouble) {
+      if (!trouble !== !panel) {
+        panel?.remove();
+        panel = trouble && troublePanel(a, trouble, plate(t('to_menu'), null, () => a.quit()));
+        el.classList.toggle('stuck', panel !== null);
+        if (panel) {
+          bar.before(panel);
+          panel.querySelector<HTMLElement>('[data-retry]')?.focus();
+        }
+      }
+      if (!v) return;
+      const f = v.share;
+      poles.forEach((p, i) => p.classList.toggle('set', i / (POLES - 1) <= f));
+      pct.textContent = `${intStr(Math.floor(f * 100))}\u00a0%`;
+      bar.setAttribute('aria-valuenow', String(Math.floor(f * 100)));
+      label.textContent = v.building ? t('loading') : `${t('load_got')} ${amount(a, v)}`;
     },
   };
 }

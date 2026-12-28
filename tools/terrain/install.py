@@ -1,6 +1,8 @@
-"""Move a checked build from data-src/work/<id>/out to public/resorts/<id>. Usage: install.py <resort>"""
+"""Move a checked build from data-src/work/<id>/out to public/resorts/<id> and pack its grids for the download.
+Usage: install.py <resort>"""
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +28,7 @@ def install(rid):
     src.rename(dst)
     if old.exists():
         shutil.rmtree(old)
+    subprocess.run(["node", str(Path(__file__).resolve().parent / "pack.ts"), rid], check=True)
     return dst
 
 

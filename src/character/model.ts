@@ -2,6 +2,8 @@ import {
   BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, NearestFilter, RGFormat,
   NearestMipmapNearestFilter, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture, UnsignedByteType,
 } from 'three';
+import { fetchFile, fetchImage } from '../core/files';
+import { unpackMesh } from '../core/mesh-pack';
 
 interface MeshHeader {
   verts: number; tris: number; scale: number; origin: [number, number, number]; ranges: Record<string, [number, number]>;
@@ -35,14 +37,13 @@ export function getModel(): CharacterModel {
   return model;
 }
 
-export function loadModel(base = `${import.meta.env?.BASE_URL ?? '/'}models/`): Promise<CharacterModel> {
+export const SKIER_FILES = ['models/skier.bin', 'models/skier-zones.webp', 'models/skier-normal.jpg', 'models/skier-weave.jpg', 'models/skier-face.jpg'] as const;
+
+export function loadModel(): Promise<CharacterModel> {
   pending ??= (async () => {
     const [bin, zones, normal, weave, face] = await Promise.all([
-      fetch(`${base}skier.bin`).then((r) => {
-        if (!r.ok) throw new Error(`skier.bin: HTTP ${r.status}`);
-        return r.arrayBuffer();
-      }),
-      image(`${base}skier-zones.png`), image(`${base}skier-normal.jpg`), image(`${base}skier-weave.jpg`), image(`${base}skier-face.jpg`),
+      fetchFile(SKIER_FILES[0]).then(unpackMesh),
+      ...SKIER_FILES.slice(1).map((f) => fetchImage(f, { imageOrientation: 'flipY', premultiplyAlpha: 'none' })),
     ]);
     model = {
       meshes: parse(bin),
@@ -57,13 +58,6 @@ export function loadModel(base = `${import.meta.env?.BASE_URL ?? '/'}models/`): 
     throw e;
   });
   return pending;
-}
-
-/** Values are data, not colour: no profile conversion, rows bottom-up like the UVs. */
-async function image(url: string): Promise<ImageBitmap> {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return createImageBitmap(await r.blob(), { imageOrientation: 'flipY', colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
 }
 
 function picture(img: ImageBitmap, repeat: boolean, colour: boolean): Texture {

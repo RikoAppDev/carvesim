@@ -162,10 +162,9 @@ export class WorldRenderer {
     this.resort = resort;
     this.terrain = terrain;
     this.standing = null;
-    const url = import.meta.env.BASE_URL;
     [this.rock, this.treeMaps] = await Promise.all([
-      this.rock ?? loadRock(url, 1024, this.q.anisotropy),
-      this.treeMaps ?? loadTreeMaps(url, this.q.anisotropy),
+      this.rock ?? loadRock(1024, this.q.anisotropy),
+      this.treeMaps ?? loadTreeMaps(this.q.anisotropy),
     ]);
     this.daylight.setPlace(resort.meta.lat, resort.meta.baseAltitude);
     this.build();

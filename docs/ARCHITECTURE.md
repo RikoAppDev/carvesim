@@ -102,6 +102,19 @@ export class AudioEngine {
 
 Sounds that happen once (landing, a ski set down, bindings, knocks of a fall, lift gate, seat, bar) are found in the state by `src/audio/events.ts`, so whoever moves the skier need not know about sound. `suspend` silences the run but not the menus; a hidden page is silent altogether; no sample leaves the engine above -1 dBFS.
 
+## Loading
+
+| File | Content |
+|---|---|
+| `src/core/download.ts` | `Downloads`: queue by rank, 8 s limit without a byte, repeats with growing pauses, resumes with ranges, gives up after 21 s of silence or 8 attempts at one file that bring nothing new; `Meter`: a share that only grows |
+| `src/core/files.ts` | `files`, the one queue of the game; `fetchFile`, `fetchJson`, `fetchImage`. Everything in `public/` that the game reads goes through it. Files that came in pieces are kept in the cache storage `pieces`, because browsers would load them again |
+| `src/game/haul.ts` | what a resort needs until it can be skied, as progress in bytes |
+| `src/world/load.ts` | unpacks the grids in workers while other files still arrive |
+| `tools/build/` | names with hashes, page with its styles inside, `guard.js` and `start.js`, which fetch a broken page or program again |
+| `tools/check/slow.mjs` | serves `dist` over a slow or shaky line with the headers of `vercel.json` |
+
+The title stands in front of a picture (`#backdrop`) until the resort behind it is built. `Game.bring` is the only way to a resort: a start joins the download that is on its way, another resort stops it and keeps what has arrived. Promises of downloads never fail; `files.trouble` tells the menus that the line is gone.
+
 ## On foot and back to the run
 
 | File | Content |
@@ -197,7 +210,7 @@ Trees beyond 640 m are blended with their true coverage instead of masked, becau
 | Render submission | 1.5 ms, under 150 draw calls |
 | GPU | 7 ms |
 | Garbage per frame | none in steady state: reuse vectors and typed arrays |
-| Resort download | 15 MB; code without MediaPipe under 1 MB gzip |
+| First visit until the start | 11.5 MB for Jasná; code without MediaPipe under 1 MB gzip |
 
 Hitches count more than averages: no frame above 25 ms while skiing.
 

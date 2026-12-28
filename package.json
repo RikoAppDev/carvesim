@@ -14,6 +14,7 @@
     "check:race": "vitest run --config tools/check/vitest.config.ts race",
     "check:spawns": "vitest run --config tools/check/vitest.config.ts spawns",
     "check:walk": "vitest run --config tools/check/vitest.config.ts walk",
+    "data:pack": "node tools/terrain/pack.ts",
     "data:freeride": "node tools/physics/run.mjs ../terrain/freeride",
     "check:bodies": "vitest run --config tools/check/vitest.config.ts bodies"
   },

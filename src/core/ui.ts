@@ -76,6 +76,10 @@ export interface UIHandlers {
   /** After a hard hit: the patrol brings the player to the bottom station of a lift. */
   onTakenDown(): void;
   onSound(name: 'click' | 'beep'): void;
+  /** The player looks at the plans of the resorts, at that of `id` first. */
+  onBrowse(id: ResortId): void;
+  /** The download has given up and the player wants another try. */
+  onRetry(): void;
 }
 
 export interface RaceView {
@@ -140,6 +144,18 @@ export interface HudData {
 
 export interface UIResorts {
   meta: ResortMeta;
-  /** Hillshade preview, any size, north up, covering the core grid. */
+  /** Path of the hillshade preview in public/, any size, north up, covering the core grid. */
   preview: string;
+}
+
+/** How far a resort is on its way to the player. */
+export interface LoadView {
+  name: string;
+  /** 0..1, never goes back. */
+  share: number;
+  /** Bytes. The total grows when something has to be sent again. */
+  got: number;
+  total: number;
+  /** Everything is here, the resort is being built. */
+  building: boolean;
 }

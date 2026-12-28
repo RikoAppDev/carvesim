@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../audio';
 import { Crowd, PATROL_OUTFIT, PLAYER_OUTFIT, SkierAvatar } from '../character';
+import { fetchJson, files, RESORTS } from '../core/files';
 import { SEG_STRIDE, type Environment, type LiftType, type Resort, type ResortId, type ResortMeta, type SkierState, type SkiState, type SnowSample, type SurfaceSample, type V3 } from '../core/types';
 import type {
   CameraMode,
@@ -23,11 +24,12 @@ import { sunDirection } from '../render/atmosphere';
 import { GameUI, LESSONS } from '../ui';
 import { touchOnly } from '../ui/device';
 import { liftTargets } from '../ui/map';
-import { loadResort } from '../world/codec';
+import { loadResort, resortPath } from '../world/load';
 import { Terrain } from '../world/terrain';
 import { CameraRig } from './camera';
 import { Contact, encounter, type Site } from './contact';
 import { Path, setCourse, type CourseSetup } from './gates';
+import { Haul, RANK } from './haul';
 import { Input, type Action } from './input';
 import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
@@ -114,7 +116,18 @@ export class Game {
 
   private readonly input: Input;
   private readonly control = neutralInput();
-  private readonly metas = new Map<ResortId, ResortMeta>();
+  private readonly metas = new Map<ResortId, UIResorts>();
+  private readonly described = new Map<ResortId, Promise<ResortMeta>>();
+  /** The resort on its way, and the end of the last building work. */
+  private coming: { haul: Haul; done: Promise<boolean> } | null = null;
+  private building: Promise<void> = Promise.resolve();
+  private busy = false;
+  /** Settings were changed while the renderer could not take them. */
+  private late = false;
+  /** Bytes have arrived since the last picture, or the line has failed. */
+  private news = false;
+  /** Pictures of the living title still to be drawn before it shows. */
+  private unveil = 0;
   private avatar: SkierAvatar | null = null;
   private crowd: Crowd | null = null;
   private traffic: Traffic | null = null;
@@ -214,86 +227,152 @@ export class Game {
     this.resize();
   }
 
-  async boot(): Promise<void> {
-    const ids = (await (await fetch(`${import.meta.env.BASE_URL}resorts/index.json`)).json()) as ResortId[];
-    const list = await Promise.all(
-      ids.map(async (id): Promise<UIResorts> => {
-        const base = `${import.meta.env.BASE_URL}resorts/${id}/`;
-        const meta = (await (await fetch(base + 'meta.json')).json()) as ResortMeta;
-        this.metas.set(id, meta);
-        return { meta, preview: `${base}preview.webp` };
-      }),
-    );
-    this.ui.setResorts(list);
-    if (touchOnly()) {
-      this.photoTitle();
-      this.last = performance.now();
-      requestAnimationFrame(this.frame);
-      return;
-    }
-    const wanted = this.lastResort(ids);
-    this.ui.showLoading(this.metas.get(wanted)?.name ?? '');
-    await SkierAvatar.load();
-    await this.loadWorld(wanted, DEFAULT_ENV);
+  /** The title is there at once; on a computer the resort follows behind it. */
+  boot(): void {
+    files.onchange = () => (this.news = true);
+    addEventListener('online', () => files.trouble && files.retry());
     this.showTitle();
     this.last = performance.now();
     requestAnimationFrame(this.frame);
+    const id = this.ui.plan.resort;
+    if (!id) return;
+    void this.describe(id, RANK.eye);
+    if (!touchOnly()) void this.bring(id).catch((e) => this.failed(e));
   }
 
-  private lastResort(ids: ResortId[]): ResortId {
-    let saved: string | null = null;
-    try {
-      saved = localStorage.getItem('skier.resort');
-    } catch {
-      /* storage may be blocked */
+  /** Fetches the description of a resort once. */
+  private describe(id: ResortId, rank: number): Promise<ResortMeta> {
+    const path = resortPath(id, 'meta.json');
+    const old = this.described.get(id);
+    if (old) {
+      if (!this.metas.has(id)) void files.get(path, rank);
+      return old;
     }
-    return ids.includes(saved as ResortId) ? (saved as ResortId) : ids[0];
+    const p = fetchJson<ResortMeta>(path, rank).then((meta) => {
+      this.metas.set(id, { meta, preview: resortPath(id, 'preview.webp') });
+      files.drop([path]);
+      this.ui.setResorts(RESORTS.flatMap((r) => this.metas.get(r.id) ?? []));
+      return meta;
+    });
+    this.described.set(id, p);
+    return p;
+  }
+
+  private browse(id: ResortId): void {
+    if (files.trouble && RESORTS.some((r) => !this.metas.has(r.id))) files.retry();
+    void this.describe(id, RANK.eye + 1);
+    for (const r of RESORTS) void this.describe(r.id, RANK.eye);
   }
 
   /* ---------------------------------------------------------------- world */
 
-  private async loadWorld(id: ResortId, env: Environment): Promise<void> {
-    this.env = env;
+  /** Downloads and builds a resort. False when the player has chosen another one meanwhile. */
+  private bring(id: ResortId): Promise<boolean> {
+    if (files.trouble) files.retry();
+    if (this.coming?.haul.id === id) return this.coming.done;
+    const old = this.coming?.haul;
     if (this.world?.resort.meta.id === id) {
-      this.world.terrain.conditions = env.snow;
-      this.renderer.setEnvironment(env);
-      this.lamps();
-      return;
+      this.coming = null;
+      if (old) files.rest(old.paths);
+      this.report();
+      return Promise.resolve(true);
     }
-    this.clearSession();
-    this.world?.lifts.dispose();
-    this.world?.props.dispose();
-    this.world = null;
-    const resort = await loadResort(id, (f) => this.ui.setProgress(f * 0.6));
-    const terrain = new Terrain(resort, env.snow);
-    const opts = { patch: (m: THREE.Material) => this.renderer.patchMaterial(m), quality: this.ui.settings.quality };
-    const lifts = new LiftSystem(this.renderer.scene, resort, terrain, opts);
-    const ground = new Ground(terrain, lifts);
-    resort.rasters.trees = felled(resort.rasters.trees, ground);
-    await this.renderer.setResort(resort, terrain, lifts.banks);
-    this.renderer.setEnvironment(env);
-    this.ui.setProgress(0.85);
-    const props = new Props(this.renderer.scene, resort, terrain, ground, opts);
-    lifts.planExits(props.solids);
-    lifts.say = (key) => this.liftSays(key);
-    const height = (x: number, z: number) => ground.height(x, z);
-    const obstacles = new Obstacles(resort, height, lifts.solids, props.markers, props.bodies.list);
-    this.renderer.setStanding(obstacles);
-    this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
-    this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
-    this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
-    if (!this.avatar) {
-      this.dress(false);
-      this.crowd = new Crowd(this.renderer.scene, 140);
-    }
-    await Promise.all([lifts.ready, props.ready]);
-    this.lamps();
-    this.ui.setProgress(1);
+    const haul = new Haul(id, RESORTS.find((r) => r.id === id)?.name ?? id, this.crowd !== null);
+    if (old) files.rest(old.paths.filter((p) => !haul.paths.includes(p)));
+    const c = { haul, done: Promise.resolve(false) };
+    this.coming = c;
+    c.done = this.carry(c);
+    this.report();
+    return c.done;
+  }
+
+  private async carry(c: { haul: Haul }): Promise<boolean> {
+    const { haul } = c;
+    const wanted = () => this.coming === c;
     try {
-      localStorage.setItem('skier.resort', id);
-    } catch {
-      /* storage may be blocked */
+      const shared = haul.shared.map((p) => files.get(p, RANK.run));
+      const arrived = this.describe(haul.id, RANK.eye).then((meta) => loadResort(meta, RANK.run));
+      const [resort] = await Promise.all([arrived, SkierAvatar.load(), ...shared]);
+      await this.building;
+      if (!wanted()) return false;
+      this.step(haul, 0.3);
+      const work = this.build(resort, haul);
+      this.building = work.catch(() => undefined);
+      await work;
+      files.drop(haul.paths);
+      if (!wanted()) return false;
+      this.coming = null;
+      this.report();
+      if (this.phase === 'title') this.titleScene();
+      if (!touchOnly()) for (const r of RESORTS) void this.describe(r.id, RANK.later);
+      return true;
+    } catch (e) {
+      files.drop(haul.paths);
+      if (!wanted()) return false;
+      this.coming = null;
+      this.report();
+      throw e;
     }
+  }
+
+  private step(haul: Haul, built: number): void {
+    haul.built = built;
+    this.report();
+  }
+
+  /** Tells the player how far the download is. */
+  private report(): void {
+    this.news = false;
+    this.ui.setLoad(this.coming?.haul.view() ?? null, files.trouble);
+  }
+
+  private async build(resort: Resort, haul: Haul): Promise<void> {
+    const { env } = this;
+    this.busy = true;
+    try {
+      this.ui.backdrop(true, true);
+      this.clearSession();
+      this.sim = null;
+      this.world?.lifts.dispose();
+      this.world?.props.dispose();
+      this.world = null;
+      const terrain = new Terrain(resort, env.snow);
+      const opts = { patch: (m: THREE.Material) => this.renderer.patchMaterial(m), quality: this.ui.settings.quality };
+      const lifts = new LiftSystem(this.renderer.scene, resort, terrain, opts);
+      const ground = new Ground(terrain, lifts);
+      resort.rasters.trees = felled(resort.rasters.trees, ground);
+      await this.renderer.setResort(resort, terrain, lifts.banks);
+      this.renderer.setEnvironment(env);
+      this.step(haul, 0.7);
+      const props = new Props(this.renderer.scene, resort, terrain, ground, opts);
+      lifts.planExits(props.solids);
+      lifts.say = (key) => this.liftSays(key);
+      const height = (x: number, z: number) => ground.height(x, z);
+      const obstacles = new Obstacles(resort, height, lifts.solids, props.markers, props.bodies.list);
+      this.renderer.setStanding(obstacles);
+      this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
+      this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
+      if (!this.crowd) {
+        this.dress(false);
+        this.crowd = new Crowd(this.renderer.scene, 140);
+      }
+      await Promise.all([lifts.ready, props.ready]);
+      this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
+      this.setConditions(this.env);
+    } finally {
+      this.busy = false;
+      if (this.late) this.applySettings(this.ui.settings);
+    }
+    this.step(haul, 1);
+  }
+
+  private setConditions(env: Environment): void {
+    this.env = env;
+    const w = this.world;
+    if (!w) return;
+    w.terrain.conditions = env.snow;
+    this.renderer.setEnvironment(env);
+    this.lamps();
   }
 
   /** Puts the player into a race suit with a bib or into free-skiing clothes. */
@@ -352,45 +431,48 @@ export class Game {
   }
 
   private showTitle(): void {
+    this.phase = 'title';
+    this.ui.showTitle();
+    if (this.world && !this.busy) this.titleScene();
+    else this.ui.backdrop(true, true);
+    this.report();
+  }
+
+  /** The living scene behind the title. */
+  private titleScene(): void {
     const w = this.world;
     if (!w) return;
     this.clearSession();
-    this.phase = 'title';
     const spawn = w.resort.meta.spawns[0];
     this.sim = new SkierSim(w.ground);
     this.sim.reset(spawn.x, spawn.z, spawn.heading);
     this.me = null;
     this.traffic = new Traffic(w.resort.meta, w.ground, w.obstacles, 14);
     w.lifts.setDemand(14, this.env.hour);
-    this.ui.showTitle();
+    this.unveil = 2;
   }
 
-  /** Title over a picture, before any resort is loaded. */
-  private photoTitle(): void {
-    this.phase = 'title';
-    this.ui.photo = true;
-    this.ui.showTitle();
+  /** A resort could be downloaded but not used. */
+  private failed(e: unknown): void {
+    console.error(e);
+    this.ui.toast(this.ui.t('load_broken'), 'bad');
   }
 
   private async start(req: StartRequest): Promise<void> {
     void this.audio.resume();
     this.request = req;
-    const meta = this.metas.get(req.resort);
-    if (this.world?.resort.meta.id !== req.resort) {
-      this.phase = 'loading';
-      this.ui.showLoading(meta?.name ?? '');
-    }
+    this.phase = 'loading';
     try {
-      await SkierAvatar.load();
-      await this.loadWorld(req.resort, req.env);
-      this.ui.photo = false;
+      this.env = req.env;
+      if (!(await this.bring(req.resort)) || this.request !== req) return;
     } catch (e) {
-      console.error(e);
-      if (this.world) this.showTitle();
-      else this.photoTitle();
-      this.ui.toast(this.ui.settings.language === 'sk' ? 'Stredisko sa nepodarilo načítať. Skús to znova.' : 'The resort could not be loaded. Try again.', 'bad');
+      if (this.request !== req) return;
+      this.showTitle();
+      this.failed(e);
       return;
     }
+    this.setConditions(req.env);
+    this.ui.backdrop(false, true);
     this.begin(req);
   }
 
@@ -633,6 +715,7 @@ export class Game {
     this.last = now;
     const dt = Math.min(0.1, Math.max(0.0005, raw));
     this.adapt(raw * 1000);
+    if (this.news) this.report();
     this.tick(dt);
   };
 
@@ -665,6 +748,7 @@ export class Game {
     }
     this.renderer.update(step, this.time, sim.state.com);
     this.renderer.render();
+    if (this.unveil > 0 && this.phase === 'title' && --this.unveil === 0) this.ui.backdrop(false);
     if (this.phase === 'play' || this.phase === 'results') this.updateHud(dt);
     this.updateTracker();
   }
@@ -1321,6 +1405,9 @@ export class Game {
     if (this.control0 === 'camera' && s.control !== 'camera') this.tracker.stop();
     this.control0 = s.control;
     this.audio.setVolume(s.volume);
+    // The renderer is being filled; `build` comes back here at its end.
+    this.late = this.busy;
+    if (this.busy) return;
     this.rig.mode = s.camera;
     this.rig.shake = !s.reducedMotion;
     this.renderer.setQuality(s.quality);
@@ -1337,6 +1424,7 @@ export class Game {
       onRestart: () => this.request && this.begin(this.request),
       onQuit: () => {
         void this.audio.resume();
+        this.request = null;
         this.showTitle();
       },
       onSettings: (s) => this.applySettings(s),
@@ -1346,6 +1434,11 @@ export class Game {
       onTeleport: (x, z) => this.teleport(x, z),
       onSkipLift: () => this.skipLift(),
       onTakenDown: () => this.takeDown(),
+      onBrowse: (id) => this.browse(id),
+      onRetry: () => {
+        if (files.trouble === 'gone') location.reload();
+        else files.retry();
+      },
       onSound: (n) => {
         void this.audio.unlock().then(() => this.audio.play(n));
       },

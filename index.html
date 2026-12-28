@@ -19,19 +19,40 @@
         background: #dfe7ee;
         overscroll-behavior: none;
       }
-      #view {
+      #view,
+      #backdrop {
         position: fixed;
         inset: 0;
         width: 100%;
         height: 100%;
         display: block;
+      }
+      #view {
         touch-action: none;
+      }
+      #backdrop {
+        pointer-events: none;
+        background: url('/title.webp') center / cover;
+        transition: opacity 800ms, visibility 0s 800ms;
+      }
+      #backdrop.away {
+        opacity: 0;
+        visibility: hidden;
       }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="backdrop"></div>
     <div id="ui"></div>
+    <div class="ui">
+      <section class="trouble" id="first" role="alert" hidden>
+        <h2></h2>
+        <p></p>
+        <button type="button" class="board board-go"><span class="board-ring"></span><span class="board-face"></span><span class="board-text"><strong></strong></span></button>
+      </section>
+    </div>
+    <!--start-->
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

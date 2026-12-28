@@ -11,19 +11,9 @@ from scipy.ndimage import map_coordinates
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import OUT, WORK  # noqa: E402
+from grids import bytes_, heights  # noqa: E402
 
 COL = dict(novice=(60, 170, 60), easy=(40, 100, 230), intermediate=(220, 40, 40), advanced=(20, 20, 20), expert=(120, 0, 120), freeride=(240, 150, 0))
-
-
-def heights(path, g):
-    raw = np.frombuffer(gzip.decompress(path.read_bytes()), np.uint8).reshape(3, g["rows"], g["cols"]).astype(np.int64)
-    u = raw[0] | raw[1] << 8 | raw[2] << 16
-    r = (u >> 1) ^ -(u & 1)
-    return np.cumsum(np.cumsum(r, 0), 1) / 1000.0
-
-
-def bytes_(path, g):
-    return np.cumsum(np.frombuffer(gzip.decompress(path.read_bytes()), np.uint8).reshape(g["rows"], g["cols"]), 1, dtype=np.uint8)
 
 
 def shade(h, cell):

@@ -18,6 +18,7 @@ import {
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from 'three';
+import { fetchImage } from '../../core/files';
 
 const SIZE = 512;
 const LAYERS = 12;
@@ -60,10 +61,10 @@ function finish(t: DataArrayTexture, srgb: boolean) {
   return t;
 }
 
+export const KIT_FILES = ['models/props/kit_albedo.webp', 'models/props/kit_normal.webp'] as const;
+
 async function strip(file: string, srgb: boolean): Promise<DataArrayTexture> {
-  const res = await fetch(`${import.meta.env.BASE_URL}models/props/${file}`);
-  if (!res.ok) throw new Error(`${file}: HTTP ${res.status}`);
-  const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const bmp = await fetchImage(file, { premultiplyAlpha: 'none' });
   const cv = new OffscreenCanvas(SIZE, SIZE * LAYERS);
   const cx = cv.getContext('2d', { willReadFrequently: true })!;
   cx.drawImage(bmp, 0, 0);
@@ -78,7 +79,7 @@ export function loadKit(): Promise<void> {
     KIT.tKitA.value = flat([188, 188, 188, 255], true);
     KIT.tKitN.value = flat([128, 128, 160, 255], false);
   }
-  loading ??= Promise.all([strip('kit_albedo.webp', true), strip('kit_normal.webp', false)]).then(([a, n]) => {
+  loading ??= Promise.all([strip(KIT_FILES[0], true), strip(KIT_FILES[1], false)]).then(([a, n]) => {
     KIT.tKitA.value = a;
     KIT.tKitN.value = n;
   });

@@ -2,28 +2,19 @@
 
 Usage: make.py        reads and writes public/resorts/
 """
-import gzip
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "terrain"))
+from grids import bytes_, heights  # noqa: E402
+
 OUT = Path(__file__).resolve().parents[2] / "public" / "resorts"
 ORDER = ["jasna", "wengen", "kitzbuhel", "verbier", "stmoritz"]
 SIZE = 1400
-
-
-def plane_heights(path, g):
-    raw = np.frombuffer(gzip.decompress(path.read_bytes()), np.uint8).reshape(3, g["rows"], g["cols"]).astype(np.int64)
-    u = raw[0] | raw[1] << 8 | raw[2] << 16
-    r = (u >> 1) ^ -(u & 1)
-    return np.cumsum(np.cumsum(r, 0), 1) / 1000.0
-
-
-def bytes_(path, g):
-    d = np.frombuffer(gzip.decompress(path.read_bytes()), np.uint8).reshape(g["rows"], g["cols"])
-    return np.cumsum(d, 1, dtype=np.uint8).astype(np.float32)
 
 
 def shade(h, cell, azimuth, elevation):
@@ -41,7 +32,7 @@ def smooth(a, lo, hi):
 
 def render(d, meta):
     g = meta["core"]
-    h = plane_heights(d / "core.bin", g)
+    h = heights(d / "core.bin", g)
     canopy = bytes_(d / "canopy.bin", g) / 4
     piste = (bytes_(d / "pistedist.bin", g) - 128) / 4
 
@@ -81,7 +72,7 @@ def main():
     done = [r for r in ORDER if (OUT / r / "meta.json").exists() and (OUT / r / "core.bin").exists()]
     for r in done:
         meta = json.loads((OUT / r / "meta.json").read_text())
-        h = plane_heights(OUT / r / "core.bin", meta["core"])
+        h = heights(OUT / r / "core.bin", meta["core"])
         for c in meta["courses"]:
             c["profile"] = profile(c["line"], h, meta["core"], meta["baseAltitude"])
         (OUT / r / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))

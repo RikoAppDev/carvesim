@@ -1,6 +1,8 @@
 import './style.css';
 import type { RaceCourse } from '../core/types';
-import type { GameMode, HudData, HurtReport, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
+import type { Trouble } from '../core/download';
+import { RESORTS } from '../core/files';
+import type { GameMode, HudData, HurtReport, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
 import type { Entry } from '../game/conduct';
 import { dayOverScreen, hurtScreen } from './conduct-screens';
 import { h, ico } from './dom';
@@ -11,6 +13,7 @@ import type { MapPlayer } from './map';
 import { focusOn, Nav } from './nav';
 import { defaultPlan, defaultSpawn, load, repair, store, toRequest, type Plan } from './plan';
 import type { SplitMark } from './profile';
+import { rescueLooks } from './rescue';
 import {
   aboutScreen,
   conditionsScreen,
@@ -38,6 +41,10 @@ const SETTINGS_KEY = 'skier.settings.v1';
 const PLAN_KEY = 'skier.plan.v1';
 const STARS_KEY = 'skier.stars.v1';
 
+const IDS = RESORTS.map((r) => r.id);
+/** Screens that show nothing of a resort. */
+const NEUTRAL: readonly ScreenName[] = ['loading', 'tracker', 'settings', 'controls', 'about'];
+
 export class GameUI implements App {
   readonly settings: Settings;
   readonly plan: Plan;
@@ -58,8 +65,8 @@ export class GameUI implements App {
   private stack: ScreenName[] = [];
   private screen: Screen | null = null;
   private loadingName = '';
-  private progress = 0;
-  private progressLabel: string | undefined;
+  private load: LoadView | null = null;
+  trouble: Trouble | null = null;
   private results: { rows: ResultRow[]; course: RaceCourse; splits: SplitMark[] } | null = null;
   private lessonResult = { index: 0, stars: 0 };
   private day: readonly Entry[] = [];
@@ -68,8 +75,12 @@ export class GameUI implements App {
   private lastHud: HudData | null = null;
   private lifting = false;
 
-  set photo(on: boolean) {
-    this.ui.toggleAttribute('data-photo', on);
+  /** The picture of the page in front of the 3D scene. */
+  backdrop(on: boolean, atOnce = false): void {
+    const el = document.getElementById('backdrop');
+    if (!el) return;
+    el.style.transition = atOnce || this.settings.reducedMotion ? 'none' : '';
+    el.classList.toggle('away', !on);
   }
 
   constructor(
@@ -82,6 +93,7 @@ export class GameUI implements App {
     const { played, ...plan } = stored;
     this.plan = plan;
     if (!LESSONS[this.plan.lesson]) this.plan.lesson = 0;
+    repair(this.plan, [], IDS);
     this.hasPlayed = played;
     this.stars = load<{ s: number[] }>(STARS_KEY, { s: [] }).s;
     this.ui = h('div', { class: 'ui' }, this.hudSlot, this.layer, this.toasts);
@@ -103,6 +115,7 @@ export class GameUI implements App {
     });
     this.scale();
     this.applySettings();
+    rescueLooks();
   }
 
   /* ---------------------------------------------------------- public API */
@@ -130,8 +143,9 @@ export class GameUI implements App {
 
   setResorts(list: UIResorts[]): void {
     this.list = list;
-    this.current = repair(this.plan, list);
-    if (this.top && this.top !== 'loading' && this.top !== 'tracker') this.refresh();
+    const before = this.current;
+    this.current = repair(this.plan, list, IDS);
+    if (this.current !== before && this.top && !NEUTRAL.includes(this.top)) this.refresh();
   }
 
   showTitle(): void {
@@ -143,16 +157,17 @@ export class GameUI implements App {
   showLoading(name: string): void {
     if (this.top === 'loading' && this.loadingName === name) return;
     this.loadingName = name;
-    this.progress = 0;
-    this.progressLabel = undefined;
     this.stack = ['loading'];
     this.render();
   }
 
-  setProgress(f: number, label?: string): void {
-    this.progress = f;
-    this.progressLabel = label;
-    this.screen?.progress?.(f, label);
+  /** How far the next resort is, null when nothing is on its way, and whether the line has failed. */
+  setLoad(v: LoadView | null, trouble: Trouble | null): void {
+    const turned = trouble !== this.trouble;
+    this.load = v;
+    this.trouble = trouble;
+    if (turned && this.top === 'plan' && !this.current) this.refresh();
+    this.screen?.progress?.(v, trouble);
   }
 
   enterGame(mode: GameMode): void {
@@ -251,12 +266,12 @@ export class GameUI implements App {
 
   back(): void {
     const from = this.top;
-    if (from === null || from === 'title' || from === 'loading') return;
+    if (from === null || from === 'title' || (from === 'loading' && !this.trouble)) return;
     if (from === 'pause' || from === 'hurt') {
       this.resume();
       return;
     }
-    if (from === 'results' || from === 'lessonDone' || from === 'dayOver') {
+    if (from === 'results' || from === 'lessonDone' || from === 'dayOver' || from === 'loading') {
       this.quit();
       return;
     }
@@ -309,7 +324,7 @@ export class GameUI implements App {
   }
 
   savePlan(): void {
-    this.current = repair(this.plan, this.list);
+    this.current = repair(this.plan, this.list, IDS);
     store(PLAN_KEY, { ...this.plan, played: this.hasPlayed });
   }
 
@@ -407,7 +422,8 @@ export class GameUI implements App {
       this.screen = s;
       s.el.classList.add(still ? 'still' : backwards ? 'enter-back' : 'enter');
       this.layer.replaceChildren(s.el);
-      s.progress?.(this.progress, this.progressLabel);
+      s.progress?.(this.load, this.trouble);
+      if (top === 'plan' && this.plan.resort) this.handlers.onBrowse(this.plan.resort);
       const all = focusables(s.el);
       const target = focusKey >= 0 ? all[focusKey] : (s.el.querySelector<HTMLElement>('[data-first]:not([disabled])') ?? s.el.querySelector<HTMLElement>('[data-go]:not([disabled])') ?? all[0]);
       if (target) focusOn(target);

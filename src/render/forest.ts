@@ -21,6 +21,7 @@ import {
   type RawShaderMaterial,
   type WebGLRenderer,
 } from 'three';
+import { fetchImage } from '../core/files';
 import type { Terrain } from '../world/terrain';
 import { cascadeLayer } from './csm';
 import { Pass } from './pass';
@@ -52,11 +53,11 @@ export interface TreeMaps {
   normal: Texture;
 }
 
-export async function loadTreeMaps(base: string, anisotropy: number): Promise<TreeMaps> {
-  const one = async (name: string) => {
-    const res = await fetch(`${base}textures/${name}.webp`);
-    const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    const t = new Texture(bmp);
+export const TREE_FILES = ['textures/tree_c.webp', 'textures/tree_n.webp'] as const;
+
+export async function loadTreeMaps(anisotropy: number): Promise<TreeMaps> {
+  const one = async (file: string) => {
+    const t = new Texture(await fetchImage(file, { premultiplyAlpha: 'none' }));
     t.minFilter = LinearMipmapLinearFilter;
     t.magFilter = LinearFilter;
     t.generateMipmaps = true;
@@ -65,7 +66,7 @@ export async function loadTreeMaps(base: string, anisotropy: number): Promise<Tr
     t.needsUpdate = true;
     return t;
   };
-  const [color, normal] = await Promise.all([one('tree_c'), one('tree_n')]);
+  const [color, normal] = await Promise.all(TREE_FILES.map(one));
   return { color, normal };
 }
 

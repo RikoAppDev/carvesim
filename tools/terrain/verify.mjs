@@ -13,6 +13,7 @@ registerHooks({
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const { decodeResort, RESORT_FILES } = await import(join(root, 'src/world/codec.ts'));
+const { isPacked } = await import(join(root, 'src/core/pack.ts'));
 const { Terrain } = await import(join(root, 'src/world/terrain.ts'));
 
 const id = process.argv[2];
@@ -37,7 +38,8 @@ const heights = (name, got, file) => {
   const ref = new Int32Array(buf(join(work, file)));
   let w = ref.length === got.length ? 0 : Infinity;
   for (let i = 0; i < got.length; i++) w = Math.max(w, Math.abs(got[i] - ref[i] / 1000));
-  report(`${name} (m)`, w, 0.001);
+  // pack.ts rounds: 5 mm in open ground, 50 mm on the horizon.
+  report(`${name} (m)`, w, !isPacked(new Uint8Array(buf(join(dir, `${name}.bin`)))) ? 0.001 : name === 'core' ? 0.0051 : 0.0501);
 };
 const bytes = (name, got, file) => {
   const ref = new Uint8Array(buf(join(work, file)));

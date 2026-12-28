@@ -1,4 +1,5 @@
 import { DataArrayTexture, GLSL3, LinearFilter, LinearMipmapLinearFilter, RawShaderMaterial, RepeatWrapping, RGBAFormat, UnsignedByteType, Vector2, Vector4, type IUniform } from 'three';
+import { fetchImage } from '../core/files';
 import { CLIPMAP_GLSL } from './clipmap';
 import { CONTACT_GLSL } from './contact-shade';
 import { SKIED } from './detail';
@@ -596,14 +597,14 @@ export class SnowMaterial {
   }
 }
 
+export const ROCK_FILES = ['textures/rock1_a.webp', 'textures/rock1_n.webp', 'textures/rock2_a.webp', 'textures/rock2_n.webp'] as const;
+
 /** Loads the packed rock maps into one array texture: albedo and normal + height, for two rocks. */
-export async function loadRock(base: string, size: number, anisotropy: number): Promise<DataArrayTexture> {
-  const files = ['rock1_a', 'rock1_n', 'rock2_a', 'rock2_n'];
-  const data = new Uint8Array(size * size * 4 * files.length);
+export async function loadRock(size: number, anisotropy: number): Promise<DataArrayTexture> {
+  const data = new Uint8Array(size * size * 4 * ROCK_FILES.length);
   await Promise.all(
-    files.map(async (f, k) => {
-      const res = await fetch(`${base}textures/${f}.webp`);
-      const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
+    ROCK_FILES.map(async (f, k) => {
+      const bmp = await fetchImage(f, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
       const c = new OffscreenCanvas(size, size);
       const ctx = c.getContext('2d', { willReadFrequently: true })!;
       ctx.drawImage(bmp, 0, 0);
@@ -611,7 +612,7 @@ export async function loadRock(base: string, size: number, anisotropy: number): 
       data.set(ctx.getImageData(0, 0, size, size).data, k * size * size * 4);
     }),
   );
-  const t = new DataArrayTexture(data, size, size, files.length);
+  const t = new DataArrayTexture(data, size, size, ROCK_FILES.length);
   t.format = RGBAFormat;
   t.type = UnsignedByteType;
   t.minFilter = LinearMipmapLinearFilter;
