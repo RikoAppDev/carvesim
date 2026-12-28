@@ -7,6 +7,8 @@ import type { Terrain } from '../../src/world/terrain';
 
 const RAD = Math.PI / 180;
 const HZ = 60;
+/** A body tips by the moment, force times error. Below its own weight, as force over mass, m/s2, an error counts by that share. */
+const LOADED = 9.81;
 const HALF = { slalom: SKIS.slalom.waist / 2, giant: SKIS.giant.waist / 2 };
 
 export interface Report {
@@ -75,8 +77,9 @@ export function inspect(run: GateRun, setup: CourseSetup, terrain: Terrain, stat
     const F = s.forces, m = -F.gravity.y / 9.81;
     const n = [acc[0] - F.drag.x / m, acc[1] + 9.81 - F.drag.y / m, acc[2] - F.drag.z / m];
     const cp = [0, 1, 2].map((i) => q[i + 3] - q[i + 6]);
-    const dot = n[0] * cp[0] + n[1] * cp[1] + n[2] * cp[2], len = Math.hypot(...n) * Math.hypot(...cp);
-    if (f / HZ > 0.2 && f / HZ < run.time - 0.2) worst('off', Math.acos(Math.min(1, dot / len)), f / HZ);
+    const force = Math.hypot(...n);
+    const dot = n[0] * cp[0] + n[1] * cp[1] + n[2] * cp[2], len = force * Math.hypot(...cp);
+    if (f / HZ > 0.2 && f / HZ < run.time - 0.2) worst('off', Math.acos(Math.min(1, dot / len)) * Math.min(1, force / LOADED), f / HZ);
     const t = [p[0] - o[0], p[1] - o[1], p[2] - o[2]], tl = Math.hypot(...t);
     if (f / HZ < run.finish && tl > 0.05) {
       const g = terrain.surface(q[0], q[2], { h: 0, nx: 0, ny: 1, nz: 0 });

@@ -287,6 +287,7 @@ export class Game {
       runDrop: 0,
       topSpeed: 0,
       race: null,
+      course: null,
       lesson: null,
       lift: null,
       prompt: null,
@@ -1445,6 +1446,7 @@ export class Game {
     else this.touch.show(false);
     h.guide = this.foot?.guide?.way.pts ?? (this.line.length ? this.line : null);
     h.race = this.race?.view ?? null;
+    h.course = this.course;
     h.lesson = this.school?.view ?? null;
     if (this.ride) {
       h.lift ??= { name: '', progress: 0, remaining: 0, skip: null, urgent: false };

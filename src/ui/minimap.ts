@@ -1,12 +1,14 @@
 import type { RaceCourse, ResortMeta } from '../core/types';
-import type { HudData } from '../core/ui';
+import type { CourseView, HudData } from '../core/ui';
 import { h } from './dom';
-import { toPath } from './geometry';
+import { lineLength, toPath } from './geometry';
 import { mapGeometry, playerArrow, type MapGeometry } from './map';
 import { C, DIFF } from './theme';
 
 const TAU = Math.PI * 2;
 const AHEAD = 1.3;
+/** Number of gates between the centre and the rim. */
+const GATES = 4.5;
 
 /** Heading-up disc in the corner. Vector drawing, so it stays sharp at any scale. */
 export class Minimap {
@@ -14,6 +16,11 @@ export class Minimap {
   private readonly ctx = this.canvas.getContext('2d')!;
   private geo: MapGeometry | null = null;
   private course: Path2D | null = null;
+  /** The course as it is set, once the race is there. */
+  private set: CourseView | null = null;
+  private line: Path2D | null = null;
+  /** Way from gate to gate, m. */
+  private spacing = 0;
   private size = 0;
   /** Metres from the centre to the rim. */
   private range = 260;
@@ -37,8 +44,14 @@ export class Minimap {
     const s = d.state;
     const px = s.com.x;
     const pz = s.com.z;
-    // look further ahead when fast
-    this.range += (220 + Math.min(35, s.speed) * 9 - this.range) * 0.06;
+    if (d.course !== this.set) {
+      this.set = d.course;
+      this.line = d.course ? toPath(d.course.raceLine) : null;
+      this.spacing = d.course ? lineLength(d.course.raceLine) / Math.max(1, d.course.gates.length) : 0;
+    }
+    // look further ahead when fast, and in a race as far as the next gates
+    const far = 220 + Math.min(35, s.speed) * 9;
+    this.range += ((this.set ? Math.min(far, GATES * this.spacing) : far) - this.range) * 0.06;
     const R = size / 2;
     const k = (R - 6) / this.range;
     const u = size / 176;
@@ -74,7 +87,8 @@ export class Minimap {
         ctx.stroke(l.path);
       }
     }
-    if (this.course) {
+    if (this.set && this.line) this.drawSet(this.set, this.line, d.race?.gate ?? 0, u, k);
+    else if (this.course) {
       ctx.strokeStyle = C.white;
       ctx.lineWidth = (11 * u) / k;
       ctx.stroke(this.course);
@@ -127,5 +141,36 @@ export class Minimap {
     ctx.restore();
     ctx.translate(0, R * (AHEAD - 1));
     playerArrow(ctx, 10 * u);
+  }
+
+  /** The line through the gates and the gates themselves; the next one stands out, those behind fade. */
+  private drawSet(c: CourseView, line: Path2D, next: number, u: number, k: number): void {
+    const { ctx } = this;
+    ctx.strokeStyle = C.white;
+    ctx.lineWidth = (6.5 * u) / k;
+    ctx.stroke(line);
+    ctx.strokeStyle = C.orange;
+    ctx.lineWidth = (3 * u) / k;
+    ctx.stroke(line);
+    ctx.lineCap = 'butt';
+    for (let i = Math.max(0, next - 3); i < Math.min(c.gates.length, next + 12); i++) {
+      const { inner, outer, color } = c.gates[i];
+      const mx = (inner.x + outer.x) / 2, mz = (inner.z + outer.z) / 2;
+      const l = Math.hypot(outer.x - inner.x, outer.z - inner.z) || 1;
+      const now = i === next;
+      const half = Math.max(l / 2, ((now ? 8 : 5) * u) / k) / l;
+      const ex = (outer.x - inner.x) * half, ez = (outer.z - inner.z) * half;
+      ctx.globalAlpha = i < next ? 0.35 : 1;
+      for (const [w, tone] of [[now ? 9 : 6, C.white], [now ? 5.5 : 3.5, color === 'red' ? C.red : C.blue]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(mx - ex, mz - ez);
+        ctx.lineTo(mx + ex, mz + ez);
+        ctx.strokeStyle = tone;
+        ctx.lineWidth = (w * u) / k;
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'round';
   }
 }

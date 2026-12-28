@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RaceCourse, SkierState } from '../src/core/types';
-import { crossGate, Path, setCourse } from '../src/game/gates';
+import { crossGate, paintedLane, Path, setCourse, type Gate } from '../src/game/gates';
 import { Race } from '../src/game/race';
 import { makeSyntheticResort } from '../src/world/synthetic';
 import { Terrain } from '../src/world/terrain';
@@ -41,7 +41,7 @@ function fakeRun(discipline: RaceCourse['discipline'], fps: number, speed: numbe
 
 describe('course setting', () => {
   it('respects the FIS distances between turning poles', () => {
-    for (const [d, min, max] of [['SL', 6, 19], ['GS', 10, 46], ['SG', 25, 60]] as const) {
+    for (const [d, min, max] of [['SL', 6, 18], ['GS', 10, 46], ['SG', 25, 60]] as const) {
       const { gates } = setCourse(course(d), terrain);
       expect(gates.length).toBeGreaterThan(10);
       for (let i = 1; i < gates.length; i++) {
@@ -58,6 +58,35 @@ describe('course setting', () => {
       const right = (g.inner.x - g.outer.x) * -g.dz + (g.inner.z - g.outer.z) * g.dx;
       expect(Math.sign(right)).toBe(g.turn);
     }
+  });
+});
+
+/** Where a line passes a gate: 0 at the turning pole, 1 at the outer one. */
+function passes(line: Path, g: Gate): number {
+  const ux = g.outer.x - g.inner.x, uz = g.outer.z - g.inner.z;
+  const p = { x: 0, z: 0, dx: 0, dz: 0 }, q = { x: 0, z: 0, dx: 0, dz: 0 };
+  const s = line.project(g.inner.x + ux / 2, g.inner.z + uz / 2).s;
+  for (let a = Math.max(0, s - 15); a < s + 15; a += 0.25) {
+    line.at(a, p);
+    line.at(a + 0.25, q);
+    const hit = crossGate({ x0: g.inner.x, z0: g.inner.z, x1: g.outer.x, z1: g.outer.z, dx: g.dx, dz: g.dz }, p.x, p.z, q.x, q.z);
+    if (!hit) continue;
+    const x = p.x + (q.x - p.x) * hit.t, z = p.z + (q.z - p.z) * hit.t;
+    return ((x - g.inner.x) * ux + (z - g.inner.z) * uz) / (ux * ux + uz * uz);
+  }
+  return NaN;
+}
+
+describe('the course on the snow and on the small map', () => {
+  it.each(['SL', 'GS', 'SG', 'DH'] as const)('leads through every gate: %s', (d) => {
+    const setup = setCourse(course(d), terrain);
+    const lines = [setup.raceLine, ...(d === 'SL' ? [] : paintedLane(setup))].map((l) => new Path(l));
+    for (const g of setup.gates)
+      for (const l of lines) {
+        const at = passes(l, g);
+        expect(at).toBeGreaterThan(0);
+        expect(at).toBeLessThan(1);
+      }
   });
 });
 

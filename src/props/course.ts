@@ -4,7 +4,7 @@ import {
 } from 'three';
 import { letGo } from '../core/pictures';
 import type { V3 } from '../core/types';
-import { smoothLine, type CourseSetup } from '../game/gates';
+import { paintedLane, smoothLine, type CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
 import { COUNTDOWN } from '../game/race';
 import { Bodies } from './bodies';
@@ -498,19 +498,11 @@ export class Course {
       }
       return;
     }
-    const half = d === 'GS' ? 7 : 8.5;
-    for (const s of [-1, 1]) {
+    for (const side of paintedLane(setup)) {
       const pts: { x: number; z: number }[] = [];
-      const n = line.x.length;
-      for (let i = 3; i < n; i++) {
-        // The lines open behind the start and lead into the finish.
-        const a = Math.min(1, i / 16);
-        const b = Math.min(1, (n - 1 - i) / 14);
-        const w = 2.2 + (half - 2.2 + 0.7 * Math.sin(i * 0.11 + s) * b) * a + (setup.finish.width / 2 - half) * (1 - b) * (1 - b);
-        pts.push({ x: line.x[i] - line.dz[i] * w * s, z: line.z[i] + line.dx[i] * w * s });
-      }
+      for (let i = 0; i < side.length; i += 2) pts.push({ x: side[i], z: side[i + 1] });
       // On the inner side of a bend the offset points crowd together: even them out.
-      for (let pass = 0; pass < 45; pass++)
+      for (let pass = 0; pass < (d === 'DH' ? 45 : 3); pass++)
         for (let i = 1; i + 1 < pts.length; i++) {
           pts[i].x = (pts[i - 1].x + 2 * pts[i].x + pts[i + 1].x) / 4;
           pts[i].z = (pts[i - 1].z + 2 * pts[i].z + pts[i + 1].z) / 4;

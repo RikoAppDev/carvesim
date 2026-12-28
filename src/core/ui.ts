@@ -162,6 +162,12 @@ export interface LessonView {
   progress: number;
 }
 
+/** Course of the race that is run: the line through the gates as x, z pairs, and the poles of every gate. */
+export interface CourseView {
+  raceLine: number[];
+  gates: readonly { inner: { x: number; z: number }; outer: { x: number; z: number }; color: 'red' | 'blue' }[];
+}
+
 export interface HudData {
   mode: GameMode;
   state: SkierState;
@@ -173,6 +179,7 @@ export interface HudData {
   runDrop: number;
   topSpeed: number;
   race: RaceView | null;
+  course: CourseView | null;
   lesson: LessonView | null;
   lift: { name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | null; /** The player has to act at once. */ urgent: boolean } | null;
   /** Key hint shown while something can be done here, already translated. */

@@ -1437,6 +1437,12 @@
 .wide .ui .touch-hint.high {
   top: calc(0.75rem + var(--top));
 }
+/* In a race the clock, the speed and the small map fill the upper edge. */
+.wide .ui .touch-hint.high.race {
+  left: calc(1.25rem + var(--left));
+  top: calc(12.25rem + var(--top));
+  transform: none;
+}
 .touch-hint.high .hint-drawing {
   width: 5rem;
   height: 3.75rem;

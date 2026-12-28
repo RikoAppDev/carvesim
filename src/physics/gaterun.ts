@@ -79,6 +79,10 @@ const STYLE: Record<GateSki, Style> = {
   giant: { low: 0.92, long: 1.1, clear: [0.55, 0.2], cda: 0.36, tuck: 0.2, brisk: 13, bend: 1.55, bite: 0.014 },
 };
 
+/** Way that goes on behind the last place of rest, m. */
+const SPARE = 12;
+/** Least share of the weight on the skis over a crest: these runs never leave the snow, so a racer has to come slower. */
+const LIGHT = 0.35;
 /** Step of the solution in time, s. */
 const TAU = 1 / 40;
 /** Samples after everybody has come to rest. */
@@ -142,7 +146,7 @@ function dice(seed: number): () => number {
 /** What the course is to every racer: poles and the shape of the turns; made once per race. */
 export function gateMap(line: ArrayLike<number>, gates: readonly TurningPole[], ski: GateSki, out: number): GateMap {
   const m = gates.length, [least, more] = STYLE[ski].clear;
-  return new GateMap(line, gates, out + 6, { clear: new Float64Array(m).fill(least + 0.5 * more), early: new Float64Array(m).fill(0.03) }, SOFT);
+  return new GateMap(line, gates, out + SPARE, { clear: new Float64Array(m).fill(least + 0.5 * more), early: new Float64Array(m).fill(0.03) }, SOFT);
 }
 
 export class GateRun {
@@ -652,12 +656,13 @@ export class GateRun {
    * for which a turn is made.
    */
   private demand(): void {
-    const { tn, lean, sp, use, roll, brisk, ask } = this;
+    const { tn, lean, sp, use, roll, brisk, ask, my, pull, cx, cy, cz, px, py, pz, mx, mz } = this;
     ask.fill(0);
     for (let g = 0, j = Math.ceil(tn[0] / TAU); g < ask.length; j++) {
       const a = Math.abs(this.across(j)) / (use * holds(this.racer.ski, Math.max(sp[j], this.pass < PASSES - 3 ? brisk[g] : 0)));
       const r = Math.abs(lean[j + 1] - lean[j - 1]) / (2 * TAU * roll);
-      ask[g] = Math.max(ask[g], a, Math.pow(r, 1.6));
+      const own = G * my[j], down = pull[j] * ((cx[j] - px[j]) * mx[j] + (cy[j] - py[j]) * my[j] + (cz[j] - pz[j]) * mz[j]);
+      ask[g] = Math.max(ask[g], a, Math.pow(r, 1.6), (own - down) / (own * (1 - LIGHT)));
       while (g < ask.length && (j + 1) * TAU > tn[g + 1]) g++;
     }
   }
