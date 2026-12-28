@@ -33,6 +33,12 @@ function canvas(): unknown {
 }
 vi.stubGlobal('document', { createElement: canvas, fonts: { check: () => true } });
 vi.stubGlobal('fetch', () => new Promise(() => undefined));
+vi.stubGlobal('ImageData', class {
+  readonly data: Uint8ClampedArray;
+  constructor(readonly width: number, readonly height: number) {
+    this.data = new Uint8ClampedArray(width * height * 4);
+  }
+});
 
 const cm = (d: number) => `${(d * 100).toFixed(1)} cm`;
 
