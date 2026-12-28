@@ -17,7 +17,8 @@ export class Impacts implements Witness {
   /** Set by a hard blow to the player, taken by the game. */
   blow: Blow | null = null;
   private shedLeft = 0;
-  private rustleLeft = 0;
+  /** Where the last twig snapped, and the way through the boughs to the next one, m. */
+  private readonly twig = { x: 0, z: 0, way: 0 };
   private netLeft = 0;
   private tree = { x: 1e9, z: 1e9, left: 0 };
 
@@ -26,7 +27,6 @@ export class Impacts implements Witness {
 
   update(dt: number): void {
     this.shedLeft -= dt;
-    this.rustleLeft -= dt;
     this.netLeft -= dt;
     this.tree.left -= dt;
   }
@@ -68,9 +68,16 @@ export class Impacts implements Witness {
       this.tree.z = b.z;
       this.tree.left = 1.5;
     }
-    if (this.mine && this.rustleLeft <= 0 && force > 25) {
-      this.audio.play('branches', Math.min(1, 0.2 + force / 450));
-      this.rustleLeft = 0.13;
+    if (this.mine) {
+      const hard = Math.min(1, 0.2 + force / 450);
+      const { twig } = this;
+      this.audio.brush(hard);
+      if (Math.hypot(com.x - twig.x, com.z - twig.z) > twig.way) {
+        if (v > 1) this.audio.play('branches', hard);
+        twig.x = com.x;
+        twig.z = com.z;
+        twig.way = 0.5 + 2.2 * Math.random();
+      }
     }
   }
 

@@ -3,8 +3,13 @@ import { SkierEvents, type Cue } from './events';
 
 export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'wood' | 'person' | 'branches' | 'marker' | 'net' | 'shout' | 'ready' | 'done' | 'lost' | 'stop';
 
-/** Ridge spacing of groomed corduroy, metres. An edge crossing it hums at speed / spacing. */
+/**
+ * Ridge spacing of groomed corduroy, metres. An edge lies across some twenty uneven ridges at once, so crossing them
+ * gives no tone: the hiss of the edge is only rougher around speed / spacing.
+ */
 const CORDUROY = 0.065;
+/** Depth of the edge chatter; the narrow low band of the noise is some twenty times weaker than the noise. */
+const CHATTER = 15;
 
 interface Band {
   filter: BiquadFilterNode;
@@ -37,8 +42,9 @@ export class AudioEngine {
   private glide!: Band;
   private powder!: Band;
   private scrape!: Band;
-  private hum!: { osc: OscillatorNode; gain: GainNode; filter: BiquadFilterNode };
-  private chatter!: { osc: OscillatorNode; depth: GainNode };
+  private ridges!: Band;
+  private needles!: Band;
+  private chatter!: Band;
   private pan!: StereoPannerNode;
   private lift!: { osc: OscillatorNode; gain: GainNode };
   private slide!: Band;
@@ -49,6 +55,8 @@ export class AudioEngine {
   private acc = 0;
   private t = 0;
   private chat = 0;
+  /** How hard boughs brush over the jacket, 0..1; fades when nothing touches them. */
+  private brushed = 0;
   private readonly events = new SkierEvents();
 
   constructor() {
@@ -172,25 +180,11 @@ export class AudioEngine {
     this.powder = this.band('lowpass', 620, 0.7, snow, 0.71);
     this.scrape = this.band('bandpass', 1900, 0.8, trem, 0.94);
 
-    const hf = c.createBiquadFilter();
-    hf.type = 'lowpass';
-    hf.frequency.value = 900;
-    const hg = c.createGain();
-    hg.gain.value = 0;
-    const ho = c.createOscillator();
-    ho.type = 'sawtooth';
-    ho.connect(hf).connect(hg).connect(snow);
-    ho.start();
-    this.hum = { osc: ho, gain: hg, filter: hf };
+    this.ridges = this.band('bandpass', 240, 0.6, snow, 0.67);
+    this.needles = this.band('bandpass', 4600, 0.5, this.world, 0.93);
 
-    // Edge chatter on hard snow: the ski sticks and slips some 15-25 times a second.
-    const co = c.createOscillator();
-    co.type = 'triangle';
-    const cg = c.createGain();
-    cg.gain.value = 0;
-    co.connect(cg).connect(trem.gain);
-    co.start();
-    this.chatter = { osc: co, depth: cg };
+    // Edge chatter on hard snow: the ski sticks and slips some 15-25 times a second, never twice after the same time.
+    this.chatter = this.band('bandpass', 18, 0.8, trem.gain, 0.59);
 
     const lo = c.createOscillator();
     lo.type = 'triangle';
@@ -202,7 +196,7 @@ export class AudioEngine {
     this.lift = { osc: lo, gain: lg };
   }
 
-  private band(type: BiquadFilterType, freq: number, q: number, to: AudioNode, rate: number): Band {
+  private band(type: BiquadFilterType, freq: number, q: number, to: AudioNode | AudioParam, rate: number): Band {
     const c = this.ctx!;
     const src = c.createBufferSource();
     src.buffer = this.noise;
@@ -214,7 +208,9 @@ export class AudioEngine {
     filter.Q.value = q;
     const gain = c.createGain();
     gain.gain.value = 0;
-    src.connect(filter).connect(gain).connect(to);
+    src.connect(filter).connect(gain);
+    if (to instanceof AudioParam) gain.connect(to);
+    else gain.connect(to);
     src.start(0, Math.random() * 3);
     return { filter, gain };
   }
@@ -297,14 +293,17 @@ export class AudioEngine {
     this.set(this.scrape.gain.gain, press * (0.12 * edge * vn + 0.62 * Math.sqrt(skid) * Math.min(1, v / 6)) * (0.35 + 0.65 * groomed));
     this.set(this.scrape.filter.frequency, 800 + 1500 * hard + 1700 * skid + 900 * vn);
     this.set(this.scrape.filter.Q, 0.7 + 1.4 * hard);
-    this.set(this.chatter.osc.frequency, 13 + 11 * Math.min(1, v / 20));
-    this.set(this.chatter.depth.gain, 0.75 * hard * skid);
+    this.set(this.chatter.filter.frequency, 13 + 11 * Math.min(1, v / 20));
+    this.set(this.chatter.gain.gain, CHATTER * hard * skid);
 
-    // Carving across the ridges hums; skidding or running along them does not.
+    // Carving goes across the ridges; skidding smooths them and a straight run follows them.
     const across = groomed * edge * (1 - skid) * Math.min(1, Math.abs(state.lean) * 1.8);
-    this.set(this.hum.osc.frequency, Math.max(20, v / CORDUROY));
-    this.set(this.hum.filter.frequency, 300 + v * 30);
-    this.set(this.hum.gain.gain, press * across * 0.05 * vn);
+    this.set(this.ridges.filter.frequency, Math.max(120, v / CORDUROY));
+    this.set(this.ridges.gain.gain, press * across * 0.09 * vn);
+    // Needles and twigs: uneven like the boughs themselves, louder and brighter the faster they go past.
+    this.brushed *= Math.exp(-passed / 0.12);
+    this.set(this.needles.gain.gain, this.brushed * (0.05 + 0.3 * Math.min(1, v / 8)) * (0.55 + 0.9 * Math.random()), 0.05);
+    this.set(this.needles.filter.frequency, 3000 + 2600 * Math.min(1, v / 10), 0.1);
     this.set(this.pan.pan, Math.max(-0.45, Math.min(0.45, -state.lean * 0.45)));
     this.set(this.lift.gain.gain, 0.09 * (near?.lift ?? 0), 0.3);
   }
@@ -486,6 +485,11 @@ export class AudioEngine {
     o.stop(t + len + 0.02);
   }
 
+  /** Boughs touch the skier in this step, `force` 0..1. */
+  brush(force: number): void {
+    this.brushed = Math.max(this.brushed, force);
+  }
+
   /** `force` 0..1 scales the sounds of contacts. */
   play(name: Sound, force = 1): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
@@ -532,10 +536,8 @@ export class AudioEngine {
         this.burst(300, 0.35 * force, 0.14, 0.7);
         return this.voice(120 + 70 * Math.random(), 0.16 * force, 0.2, 0.05);
       case 'branches':
-        /* Needles brush over the jacket, a twig snaps now and then. */
-        this.burst(4200 + 1500 * Math.random(), 0.3 * force, 0.16, 0.5);
-        if (Math.random() < 0.3 * force) this.burst(2100, 0.4 * force, 0.02, 3);
-        return;
+        /* A twig snaps; the rustle of the needles goes on by itself. */
+        return this.burst(vary(2100, 0.35), vary(0.35, 0.4) * force, 0.02, 3);
       case 'marker':
         this.burst(1150, 0.5 * force, 0.05, 2.2);
         return this.burst(300, 0.3 * force, 0.1, 1.4);
