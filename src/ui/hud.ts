@@ -1,5 +1,6 @@
 import type { RaceCourse, ResortMeta, V3 } from '../core/types';
 import type { GameMode, HudData, LessonView, RaceView, Settings } from '../core/ui';
+import { layout } from './device';
 import { h, ico } from './dom';
 import { formatDelta, formatDistance, formatHeight, formatRemaining, formatSpeed, formatTime, heightFactor, heightUnit, intStr, PAD2, speedFactor, speedUnit } from './format';
 import { translate } from './i18n';
@@ -100,6 +101,7 @@ export class Hud {
   private readonly coach: Shown;
   private readonly coachText = new Cell();
   private readonly lift: Shown;
+  private readonly lifting: Flag;
   private readonly liftName = new Cell();
   private readonly liftLeft = new Cell();
   private readonly liftCar: HTMLElement;
@@ -229,10 +231,11 @@ export class Hud {
       h('div', { class: 'hud-bc' }, this.message.el, this.summary.el, this.coach.el, this.prompt.el, this.lift.el),
       this.count.el,
     );
+    this.lifting = new Flag(this.el, 'lifting');
   }
 
   resize(rem: number): void {
-    this.mini.resize(11 * rem);
+    this.mini.resize((layout(innerWidth, innerHeight) === 'large' ? 11 : 6.5) * rem);
   }
 
   update(d: HudData): void {
@@ -298,12 +301,13 @@ export class Hud {
     if (this.lastSkip !== (d.lift?.skip ?? null)) {
       this.lastSkip = d.lift?.skip ?? null;
       if (this.lastSkip) this.skipText.set(translate(this.lastSkip === 'queue' ? 'skip_queue' : 'skip_lift', t));
-      this.skip.set(this.lastSkip !== null);
     }
+    this.skip.set(this.lastSkip !== null && !d.touch);
     this.prompt.el.classList.toggle('over', lifting);
     this.prompt.el.classList.toggle('urgent', d.lift?.urgent === true);
 
     this.lift.set(lifting);
+    this.lifting.set(lifting);
     if (d.lift) {
       this.liftName.set(d.lift.name || translate('unnamed_lift', t));
       const r = Math.round(d.lift.remaining);

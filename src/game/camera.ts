@@ -21,6 +21,7 @@ class Spring {
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 
 /**
  * Follow camera. The skier's position is taken almost without lag (only its height above the snow is smoothed),
@@ -32,6 +33,8 @@ export class CameraRig {
   orbitYaw = 0;
   orbitPitch = 0;
   shake = true;
+  /** The picture is a small one in somebody's hands: it must not swim, whatever the speed. */
+  small = false;
   /** Direction of the view of a standing skier, for example down the line in front of him; null: along the skis. */
   aim: number | null = null;
   /** Share of the way from the skier to the camera that is free of walls. */
@@ -72,17 +75,22 @@ export class CameraRig {
     return this.mode === 'first' ? 0 : Math.max(0, Math.min(1, this.slow.x));
   }
 
+  /** 0 in pictures that are wider than high, 1 on a phone held upright: there the height gives the view, not the width. */
+  private get upright(): number {
+    return Math.max(0, Math.min(1, (1.15 - this.camera.aspect) / 0.5));
+  }
+
   snap(s: SkierState): void {
     this.yaw = s.speed > 2 ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
     this.yawRate.set(0);
-    this.dist.set(5.2);
+    this.dist.set(mix(5.2, s.speed > 2 ? 6.3 : 4.6, this.upright));
     this.lift.set(s.com.y);
     this.pitch.set(0);
     this.roll.set(0);
     this.side.set(0);
     this.midX.set(0);
     this.midZ.set(0);
-    this.fov.set(60);
+    this.fov.set(mix(60, 73, this.upright));
     this.dodge.set(0);
     this.near.set((this.close = 1));
     this.walk.set(s.mode === 'walk' ? 1 : 0);
@@ -93,6 +101,8 @@ export class CameraRig {
     this.time += dt;
     const c = this.camera;
     const v = s.speed;
+    const tall = this.upright;
+    const calm = this.small || tall > 0.5;
     // Direction of travel decides the view; at walking pace the skis do.
     if (v > 1.5) this.aim = null;
     const travel = v > 1.5 && s.mode !== 'walk' ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
@@ -117,7 +127,8 @@ export class CameraRig {
         this.eye.y + Math.sin(p),
         this.eye.z - Math.cos(yaw) * Math.cos(p),
       );
-      this.apply(c, this.roll.to(s.lean * 0.45, 7, dt), this.fov.to(78 + Math.min(12, v * 0.3), 3, dt));
+      const wide = 78 + Math.min(calm ? 5 : 12, v * 0.3);
+      this.apply(c, this.roll.to(s.lean * (calm ? 0.2 : 0.45), 7, dt), this.fov.to(mix(wide, 90, tall), 3, dt));
       return;
     }
 
@@ -125,22 +136,32 @@ export class CameraRig {
     let dist = 4.6 + Math.min(3.2, v * 0.085);
     let height = 1.45 + Math.min(0.7, v * 0.015);
     let fov = 56 + Math.min(16, v * 0.42);
+    if (tall > 0) {
+      /*
+       * The slope ahead lies above the skier in the picture, so the camera rises and falls back as soon as he runs. While
+       * he stands it stays near: behind him may be the hut of a start.
+       */
+      const off = s.mode === 'lift' ? 0.2 : Math.min(1, v * 0.12);
+      dist = mix(dist, 4.6 + 1.7 * off + Math.min(1.6, v * 0.05), tall);
+      height = mix(height, 1.45 + 0.55 * off + Math.min(0.5, v * 0.012), tall);
+      fov = mix(fov, 72 + Math.min(5, v * 0.15), tall);
+    } else if (this.small) fov = 53 + Math.min(7, v * 0.2);
     /* Close behind a walker, at the height of the eyes. */
     const walk = this.walk.to(s.mode === 'walk' ? 1 : 0, 3, dt);
     if (s.mode === 'walk') {
-      dist = 3.4;
-      fov = 54;
+      dist = mix(3.4, 4.3, tall);
+      fov = mix(54, 68, tall);
     }
     height += (0.85 - height) * walk;
     if (this.mode === 'side') {
       yaw += Math.PI / 2;
-      dist = 5.4;
+      dist = mix(5.4, 6.6, tall);
       height = 0.6;
-      fov = 48;
+      fov = mix(48, 66, tall);
     } else if (this.mode === 'drone') {
       dist = 15 + Math.min(14, v * 0.4);
       height = 9 + v * 0.18;
-      fov = 50;
+      fov = mix(50, 64, tall);
     }
     dist = this.dist.to(dist, 3, dt);
     const down = s.mode === 'crash';
@@ -179,12 +200,12 @@ export class CameraRig {
 
     const ahead = this.mode === 'side' ? 0 : (1.2 + v * 0.1) * (1 - 0.5 * walk);
     this.look.set(x - bx * ahead, y + 0.25 * (1 - walk) - by * ahead, z - bz * ahead);
-    if (this.shake && v > 18 && s.mode === 'ski') {
+    if (this.shake && !calm && v > 18 && s.mode === 'ski') {
       const a = Math.min(1, (v - 18) / 25) * 0.012 * dist * 0.2;
       this.look.y += a * (Math.sin(this.time * 41) + Math.sin(this.time * 67));
       this.look.x += a * Math.sin(this.time * 53);
     }
-    this.apply(c, this.roll.to(this.mode === 'chase' ? s.lean * 0.16 : 0, 4, dt), this.fov.to(fov, 2.5, dt));
+    this.apply(c, this.roll.to(this.mode === 'chase' ? s.lean * (calm ? 0.06 : 0.16) : 0, 4, dt), this.fov.to(fov, 2.5, dt));
   }
 
   /** Picks the view with the fewest branches in front of the skier, near the present one if possible. */

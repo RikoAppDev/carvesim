@@ -115,6 +115,19 @@ Sounds that happen once (landing, a ski set down, bindings, knocks of a fall, li
 
 The title stands in front of a picture (`#backdrop`) until the resort behind it is built. `Game.bring` is the only way to a resort: a start joins the download that is on its way, another resort stops it and keeps what has arrived. Promises of downloads never fail; `files.trouble` tells the menus that the line is gone.
 
+## Fingers
+
+| File | Content |
+|---|---|
+| `src/game/touch.ts` | `TouchState`: what the fingers on the glass mean, without browser. The first finger in the lower part is a stick whose centre follows it, a second one takes over the speed, one in the upper part looks around, one on a button may steer as well. `moves`: which buttons make sense now, at most four. `setOff`: a push at a start first turns the skier into the run. `FirstRide`: the three hints of the first run |
+| `src/ui/touch.ts` | `TouchLayer`: events of the browser, stick, buttons and hints. Moves only `transform` and `opacity`, writes nothing that has not changed |
+| `src/game/input.ts` | keys, gamepad and fingers become one `ControlInput`; the last one used decides which signs are shown |
+| `src/game/camera.ts` | `upright`: how much taller than wide the picture is. It moves the camera closer and opens the lens so that the skier, the slope ahead and the horizon fit |
+| `src/ui/phone.css` | classes on the page: `tall` (a phone upright), `wide` (on its side), `large` (everything else), `coarse` (fingers are the only pointer); `fingers` on the interface while fingers steer. Everything for small screens is here |
+| `src/ui/awake.ts` | keeps the screen on while somebody skis |
+
+The stick answers on a curve: 7 % of the way is dead, half the steering lies at 70 %. The centre stays within one radius of the thumb, so a change of direction works at once however far the thumb has wandered. In the air only a movement away from the middle turns or tucks, so letting the stick go does not spin the skier. A finger that the system takes away counts as lifted. Going to the background, turning the phone while moving, and a lost gamepad pause the game.
+
 ## On foot and back to the run
 
 | File | Content |

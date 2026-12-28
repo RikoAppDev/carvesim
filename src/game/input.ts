@@ -1,5 +1,6 @@
 import type { ControlInput } from '../core/types';
 import { PadState } from './pad';
+import { TouchState } from './touch';
 
 export type Action = 'pause' | 'map' | 'camera' | 'interact' | 'restart' | 'telemetry' | 'feet' | 'way' | 'padlost';
 
@@ -23,9 +24,14 @@ const HOLD = 0.45;
 const NO_PADS: readonly null[] = [];
 const stronger = (a: number, b: number) => (Math.abs(b) > Math.abs(a) ? b : a);
 
-/** Keyboard and gamepad to normalised controls. */
+/** Keyboard, gamepad and fingers to normalised controls. */
 export class Input {
   usingGamepad = false;
+  /** Fingers were used last, so the controls for them are on the picture. */
+  usingTouch = false;
+  readonly touch = new TouchState();
+  /** The skier flies: set before `read`. */
+  air = false;
   private readonly down = new Set<string>();
   private readonly pads = new PadState();
   private steer = 0;
@@ -49,7 +55,7 @@ export class Input {
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     this.down.add(e.code);
-    this.usingGamepad = false;
+    this.usingGamepad = this.usingTouch = false;
     const a = KEYS[e.code];
     if (a) this.onAction(a);
   };
@@ -63,11 +69,13 @@ export class Input {
     this.steer = 0;
     this.feet = 0;
     this.pads.release();
+    this.touch.release();
   };
 
-  /** After a menu: buttons that closed it do nothing until they are let go. */
+  /** After a menu: buttons and fingers that closed it do nothing until they are let go. */
   releasePad(): void {
     this.pads.release();
+    this.touch.release();
     this.feet = 0;
   }
 
@@ -103,18 +111,23 @@ export class Input {
       this.usingGamepad = false;
       this.feet = 0;
       this.onAction('padlost');
-    } else if (pad.active) this.usingGamepad = true;
+    } else if (pad.active) {
+      this.usingGamepad = true;
+      this.usingTouch = false;
+    }
+    const t = this.touch;
+    t.read(dt, this.air);
 
-    /* Both are read in every frame and the stronger one counts, so they can be used in turns or together. */
+    /* All are read in every frame and the stronger one counts, so they can be used in turns or together. */
     const up = this.key('ArrowUp', 'KeyW');
-    out.steer = stronger(this.steer, pad.steer);
-    out.tuck = Math.max(up, pad.tuck);
-    out.brake = Math.max(this.key('ArrowDown', 'KeyS'), pad.brake);
-    out.wedge = Math.max(this.key('ShiftLeft', 'ShiftRight', 'KeyQ'), pad.wedge);
-    out.jump = this.down.has('Space') || pad.jump;
-    out.push = up > 0 || pad.push;
-    out.airYaw = stronger(dir, pad.steer);
-    out.airPitch = stronger(up - this.key('ArrowDown', 'KeyS'), pad.pitch);
+    out.steer = stronger(stronger(this.steer, pad.steer), t.steer);
+    out.tuck = Math.max(up, pad.tuck, t.tuck);
+    out.brake = Math.max(this.key('ArrowDown', 'KeyS'), pad.brake, t.brake);
+    out.wedge = Math.max(this.key('ShiftLeft', 'ShiftRight', 'KeyQ'), pad.wedge, t.wedge);
+    out.jump = this.down.has('Space') || pad.jump || t.jump;
+    out.push = up > 0 || pad.push || t.push;
+    out.airYaw = stronger(stronger(dir, pad.steer), t.airYaw);
+    out.airPitch = stronger(stronger(up - this.key('ArrowDown', 'KeyS'), pad.pitch), t.airPitch);
     out.back = out.brake > 0.5;
     this.feetKey(pad.feet || this.down.has('KeyF'), dt);
   }

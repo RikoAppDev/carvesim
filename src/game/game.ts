@@ -22,14 +22,16 @@ import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
 import { GameUI, LESSONS } from '../ui';
+import { StayAwake } from '../ui/awake';
 import { touchOnly } from '../ui/device';
 import { liftTargets } from '../ui/map';
+import { TouchLayer } from '../ui/touch';
 import { loadResort, resortPath } from '../world/load';
 import { Terrain } from '../world/terrain';
 import { CameraRig } from './camera';
 import { Contact, encounter, type Site } from './contact';
 import { Path, setCourse, type CourseSetup } from './gates';
-import { Haul, RANK } from './haul';
+import { Haul, RANK, weightOf } from './haul';
 import { Input, type Action } from './input';
 import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
@@ -41,6 +43,7 @@ import { Patrol } from './patrol';
 import { Race, startOf } from './race';
 import { findSlope, School } from './school';
 import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
+import { newScene, setOff, touchPrompt, type TouchMove } from './touch';
 import { finishLane, keepRoom, stopBehind, Traffic } from './traffic';
 
 type Phase = 'title' | 'loading' | 'play' | 'paused' | 'results';
@@ -82,6 +85,7 @@ const DEFAULT_SETTINGS: Settings = {
   telemetry: false,
   rules: true,
   lifts: 'hand',
+  hand: 'right',
   reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
@@ -184,6 +188,17 @@ export class Game {
   private pisteTimer = 0;
   private readonly prev: V3 = { x: 0, y: 0, z: 0 };
   private drag: { x: number; y: number } | null = null;
+  private readonly touch: TouchLayer;
+  private readonly scene = newScene();
+  private readonly looked = { x: 0, y: 0 };
+  private readonly awake = new StayAwake();
+  /** What a button asks for in the queue, and for how many seconds. */
+  private wish: 'fast' | 'leave' | null = null;
+  private wishFor = 0;
+  /** Way ahead of a player who waits at a start, for fingers only. */
+  private ahead: number | null = null;
+  /** Lift whose queue is near. */
+  private stationType: LiftType | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -194,6 +209,18 @@ export class Game {
     this.rig = new CameraRig(this.renderer.camera);
     this.impacts = new Impacts(this.renderer, this.audio, true);
     this.input = new Input((a) => this.action(a));
+    this.touch = new TouchLayer(canvas, this.input.touch, {
+      live: () => this.phase === 'play' && !this.ui.menuOpen,
+      act: (m) => this.move(m),
+      pause: () => this.action('pause'),
+      used: (on) => {
+        this.input.usingTouch = on;
+        if (on) this.input.usingGamepad = false;
+        this.rig.small = on;
+        this.ui.touchUsed(on);
+      },
+    });
+    this.ui.host(this.touch);
     this.tracker.onLost = () => {
       if (this.phase === 'play') this.pause();
       this.ui.toast(this.ui.t('tr_err_lost'), 'bad');
@@ -222,6 +249,18 @@ export class Game {
     addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.phase === 'play') this.pause();
+    });
+    /* On a phone a call, a notification or the way to another app takes the glass away from the game. */
+    const away = () => {
+      this.input.clear();
+      if (this.phase === 'play' && this.input.usingTouch && touchOnly()) this.pause();
+    };
+    addEventListener('pagehide', away);
+    addEventListener('blur', away);
+    /* Turning the phone takes both hands: nobody can steer meanwhile. */
+    matchMedia('(orientation: portrait)').addEventListener('change', () => {
+      this.input.touch.release();
+      if (this.phase === 'play' && this.input.usingTouch && !this.ride && this.sim && this.sim.state.speed > 1) this.pause();
     });
     this.bindPointer();
     this.resize();
@@ -530,6 +569,7 @@ export class Game {
     void this.audio.resume();
     this.phase = 'play';
     this.ui.enterGame(req.mode);
+    if (touchOnly()) this.touch.show(true);
     // After a reload the camera stays off until the player turns it on.
     if (this.ui.settings.control === 'camera' && (this.tracker.status === 'off' || this.tracker.status === 'error' || !this.tracker.calibrated)) this.ui.toast(this.ui.t('tr_not_ready'), 'bad');
   }
@@ -581,7 +621,7 @@ export class Game {
     this.me?.reset();
     this.line = p.line;
     this.held = true;
-    this.rig.aim = p.aim;
+    this.rig.aim = this.ahead = p.aim;
     this.rig.snap(sim.state);
     this.resetRun();
   }
@@ -589,13 +629,13 @@ export class Game {
   private onFoot(): OnFoot {
     const w = this.world!;
     const foot = new OnFoot(this.site(), w.resort.meta, this.sim!, {
-      t: (k) => this.ui.t(k),
+      t: (k) => this.ui.t(k === 'foot_steep' && this.input.usingTouch ? 'foot_steep_touch' : k),
       toast: (text, tone) => this.ui.toast(text, tone),
       curtain: (a, text) => this.ui.curtain(a, text),
       place: (p) => this.place(p),
       ready: (aim) => {
         this.held = true;
-        this.rig.aim = aim;
+        this.rig.aim = this.ahead = aim;
         this.showWay = 0;
         this.resetRun();
       },
@@ -750,6 +790,7 @@ export class Game {
     this.renderer.render();
     if (this.unveil > 0 && this.phase === 'title' && --this.unveil === 0) this.ui.backdrop(false);
     if (this.phase === 'play' || this.phase === 'results') this.updateHud(dt);
+    this.awake.want(this.phase === 'play' && this.input.usingTouch);
     this.updateTracker();
   }
 
@@ -782,6 +823,7 @@ export class Game {
     if (this.ride) {
       this.rideStep(dt);
     } else {
+      this.input.air = s.mode === 'air';
       this.input.read(dt, c);
       if (this.letGo > 0) {
         this.letGo = c.push || c.tuck > 0.3 ? this.letGo - dt : 0;
@@ -803,6 +845,7 @@ export class Game {
           c.push = true;
         }
       }
+      if (this.ahead !== null && this.input.usingTouch && (s.speed > 4 || down || this.foot?.active || setOff(c, s.heading, this.ahead))) this.ahead = null;
       this.patrol?.hold(c);
       if (this.race && this.race.phase !== 'countdown' && this.race.phase !== 'running') {
         // Whoever does nothing behind the finish line stops there.
@@ -966,6 +1009,7 @@ export class Game {
     const s = this.sim!.state;
     const c = this.control;
     const { settings } = this.ui;
+    this.input.air = false;
     this.input.read(dt, c);
     const p = this.tracker.pose;
     const camera = this.byCamera && p.confidence > 0.25;
@@ -976,6 +1020,12 @@ export class Game {
     i.right = c.steer > 0.5 && this.steered <= 0.5;
     this.steered = c.steer;
     i.out = c.brake > 0.5;
+    if (this.wishFor > 0) {
+      this.wishFor -= dt;
+      if (this.wish === 'leave') i.out = true;
+      else i.left = !i.right;
+      if (this.wish === 'fast') this.wishFor = 0;
+    }
     // In front of the camera the player stands up from a crouch; the queue moves by itself.
     this.crouch = camera ? Math.max(p.flexion, this.crouch - 0.12 * dt) : 0;
     if (this.crouch - p.flexion > 0.22) i.go = true;
@@ -1085,10 +1135,12 @@ export class Game {
     if (!cue) return null;
     if (this.ui.settings.lifts === 'auto' && cue !== 'stopped') return null;
     const body = this.byCamera ? CAMERA_CUE[cue] : undefined;
+    if (body) return this.ui.t(`cue_${body}_camera`);
+    // What has a button needs no words.
+    if (this.input.usingTouch) for (const key of [`cue_${cue}_${type}_touch`, `cue_${cue}_touch`]) if (this.ui.t(key) !== key) return this.ui.t(key);
     const own = `cue_${cue}_${type}`;
-    let text = this.ui.t(body ? `cue_${body}_camera` : own);
-    if (text === own) text = this.ui.t(`cue_${cue}`);
-    return text;
+    const text = this.ui.t(own);
+    return text === own ? this.ui.t(`cue_${cue}`) : text;
   }
 
   /** The body controls the skier: camera chosen, running and calibrated. An uncalibrated pose would hold the skis straight against the keys. */
@@ -1197,7 +1249,12 @@ export class Game {
       this.titleCamera(cam, w);
       return;
     }
-    if (!this.drag) {
+    const fingers = this.input.touch;
+    if (fingers.looking) {
+      fingers.look(this.looked);
+      this.turnView(this.looked.x * 1.3, this.looked.y * 1.3);
+    }
+    if (!this.drag && !fingers.looking) {
       const k = Math.exp(-dt * 1.6);
       if (this.ride && this.ride.aside !== null && (this.rig.mode === 'chase' || this.rig.mode === 'first')) {
         // In front of the eyes of the player himself: a look over the shoulder.
@@ -1261,6 +1318,9 @@ export class Game {
     if (this.ride) h.prompt = this.liftPrompt(this.ride.cue, this.ride.lift.type);
     h.pad = this.input.usingGamepad;
     if (h.pad && h.prompt) h.prompt = padPrompt(h.prompt);
+    h.touch = this.input.usingTouch;
+    if (h.touch) this.fingers(dt, h, s, w);
+    else this.touch.show(false);
     h.guide = this.foot?.guide?.way.pts ?? (this.line.length ? this.line : null);
     h.race = this.race?.view ?? null;
     h.lesson = this.school?.view ?? null;
@@ -1285,6 +1345,37 @@ export class Game {
     this.rivals.forEach((r) => put(r.sim.state));
     h.othersCount = n;
     this.ui.updateHud(h);
+  }
+
+  /** What the player can do here gets a button; the hints then need no keys. */
+  private fingers(dt: number, h: HudData, s: SkierState, w: World): void {
+    const c = this.scene;
+    const { ride, foot } = this;
+    c.game = this.mode;
+    c.mode = s.mode;
+    c.speed = s.speed;
+    c.still = s.speed < 0.4 && s.mode !== 'crash' && s.mode !== 'air' ? c.still + dt : 0;
+    c.slow = s.speed < 6 && s.mode === 'ski' ? c.slow + dt : 0;
+    c.risen = s.mode === 'crash' ? 0 : c.risen + dt;
+    c.riding = ride !== null;
+    c.cue = ride?.cue ?? null;
+    c.canSkip = ride?.canSkip ?? false;
+    c.auto = this.ui.settings.lifts === 'auto' || this.mode === 'school';
+    c.foot = foot?.doing ?? 'skis';
+    c.plough = this.school !== null && this.school.view.index < 4;
+    c.waiting = this.race?.phase === 'countdown' || (this.patrol?.prompt ?? null) !== null;
+    let type: LiftType | null = ride?.lift.type ?? null;
+    if (this.pisteTimer === 0.4) {
+      const near = !ride && this.mode !== 'race' && s.speed < 6 ? w.lifts.nearest(s.com.x, s.com.z) : null;
+      c.station = near !== null;
+      c.off = this.mode !== 'race' && w.terrain.pisteDistance(s.com.x, s.com.z) < -1;
+      this.stationType = near ? w.resort.meta.lifts[near.index].type : null;
+      /* The buttons say what the keys in these hints do. */
+      if (h.prompt?.includes('[E]') || h.prompt?.includes('F]')) h.prompt = foot?.doing === 'far' || foot?.doing === 'led' ? `[W] ${this.ui.t('foot_self')}` : null;
+    }
+    type ??= this.stationType;
+    if (h.prompt) h.prompt = touchPrompt(h.prompt);
+    this.touch.update(dt, c, c.cue, type);
   }
 
   private nearLine(x: number, z: number): boolean {
@@ -1385,6 +1476,19 @@ export class Game {
     }
   }
 
+  /** A button on the picture. */
+  private move(m: TouchMove): void {
+    if (this.phase !== 'play') return;
+    this.audio.play('click');
+    if (m === 'board') this.interact();
+    else if (m === 'skipqueue' || m === 'skipride') this.skipLift();
+    else if (m === 'fast' || m === 'leave') {
+      this.wish = m;
+      this.wishFor = 0.7;
+    } else if (m === 'feetoff' || m === 'feeton' || m === 'lapse') this.action('feet');
+    else if (m === 'way' || m === 'map' || m === 'camera' || m === 'restart') this.action(m);
+  }
+
   private pause(): void {
     this.phase = 'paused';
     this.input.clear();
@@ -1435,6 +1539,7 @@ export class Game {
       onSkipLift: () => this.skipLift(),
       onTakenDown: () => this.takeDown(),
       onBrowse: (id) => this.browse(id),
+      weight: (id) => (this.world?.resort.meta.id === id ? 0 : weightOf(id, this.crowd !== null)),
       onRetry: () => {
         if (files.trouble === 'gone') location.reload();
         else files.retry();
@@ -1455,17 +1560,22 @@ export class Game {
     if (this.ui.mapOpen) this.ui.toggleMap();
   }
 
+  private turnView(x: number, y: number): void {
+    this.rig.orbitYaw += x * 0.005;
+    this.rig.orbitPitch = Math.max(-0.9, Math.min(0.7, this.rig.orbitPitch - y * 0.004));
+  }
+
+  /** The mouse turns the view; fingers have their own way to do it. */
   private bindPointer(): void {
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => {
-      if (this.phase !== 'play') return;
+      if (this.phase !== 'play' || e.pointerType !== 'mouse') return;
       this.drag = { x: e.clientX, y: e.clientY };
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener('pointermove', (e) => {
-      if (!this.drag) return;
-      this.rig.orbitYaw += (e.clientX - this.drag.x) * 0.005;
-      this.rig.orbitPitch = Math.max(-0.9, Math.min(0.7, this.rig.orbitPitch - (e.clientY - this.drag.y) * 0.004));
+      if (!this.drag || e.pointerType !== 'mouse') return;
+      this.turnView(e.clientX - this.drag.x, e.clientY - this.drag.y);
       this.drag.x = e.clientX;
       this.drag.y = e.clientY;
     });

@@ -16,7 +16,7 @@ pnpm build
 pnpm preview
 ```
 
-For development use `pnpm dev`. On a Mac you can double-click `Hraj.command` after `pnpm install`. A browser with WebGL2 is enough; it runs best in Chrome.
+For development use `pnpm dev`. On a Mac you can double-click `Hraj.command` after `pnpm install`. A browser with WebGL2 is enough; on a computer it runs best in Chrome. Phones and tablets have [touch controls](#touch).
 
 ## What is in it
 
@@ -43,9 +43,24 @@ Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Ross
 | Walk back to the run | hold F | hold B |
 | Map, view, restart, pause | M, C, R, Esc | View, Y, hold RB, Menu |
 
+### Touch
+
+One thumb is enough with the phone upright. On its side the second thumb can take over the speed.
+
+| Action | Fingers |
+|---|---|
+| Turn | put a thumb anywhere in the lower part of the picture and slide it sideways; lift it and the skis run straight |
+| Push off, then tuck; move up in a queue, get off a lift | slide up |
+| Brake; all the way down: stop across the slope | slide down |
+| Jump | hold and release the jump button, sliding on it steers |
+| Look around | drag in the upper part of the picture |
+| Lift, skis on and off, way to the run, wedge, map, view, restart | buttons that appear when they are of use |
+
+A laptop with a touch screen shows these controls from the first touch in the game until the next key. So far they were tested with simulated fingers in Chromium, in WebKit and in Safari of the iPhone simulator, not yet on real phones.
+
 ### Skiing with a webcam
 
-Turn on camera control in the settings, stand about two metres away and hold still for a moment. Leaning turns, squatting lowers the stance, a wide stance makes a snowplough, a jump is a jump. The picture is processed only on your computer and never sent anywhere.
+On a computer, turn on camera control in the settings, stand about two metres away and hold still for a moment. Leaning turns, squatting lowers the stance, a wide stance makes a snowplough, a jump is a jump. The picture is processed only on your computer and never sent anywhere.
 
 ## How it works
 

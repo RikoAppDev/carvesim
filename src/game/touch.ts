@@ -1,0 +1,445 @@
+import type { ControlInput, SkierState } from '../core/types';
+import type { GameMode } from '../core/ui';
+import type { LiftCue } from '../lifts';
+
+/** What a button does for as long as a finger is on it. */
+export type TouchHold = 'jump' | 'wedge' | 'go';
+/**
+ * stick: steers, brakes and pushes. speed: a second thumb below, only brakes and pushes. look: turns the view.
+ * hold: on a button; as long as no other finger steers it does that too, so that one thumb can jump out of a turn.
+ */
+export type TouchRole = 'none' | 'stick' | 'speed' | 'look' | 'hold';
+
+interface Finger {
+  id: number;
+  role: TouchRole;
+  hold: TouchHold | null;
+  x: number;
+  y: number;
+  /** Centre of its stick. */
+  cx: number;
+  cy: number;
+  /** `read` has seen it. */
+  seen: boolean;
+}
+
+/** Fingers that count at the same time. */
+const MOST = 5;
+/** Way of the thumb to full deflection: a share of the shorter side of the picture, within what a thumb reaches without moving the hand, CSS px. */
+const REACH = 0.165;
+const REACH_MIN = 54;
+const REACH_MAX = 78;
+/** Deflection in a corner of the picture, where there is less room than that. */
+const REACH_CORNER = 26;
+/** Share of the height above which a finger looks around instead of steering. */
+const LOOK = 0.4;
+/** Trembling of a resting thumb, as a share of the reach. */
+const DEAD = 0.07;
+/** Share of the steering that grows evenly; the rest grows with the third power, so that small angles are fine and full ones close. */
+const EVEN = 0.5;
+/** A thumb moves on an arc: the further it is to the side, the more it has to go up or down before that counts. */
+const CROSS = 0.2;
+const CROSS_SIDE = 0.3;
+const CROSS_FULL = 0.96;
+/** Way of the thumb in the air before the body turns with it. */
+const SPIN = 0.35;
+/** Seconds after the jump for which the thumb still gives a spin to the take-off. */
+const TAKE_OFF = 0.3;
+
+const sat = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+/** Steering for a deflection of -1..1 to the side. */
+export function bend(d: number): number {
+  const u = sat((Math.abs(d) - DEAD) / (1 - DEAD));
+  return Math.sign(d) * u * (EVEN + (1 - EVEN) * u * u);
+}
+
+/** Braking or pushing for a deflection of 0..1 up or down while the thumb is `side` (0..1) off the middle. */
+export function pull(d: number, side: number): number {
+  const from = CROSS + CROSS_SIDE * Math.min(1, side);
+  return sat((d - from) / (CROSS_FULL - from));
+}
+
+/** Where a thumb is taken to start from: it may come back to the middle without that being a wish. */
+const back = (from: number, d: number) => (from > 0 ? Math.max(0, Math.min(from, d)) : Math.min(0, Math.max(from, d)));
+const spin = (d: number) => Math.sign(d) * sat((Math.abs(d) - SPIN) / (1 - SPIN));
+
+/** Fingers on the picture as controls. Knows nothing of the page, so it can be tested without one. */
+export class TouchState {
+  steer = 0;
+  tuck = 0;
+  brake = 0;
+  wedge = 0;
+  jump = false;
+  push = false;
+  airYaw = 0;
+  airPitch = 0;
+  /** The view is held by a finger. */
+  looking = false;
+
+  /** The stick as it is drawn: its centre and the thumb, CSS px. */
+  shown = false;
+  cx = 0;
+  cy = 0;
+  x = 0;
+  y = 0;
+  reach = 64;
+
+  private readonly fingers: Finger[] = Array.from({ length: MOST }, () => ({ id: -1, role: 'none', hold: null, x: 0, y: 0, cx: 0, cy: 0, seen: false }));
+  private w = 390;
+  private h = 844;
+  /** Way of the looking finger since `look` was asked, CSS px. */
+  private lookX = 0;
+  private lookY = 0;
+  /** A button that was let go before `read` saw it still counts once. */
+  private lateJump = false;
+  private lateGo = false;
+  /** Seconds since the jump button was let go. */
+  private jumped = 9;
+  private flying = false;
+  private fromX = 0;
+  private fromY = 0;
+
+  /** Size of the picture, CSS px. */
+  size(w: number, h: number): void {
+    this.w = w;
+    this.h = h;
+    this.reach = Math.max(REACH_MIN, Math.min(REACH_MAX, REACH * Math.min(w, h)));
+  }
+
+  /** Number of fingers that count. */
+  get count(): number {
+    let n = 0;
+    for (const f of this.fingers) if (f.role !== 'none') n++;
+    return n;
+  }
+
+  /** A finger touches the picture, or the button that does `hold`. */
+  down(id: number, x: number, y: number, hold: TouchHold | null = null): TouchRole {
+    // The same finger again: its end was lost.
+    this.up(id);
+    const f = this.fingers.find((o) => o.role === 'none');
+    if (!f) return 'none';
+    let role: TouchRole = 'hold';
+    if (!hold) {
+      if (y < this.h * LOOK) role = this.has('look') ? 'none' : 'look';
+      else role = this.has('stick') ? (this.has('speed') ? 'none' : 'speed') : 'stick';
+      if (role === 'none') return role;
+    }
+    f.id = id;
+    f.role = role;
+    f.hold = hold;
+    f.x = f.cx = x;
+    f.y = f.cy = y;
+    f.seen = false;
+    return role;
+  }
+
+  move(id: number, x: number, y: number): void {
+    const f = this.find(id);
+    if (!f) return;
+    if (f.role === 'look') {
+      this.lookX += x - f.x;
+      this.lookY += y - f.y;
+    }
+    f.x = x;
+    f.y = y;
+    /* The centre follows on each axis, so that turning back answers at once however far the thumb has wandered. */
+    const r = this.reach;
+    f.cx = Math.max(x - r, Math.min(x + r, f.cx));
+    f.cy = Math.max(y - r, Math.min(y + r, f.cy));
+  }
+
+  /** The finger is gone. A cancelled one does nothing any more, not even what its button had begun. */
+  up(id: number, cancelled = false): void {
+    const f = this.find(id);
+    if (!f) return;
+    const was = f.role;
+    if (f.hold === 'jump' && !cancelled) {
+      this.jumped = 0;
+      this.lateJump ||= !f.seen;
+    }
+    if (f.hold === 'go' && !cancelled) this.lateGo ||= !f.seen;
+    f.id = -1;
+    f.role = 'none';
+    f.hold = null;
+    if (was !== 'stick') return;
+    /* The other thumb takes over from where it is, without a jerk. */
+    for (const o of this.fingers) {
+      if (o.role !== 'speed') continue;
+      o.role = 'stick';
+      o.cx = o.x;
+    }
+  }
+
+  /** No finger counts any more: a menu, the page in the background, the device turned round. */
+  release(): void {
+    for (const f of this.fingers) {
+      f.id = -1;
+      f.role = 'none';
+      f.hold = null;
+    }
+    this.steer = this.tuck = this.brake = this.wedge = this.airYaw = this.airPitch = 0;
+    this.jump = this.push = this.looking = this.shown = this.lateJump = this.lateGo = this.flying = false;
+    this.lookX = this.lookY = 0;
+    this.jumped = 9;
+  }
+
+  /** Way of the looking finger since the last call. */
+  look(out: { x: number; y: number }): void {
+    out.x = this.lookX;
+    out.y = this.lookY;
+    this.lookX = this.lookY = 0;
+  }
+
+  /** Works out the controls of one frame. `air`: the skier flies. */
+  read(dt: number, air: boolean): void {
+    let hand: Finger | null = null;
+    let speed: Finger | null = null;
+    let jump = this.lateJump;
+    let go = this.lateGo;
+    let wedge = false;
+    this.lateJump = this.lateGo = this.looking = false;
+    for (const f of this.fingers) {
+      if (f.role === 'none') continue;
+      f.seen = true;
+      if (f.role === 'stick' || (f.role === 'hold' && !hand)) hand = f;
+      else if (f.role === 'speed') speed = f;
+      else if (f.role === 'look') this.looking = true;
+      jump ||= f.hold === 'jump';
+      go ||= f.hold === 'go';
+      wedge ||= f.hold === 'wedge';
+    }
+    this.jumped = jump ? 0 : this.jumped + dt;
+
+    let dx = 0;
+    let dy = 0;
+    if (hand) {
+      dx = this.share(hand.x - hand.cx, hand.x >= hand.cx ? this.w - hand.cx : hand.cx);
+      if (hand.role === 'stick') dy = this.share(hand.y - hand.cy, hand.y >= hand.cy ? this.h - hand.cy : hand.cy);
+      this.cx = hand.cx;
+      this.cy = hand.cy;
+      this.x = hand.x;
+      this.y = hand.y;
+    }
+    this.shown = hand !== null && hand.role === 'stick';
+    const side = Math.abs(dx);
+    let down = pull(dy, side);
+    let up = pull(-dy, side);
+    if (speed) {
+      const d = this.share(speed.y - speed.cy, speed.y >= speed.cy ? this.h - speed.cy : speed.cy);
+      down = Math.max(down, pull(d, 0));
+      up = Math.max(up, pull(-d, 0));
+    }
+    this.steer = bend(dx);
+    this.brake = down;
+    this.tuck = Math.max(up, go ? 1 : 0);
+    this.push = this.tuck > 0.2;
+    this.wedge = wedge ? 1 : 0;
+    this.jump = jump;
+
+    /*
+     * A turn or a tuck that is held over a crest is no wish to spin, nor is letting it go up there. In the air only what
+     * the thumb does away from the middle counts, and at the take-off only after a jump that was meant.
+     */
+    if (!air || !hand) {
+      this.flying = false;
+      this.airYaw = this.jumped < TAKE_OFF ? spin(dx) : 0;
+      this.airPitch = 0;
+      return;
+    }
+    if (!this.flying) {
+      this.flying = true;
+      this.fromX = this.jumped < TAKE_OFF ? 0 : dx;
+      this.fromY = dy;
+    }
+    this.fromX = back(this.fromX, dx);
+    this.fromY = back(this.fromY, dy);
+    this.airYaw = spin(dx - this.fromX);
+    this.airPitch = spin(this.fromY - dy);
+  }
+
+  /** Deflection as a share of the reach, or of the room up to the edge of the picture when that is less. */
+  private share(d: number, room: number): number {
+    return Math.max(-1, Math.min(1, d / Math.max(REACH_CORNER, Math.min(this.reach, room - 6))));
+  }
+
+  private has(role: TouchRole): boolean {
+    for (const f of this.fingers) if (f.role === role) return true;
+    return false;
+  }
+
+  private find(id: number): Finger | null {
+    for (const f of this.fingers) if (f.role !== 'none' && f.id === id) return f;
+    return null;
+  }
+}
+
+/** Angle to the way ahead at which the skier has turned towards it, and from which he pushes, rad. */
+const TOWARDS = 0.2;
+const PUSHES = 0.8;
+
+/**
+ * Who waits at a start stands across the hill and looks down the run. A thumb that goes up means what he sees, not where
+ * his ski tips point, so he steps round first. Returns true when the skis point there or the thumb steers itself.
+ */
+export function setOff(c: ControlInput, heading: number, aim: number): boolean {
+  if (Math.abs(c.steer) > 0.3) return true;
+  const off = Math.atan2(Math.sin(aim - heading), Math.cos(aim - heading));
+  if (Math.abs(off) < TOWARDS) return true;
+  if (!c.push && c.tuck === 0) return false;
+  c.steer = Math.max(-1, Math.min(1, off / 0.4));
+  if (Math.abs(off) > PUSHES) {
+    c.push = false;
+    c.tuck = 0;
+  }
+  return false;
+}
+
+/* ---------------------------------------------------------------- what else can be done here */
+
+/** Everything besides steering, jumping and the pause. It has a button only while it makes sense. */
+export type TouchMove = 'go' | 'off' | 'fast' | 'leave' | 'skipqueue' | 'skipride' | 'board' | 'feetoff' | 'feeton' | 'way' | 'lapse' | 'wedge' | 'map' | 'camera' | 'restart';
+
+/** What the player can see around him; one object that is filled again and again. */
+export interface TouchScene {
+  game: GameMode;
+  mode: SkierState['mode'];
+  speed: number;
+  /** Seconds for which he has been standing, has been slow, and has been on his skis since the last fall. */
+  still: number;
+  slow: number;
+  risen: number;
+  /** On a lift or in its queue. */
+  riding: boolean;
+  cue: LiftCue | null;
+  canSkip: boolean;
+  /** The lift does everything on its own. */
+  auto: boolean;
+  /** A lift can be boarded here. */
+  station: boolean;
+  /** skis: on; busy: changing them or looking for the way; walk: on foot; led: walks back to the run on his own; far: the same with a long way to go. */
+  foot: 'skis' | 'busy' | 'walk' | 'led' | 'far';
+  /** Away from the run. */
+  off: boolean;
+  /** The lesson asks for the plough. */
+  plough: boolean;
+  /** Before the start signal of a race. */
+  waiting: boolean;
+  /** The very first ride: one thing after the other. */
+  fresh: boolean;
+}
+
+export const newScene = (): TouchScene => ({
+  game: 'free', mode: 'idle', speed: 0, still: 0, slow: 0, risen: 99, riding: false, cue: null, canSkip: false, auto: false, station: false, foot: 'skis', off: false,
+  plough: false, waiting: false, fresh: false,
+});
+
+/** Buttons at the same time; more nobody can read while skiing. */
+export const MOVES = 4;
+
+/** Fills `out` with what can be done now, the most important first. */
+export function moves(s: TouchScene, out: TouchMove[]): void {
+  out.length = 0;
+  const add = (m: TouchMove, when = true) => {
+    if (when && out.length < MOVES) out.push(m);
+  };
+  if (s.riding) {
+    const c = s.cue;
+    const queue = c === 'queue' || c === 'fast';
+    add('go', !s.auto && (queue || c === 'gate'));
+    add('off', !s.auto && (c === 'ready' || c === 'early' || c === 'drag' || c === 'now' || c === 'letgo' || c === 'doors'));
+    add('fast', c === 'fast');
+    add(c === null || c === 'bar' ? 'skipride' : 'skipqueue', s.canSkip && (queue || c === 'gate' || c === 'line' || c === null || c === 'bar'));
+    add('leave', queue);
+    return;
+  }
+  if (s.foot !== 'skis') {
+    if (s.foot === 'busy') return;
+    add('lapse', s.foot === 'far');
+    if (s.foot !== 'walk') return;
+    add('feeton');
+    add('way', s.off);
+    add('map', s.game === 'free' && s.still > 0.8);
+    return;
+  }
+  if (s.mode === 'crash') {
+    add('way', s.off && s.speed < 1 && s.game !== 'race');
+    return;
+  }
+  const rest = s.still > 0.8;
+  add('board', s.station && s.speed < 6 && s.game !== 'race');
+  add('way', s.off && s.speed < 2.5 && s.game !== 'race');
+  add('wedge', s.plough || (s.slow > 1.2 && !rest && s.speed > 0.6 && s.game !== 'race'));
+  if (!rest || s.waiting || s.fresh) return;
+  add('restart', s.game === 'race' || s.risen < 12);
+  add('feetoff', s.game !== 'race');
+  add('map', s.game === 'free');
+  add('camera');
+}
+
+/* ---------------------------------------------------------------- the first ride */
+
+export type TouchHint = 'go' | 'turn' | 'stop';
+export const HINTS: readonly TouchHint[] = ['go', 'turn', 'stop'];
+
+/** Seconds of skiing before the hint how to brake, for which it stays, and after which it comes again. */
+const BRAKE_AFTER = 5;
+const BRAKE_FOR = 7;
+const BRAKE_AGAIN = 30;
+
+/** Shows each basic movement until the player has done it; whoever finds it out alone never sees it. */
+export class FirstRide {
+  /** The movement to show now. */
+  hint: TouchHint | null = null;
+  private left = 0;
+  private right = 0;
+  private fast = 0;
+  private wait = 0;
+  /** Seconds since the last hint but the braking was learned. */
+  private late = 0;
+
+  constructor(readonly done: Record<TouchHint, boolean> = { go: false, turn: false, stop: false }) {}
+
+  get over(): boolean {
+    return this.done.go && this.done.turn && this.done.stop;
+  }
+
+  /** `free`: the skier is on his skis and nothing else asks for attention. Returns true when a movement was learned. */
+  update(dt: number, free: boolean, speed: number, t: { steer: number; push: boolean; brake: number }): boolean {
+    if (this.over) {
+      this.hint = null;
+      return false;
+    }
+    const d = this.done;
+    const before = Number(d.go) + Number(d.turn) + Number(d.stop);
+    if (free) {
+      if (t.push && speed > 1.2) d.go = true;
+      if (speed > 1.5) {
+        if (t.steer < -0.2) this.left += dt;
+        if (t.steer > 0.2) this.right += dt;
+      }
+      if (this.left > 0.35 && this.right > 0.35) d.turn = true;
+      this.fast = t.brake > 0.4 ? this.fast : speed;
+      if (t.brake > 0.4 && speed < Math.max(1, this.fast * 0.6) && this.fast > 2.5) d.stop = true;
+      /* Whoever rolls off a steep start without pushing does not need to be told how. */
+      if (speed > 6) d.go = true;
+    }
+    const learned = Number(d.go) + Number(d.turn) + Number(d.stop) > before;
+    this.wait = learned ? 1.2 : Math.max(0, this.wait - dt);
+    /* Nobody has to brake to get down a run, so that hint comes for a while and again later. */
+    if (d.go && d.turn && free) this.late += dt;
+    const stop = speed > 3 && this.late > BRAKE_AFTER && (this.late - BRAKE_AFTER) % BRAKE_AGAIN < BRAKE_FOR;
+    const next = !d.go ? (speed < 4 ? 'go' : null) : !d.turn ? (speed > 1.5 ? 'turn' : null) : stop ? 'stop' : null;
+    this.hint = free && this.wait === 0 ? next : null;
+    return learned;
+  }
+}
+
+/** Shows the way of the thumb instead of the key in a hint: "[W] move up" becomes "[↑] move up". */
+export function touchPrompt(text: string): string {
+  return text.replace(/\[([^\]]+)\]/g, (all, k: string) => {
+    const way = ({ W: '↑', A: '←', D: '→', S: '↓' } as Record<string, string>)[k];
+    return way ? `[${way}]` : all;
+  });
+}

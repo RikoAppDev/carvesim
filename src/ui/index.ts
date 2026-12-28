@@ -1,10 +1,12 @@
 import './style.css';
+import './phone.css';
 import type { RaceCourse } from '../core/types';
 import type { Trouble } from '../core/download';
 import { RESORTS } from '../core/files';
 import type { GameMode, HudData, HurtReport, LoadView, ResultRow, Settings, TrackerView, UIHandlers, UIResorts } from '../core/ui';
 import type { Entry } from '../game/conduct';
 import { dayOverScreen, hurtScreen } from './conduct-screens';
+import { layout, touchOnly } from './device';
 import { h, ico } from './dom';
 import { translate } from './i18n';
 import { Hud } from './hud';
@@ -31,6 +33,7 @@ import {
   type Screen,
   type ScreenName,
 } from './screens';
+import type { TouchLayer } from './touch';
 
 export { formatTime } from './format';
 export { CONDITIONS, FAULTS, LESSONS, ZONES, type FaultId, type InstrumentId, type L10n, type Lesson, type LessonCondition, type LessonStep } from './lessons';
@@ -73,6 +76,7 @@ export class GameUI implements App {
   private hurt: HurtReport = { kind: 'tree', speed: 0 };
   private rem = 16;
   private lastHud: HudData | null = null;
+  private touch: TouchLayer | null = null;
   private lifting = false;
 
   /** The picture of the page in front of the 3D scene. */
@@ -119,6 +123,19 @@ export class GameUI implements App {
   }
 
   /* ---------------------------------------------------------- public API */
+
+  /** Takes the controls for fingers onto the picture, below the menus. */
+  host(touch: TouchLayer): void {
+    this.touch = touch;
+    this.hudSlot.after(touch.el);
+    this.applySettings();
+  }
+
+  /** Fingers have begun or stopped to steer. */
+  touchUsed(on: boolean): void {
+    this.ui.classList.toggle('fingers', on);
+    this.hud?.resize(this.rem);
+  }
 
   t(key: string): string {
     return translate(key, this.settings.language);
@@ -433,6 +450,7 @@ export class GameUI implements App {
   }
 
   private readonly onKey = (e: KeyboardEvent): void => {
+    if (touchOnly()) this.ui.classList.add('pad');
     if (!this.stack.length) {
       if (this.lifting && e.key === 'Enter' && !e.repeat) {
         e.preventDefault();
@@ -449,8 +467,20 @@ export class GameUI implements App {
   };
 
   private scale(): void {
-    // one unit for everything: 16 px at 1440 x 900, never below readable size
-    this.rem = Math.max(14.5, Math.min(38, 16 * Math.min(innerWidth / 1440, innerHeight / 860)));
+    const w = innerWidth;
+    const hh = innerHeight;
+    const root = document.documentElement;
+    const shape = layout(w, hh);
+    root.classList.toggle('tall', shape === 'tall');
+    root.classList.toggle('wide', shape === 'wide');
+    root.classList.toggle('large', shape === 'large');
+    root.classList.toggle('coarse', touchOnly());
+    // one unit for everything: 16 px at 1440 x 900, never below readable size; phones and tablets are held closer
+    this.rem =
+      shape === 'tall' ? Math.max(14.5, Math.min(18, (16 * w) / 390))
+      : shape === 'wide' ? Math.max(14.5, Math.min(18, (15.5 * hh) / 390))
+      : touchOnly() ? Math.max(16, Math.min(22, (17 * Math.min(w, hh)) / 800))
+      : Math.max(14.5, Math.min(38, 16 * Math.min(w / 1440, hh / 860)));
     document.documentElement.style.fontSize = `${this.rem}px`;
     this.hud?.resize(this.rem);
   }
@@ -458,6 +488,8 @@ export class GameUI implements App {
   private applySettings(): void {
     document.documentElement.lang = this.settings.language;
     this.ui.classList.toggle('calm', this.settings.reducedMotion);
+    this.ui.classList.toggle('left-hand', this.settings.hand === 'left');
+    this.touch?.words(this.settings.language);
   }
 }
 

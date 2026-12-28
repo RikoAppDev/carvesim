@@ -1,0 +1,415 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ControlInput } from '../src/core/types';
+import { Input } from '../src/game/input';
+import { bend, FirstRide, MOVES, moves, newScene, pull, setOff, type TouchMove, touchPrompt, type TouchScene, TouchState } from '../src/game/touch';
+
+const DT = 1 / 60;
+const W = 390;
+const H = 844;
+
+const state = (w = W, h = H) => {
+  const t = new TouchState();
+  t.size(w, h);
+  return t;
+};
+
+describe('bend', () => {
+  it('lets a resting thumb tremble', () => {
+    expect(bend(0.06)).toBeCloseTo(0, 10);
+    expect(bend(-0.06)).toBeCloseTo(0, 10);
+  });
+
+  it('grows without a step, fine in the middle and close at the end, the same to both sides', () => {
+    let last = 0;
+    for (let d = 0.07; d <= 1; d += 0.005) {
+      const s = bend(d);
+      expect(s).toBeGreaterThanOrEqual(last);
+      expect(s - last).toBeLessThan(0.012);
+      expect(bend(-d)).toBeCloseTo(-s, 10);
+      last = s;
+    }
+    expect(bend(1)).toBe(1);
+    expect(bend(0.5)).toBeGreaterThan(0.2);
+    expect(bend(0.5)).toBeLessThan(0.35);
+  });
+});
+
+describe('pull', () => {
+  it('forgives a thumb that moves on an arc', () => {
+    expect(pull(0.18, 0)).toBe(0);
+    expect(pull(0.45, 1)).toBe(0);
+    expect(pull(0.45, 0)).toBeGreaterThan(0.3);
+    expect(pull(1, 0)).toBe(1);
+    expect(pull(1, 1)).toBe(1);
+  });
+});
+
+describe('the stick', () => {
+  it('has its centre where the thumb comes down', () => {
+    const t = state();
+    expect(t.down(1, 120, 700)).toBe('stick');
+    t.read(DT, false);
+    expect([t.steer, t.tuck, t.brake, t.shown]).toEqual([0, 0, 0, true]);
+    t.move(1, 120 + t.reach, 700);
+    t.read(DT, false);
+    expect(t.steer).toBe(1);
+    expect(t.cx).toBeCloseTo(120, 6);
+    expect([t.cy, t.x]).toEqual([700, 120 + t.reach]);
+  });
+
+  it('answers in the frame that follows the finger', () => {
+    const t = state();
+    t.down(1, 200, 700);
+    t.move(1, 230, 700);
+    t.read(DT, false);
+    expect(t.steer).toBeGreaterThan(0.1);
+  });
+
+  it('follows a thumb that wanders off, so that turning back answers at once', () => {
+    const t = state();
+    t.down(1, 100, 700);
+    for (let x = 100; x <= 330; x += 5) t.move(1, x, 700);
+    t.read(DT, false);
+    expect(t.steer).toBe(1);
+    t.move(1, 330 - 1.2 * t.reach, 700);
+    t.read(DT, false);
+    expect(t.steer).toBeLessThan(0);
+  });
+
+  it('brakes down, pushes up and leaves straight when lifted', () => {
+    const t = state();
+    t.down(1, 200, 650);
+    t.move(1, 200, 650 + t.reach);
+    t.read(DT, false);
+    expect([t.brake, t.tuck, t.push]).toEqual([1, 0, false]);
+    t.move(1, 200, 650 - t.reach);
+    t.read(DT, false);
+    expect([t.brake, t.tuck, t.push]).toEqual([0, 1, true]);
+    t.move(1, 200 + t.reach, 640);
+    t.up(1);
+    t.read(DT, false);
+    expect([t.steer, t.tuck, t.brake, t.shown, t.count]).toEqual([0, 0, 0, false, 0]);
+  });
+
+  it('reaches full deflection also beside the edge of the picture', () => {
+    const t = state();
+    t.down(1, W - 34, 700);
+    t.move(1, W - 4, 700);
+    t.read(DT, false);
+    expect(t.steer).toBe(1);
+    const low = state();
+    low.down(1, 200, H - 40);
+    low.move(1, 200, H - 6);
+    low.read(DT, false);
+    expect(low.brake).toBe(1);
+  });
+
+  it('keeps full steering while the thumb slides down its arc', () => {
+    const t = state();
+    t.down(1, 200, 650);
+    t.move(1, 200 + t.reach, 650 + 0.4 * t.reach);
+    t.read(DT, false);
+    expect([t.steer, t.brake]).toEqual([1, 0]);
+  });
+
+  it('gives braking and pushing to a second thumb', () => {
+    const t = state(844, 390);
+    t.down(1, 150, 280);
+    t.move(1, 150 + t.reach, 280);
+    expect(t.down(2, 650, 280)).toBe('speed');
+    t.move(2, 690, 280 + t.reach);
+    t.read(DT, false);
+    expect([t.steer, t.brake]).toEqual([1, 1]);
+    t.up(1);
+    t.read(DT, false);
+    expect([t.steer, t.brake]).toEqual([0, 1]);
+    t.move(2, 690 - t.reach, 280 + t.reach);
+    t.read(DT, false);
+    expect(t.steer).toBe(-1);
+  });
+});
+
+describe('looking around', () => {
+  it('happens in the upper part and steers nothing', () => {
+    const t = state();
+    expect(t.down(1, 200, 100)).toBe('look');
+    t.move(1, 240, 90);
+    t.move(1, 260, 90);
+    t.read(DT, false);
+    expect([t.looking, t.steer, t.tuck, t.shown]).toEqual([true, 0, 0, false]);
+    const d = { x: 0, y: 0 };
+    t.look(d);
+    expect(d).toEqual({ x: 60, y: -10 });
+    t.look(d);
+    expect(d).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('buttons', () => {
+  it('jumps out of a turn with one thumb', () => {
+    const t = state();
+    t.down(1, 340, 760, 'jump');
+    t.move(1, 340 - t.reach, 760);
+    t.read(DT, false);
+    expect([t.jump, t.steer]).toEqual([true, -1]);
+    t.up(1);
+    t.read(DT, false);
+    expect(t.jump).toBe(false);
+  });
+
+  it('counts a tap that is shorter than a frame', () => {
+    const t = state();
+    t.down(1, 340, 760, 'jump');
+    t.up(1);
+    t.read(DT, false);
+    expect(t.jump).toBe(true);
+    t.read(DT, false);
+    expect(t.jump).toBe(false);
+    t.down(1, 340, 700, 'go');
+    t.up(1);
+    t.read(DT, false);
+    expect(t.push).toBe(true);
+  });
+
+  it('does not jump when the system takes the finger away', () => {
+    const t = state();
+    t.down(1, 340, 760, 'jump');
+    t.up(1, true);
+    t.read(DT, false);
+    expect(t.jump).toBe(false);
+  });
+
+  it('leaves the steering to the thumb on the picture', () => {
+    const t = state();
+    t.down(1, 100, 700);
+    t.move(1, 100 + t.reach, 700);
+    t.down(2, 340, 760, 'jump');
+    t.move(2, 340 - t.reach, 760);
+    t.read(DT, false);
+    expect([t.steer, t.jump]).toEqual([1, true]);
+  });
+});
+
+describe('in the air', () => {
+  it('does not spin a skier who holds a turn over a crest', () => {
+    const t = state();
+    t.down(1, 200, 700);
+    t.move(1, 200 + t.reach, 700);
+    for (let i = 0; i < 60; i++) t.read(DT, false);
+    t.read(DT, true);
+    expect(t.airYaw).toBe(0);
+    t.move(1, 200 - t.reach, 700);
+    t.read(DT, true);
+    expect(t.airYaw).toBe(-1);
+  });
+
+  it('does not spin a skier who lets a turn and a tuck go up there', () => {
+    const t = state();
+    t.down(1, 200, 600);
+    t.move(1, 200 + t.reach, 600 - t.reach);
+    for (let i = 0; i < 60; i++) t.read(DT, false);
+    t.read(DT, true);
+    for (let k = 10; k >= 0; k--) {
+      t.move(1, 200 + (t.reach * k) / 10, 600 - (t.reach * k) / 10);
+      t.read(DT, true);
+      expect([Math.abs(t.airYaw), Math.abs(t.airPitch)]).toEqual([0, 0]);
+    }
+    t.move(1, 200, 600 - t.reach);
+    t.read(DT, true);
+    expect(t.airPitch).toBe(1);
+  });
+
+  it('takes the spin of a jump that was meant', () => {
+    const t = state();
+    t.down(1, 100, 700);
+    t.move(1, 100 + t.reach, 700);
+    t.down(2, 340, 760, 'jump');
+    t.read(DT, false);
+    t.up(2);
+    t.read(DT, false);
+    t.read(DT, true);
+    expect(t.airYaw).toBe(1);
+  });
+});
+
+describe('fingers that get lost', () => {
+  /** A repeatable dice. */
+  const dice = (seed: number) => () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  it('leave nothing behind after 500 random sequences of two fingers', () => {
+    const t = state();
+    for (let run = 0; run < 500; run++) {
+      const r = dice(run + 1);
+      const on = new Set<number>();
+      let next = run * 100;
+      for (let step = 0; step < 40; step++) {
+        const id = [...on][Math.floor(r() * on.size)];
+        const what = r();
+        if (what < 0.3 && on.size < 2) {
+          on.add(next);
+          t.down(next++, r() * W, r() * H, r() < 0.3 ? 'jump' : null);
+        } else if (what < 0.7 && id !== undefined) t.move(id, r() * W, r() * H);
+        else if (what < 0.85 && id !== undefined) {
+          on.delete(id);
+          t.up(id, r() < 0.4);
+        } else if (what < 0.88) {
+          on.clear();
+          t.release();
+          t.size(r() < 0.5 ? W : H, r() < 0.5 ? H : W);
+        }
+        t.read(DT, r() < 0.2);
+        for (const v of [t.steer, t.airYaw, t.airPitch]) expect(Math.abs(v)).toBeLessThanOrEqual(1);
+        for (const v of [t.tuck, t.brake]) expect(v >= 0 && v <= 1).toBe(true);
+        expect(t.count).toBeLessThanOrEqual(on.size);
+      }
+      for (const id of on) t.up(id, r() < 0.5);
+      t.read(DT, false);
+      t.read(DT, false);
+      expect([t.count, t.steer, t.tuck, t.brake, t.wedge, t.jump, t.push, t.shown, t.looking]).toEqual([0, 0, 0, 0, 0, false, false, false, false]);
+    }
+  });
+
+  it('take the place of a finger with the same number whose end never came', () => {
+    const t = state();
+    t.down(1, 100, 700);
+    t.move(1, 170, 700);
+    t.down(1, 300, 700);
+    t.read(DT, false);
+    expect([t.count, t.steer]).toEqual([1, 0]);
+  });
+});
+
+describe('Input', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const blank = (): ControlInput => ({ steer: 0, tuck: 0, brake: 0, wedge: 0, jump: false, push: false, back: false, airYaw: 0, airPitch: 0, assist: 0.7, pose: null });
+
+  it('mixes fingers with the other ways to steer and lets go of them in a menu', () => {
+    vi.stubGlobal('addEventListener', () => {});
+    const i = new Input(() => {});
+    i.touch.size(W, H);
+    i.touch.down(1, 200, 700);
+    i.touch.move(1, 200 - i.touch.reach, 700 + i.touch.reach);
+    const c = blank();
+    i.read(DT, c);
+    expect([c.steer, c.brake, c.back]).toEqual([-1, 1, true]);
+    i.releasePad();
+    i.read(DT, c);
+    expect([c.steer, c.brake, c.back]).toEqual([0, 0, false]);
+  });
+});
+
+describe('what can be done here', () => {
+  const at = (x: Partial<TouchScene>): TouchMove[] => {
+    const out: TouchMove[] = [];
+    moves({ ...newScene(), ...x }, out);
+    return out;
+  };
+
+  it('is nothing while skiing on the run', () => {
+    expect(at({ mode: 'ski', speed: 14 })).toEqual([]);
+  });
+
+  it('is the lift at its station', () => {
+    expect(at({ mode: 'ski', speed: 3, station: true })).toEqual(['board']);
+    expect(at({ mode: 'ski', speed: 3, station: true, game: 'race' })).toEqual([]);
+  });
+
+  it('follows the ride: queue, gate, seat, exit', () => {
+    expect(at({ riding: true, cue: 'queue', canSkip: true })).toEqual(['go', 'skipqueue', 'leave']);
+    expect(at({ riding: true, cue: 'fast', canSkip: true })).toEqual(['go', 'fast', 'skipqueue', 'leave']);
+    expect(at({ riding: true, cue: 'gate' })).toEqual(['go']);
+    expect(at({ riding: true, cue: null, canSkip: true })).toEqual(['skipride']);
+    for (const cue of ['ready', 'now', 'drag', 'letgo', 'doors'] as const) expect(at({ riding: true, cue })).toEqual(['off']);
+    expect(at({ riding: true, cue: 'now', auto: true })).toEqual([]);
+  });
+
+  it('is the way back when the skier has left the run', () => {
+    expect(at({ mode: 'ski', speed: 1, off: true })).toContain('way');
+    expect(at({ mode: 'crash', speed: 0, off: true })).toEqual(['way']);
+    expect(at({ mode: 'walk', foot: 'walk', off: true })).toEqual(['feeton', 'way']);
+  });
+
+  it('is the rest while standing, never more than fits beside the thumb', () => {
+    expect(at({ mode: 'ski', still: 2 })).toEqual(['feetoff', 'map', 'camera']);
+    expect(at({ mode: 'ski', still: 2, fresh: true })).toEqual([]);
+    expect(at({ mode: 'ski', still: 2, off: true, station: true, risen: 3 }).length).toBe(MOVES);
+  });
+});
+
+describe('the first ride', () => {
+  const run = (f: FirstRide, seconds: number, speed: number, x: { steer?: number; push?: boolean; brake?: number } = {}) => {
+    for (let t = 0; t < seconds; t += DT) f.update(DT, true, speed, { steer: 0, push: false, brake: 0, ...x });
+  };
+
+  it('shows one movement after the other until it was done', () => {
+    const f = new FirstRide();
+    run(f, 0.1, 0);
+    expect(f.hint).toBe('go');
+    run(f, 0.5, 2, { push: true });
+    run(f, 1.5, 4);
+    expect(f.hint).toBe('turn');
+    run(f, 0.5, 6, { steer: -0.6 });
+    expect(f.hint).toBe('turn');
+    run(f, 0.5, 6, { steer: 0.6 });
+    run(f, 1.5, 6);
+    expect(f.hint).toBe(null);
+    run(f, 5, 6);
+    expect(f.hint).toBe('stop');
+    run(f, 7, 6);
+    expect(f.hint).toBe(null);
+    run(f, 24, 6);
+    expect(f.hint).toBe('stop');
+    run(f, 0.5, 6, { brake: 1 });
+    run(f, 0.2, 2, { brake: 1 });
+    run(f, 1.5, 2);
+    expect([f.hint, f.over]).toEqual([null, true]);
+  });
+
+  it('says nothing to whoever has done it before', () => {
+    const f = new FirstRide({ go: true, turn: true, stop: true });
+    run(f, 1, 0);
+    expect(f.hint).toBe(null);
+  });
+});
+
+describe('touchPrompt', () => {
+  it('shows ways of the thumb instead of keys', () => {
+    expect(touchPrompt('[W] posun v rade [A] [D] iný rad [S] odísť')).toBe('[↑] posun v rade [←] [→] iný rad [↓] odísť');
+  });
+});
+
+describe('setting off from a start', () => {
+  const input = (c: Partial<ControlInput> = {}): ControlInput => ({ steer: 0, tuck: 0, brake: 0, wedge: 0, jump: false, push: false, back: false, airYaw: 0, airPitch: 0, assist: 0.7, pose: null, ...c });
+
+  it('turns to the run before the skier pushes', () => {
+    const c = input({ push: true, tuck: 1 });
+    expect(setOff(c, 1.5, 0)).toBe(false);
+    expect(c).toMatchObject({ steer: -1, push: false, tuck: 0 });
+  });
+
+  it('takes the short way round', () => {
+    const c = input({ push: true, tuck: 1 });
+    setOff(c, 3, -3);
+    expect(c.steer).toBeGreaterThan(0);
+  });
+
+  it('pushes while the last bit is turned, then lets go', () => {
+    const c = input({ push: true, tuck: 0.6 });
+    expect(setOff(c, 0.5, 0)).toBe(false);
+    expect(c).toMatchObject({ push: true, tuck: 0.6 });
+    expect(setOff(input({ push: true }), 0.1, 0)).toBe(true);
+  });
+
+  it('waits for the thumb and leaves the steering to it', () => {
+    const still = input();
+    expect(setOff(still, 1.5, 0)).toBe(false);
+    expect(still.steer).toBe(0);
+    const own = input({ push: true, steer: 0.6 });
+    expect(setOff(own, 1.5, 0)).toBe(true);
+    expect(own.steer).toBe(0.6);
+  });
+});

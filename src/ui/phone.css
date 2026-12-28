@@ -1,0 +1,1529 @@
+/* Fingers and small pictures. The classes on the root come from the size of the picture: `tall` is a phone held upright,
+   `wide` one held sideways; `coarse` is any device without a mouse. */
+
+.ui {
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  --left: env(safe-area-inset-left, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* scrolling is all a finger may do to the page: no zoom by two fingers or a double tap */
+:where(.ui, .ui *) {
+  touch-action: pan-x pan-y;
+}
+:where(.ui input[type='range']) {
+  touch-action: pan-y;
+}
+
+/* ------------------------------------------------------------- targets for fingers */
+
+.coarse .ui .plate,
+.coarse .ui .seg button {
+  min-height: max(44px, 2.75rem);
+}
+.coarse .ui .seg button {
+  min-width: 44px;
+}
+.coarse .ui input[type='range'] {
+  height: max(44px, 2.75rem);
+}
+.coarse .ui .toggle {
+  width: 3.25rem;
+  height: max(44px, 2.75rem);
+  border: solid transparent;
+  border-width: calc((max(44px, 2.75rem) - 1.875rem) / 2) 0;
+  border-radius: calc((max(44px, 2.75rem) - 1.875rem) / 2 + 2px) / calc((max(44px, 2.75rem) - 1.875rem) / 2 + 5px);
+  background-clip: padding-box !important;
+}
+.coarse .ui .map-tool {
+  width: max(44px, 2.75rem);
+  height: max(44px, 2.75rem);
+}
+.coarse .ui .sheet a {
+  display: inline-block;
+  padding: 0.8125rem 0;
+  overflow-wrap: anywhere;
+}
+/* a screen that opens focuses its first button for keys and pads; fingers need no ring there */
+.coarse .ui:not(.pad) :is(button, input, a, canvas):focus-visible {
+  outline: 0;
+}
+.coarse .ui:not(.pad) :is(.plate, .row, .seg button, .tabs button, .summary, input, a, canvas):focus-visible {
+  box-shadow: none;
+}
+.coarse .ui:not(.pad) .board:focus-visible:not(:active) {
+  transform: none;
+}
+.coarse .ui:not(.pad) .board-ring {
+  opacity: 0 !important;
+}
+/* a finger leaves no hover behind */
+@media (hover: none) {
+  .board:hover:not(:disabled) {
+    transform: none;
+  }
+  .board:active:not(:disabled) {
+    transform: translateX(0.5rem);
+  }
+  .plate:hover:not(:disabled) {
+    background: var(--white) !important;
+  }
+  .plate.quiet:hover:not(:disabled) {
+    background: none !important;
+  }
+  .plate.strong:hover:not(:disabled) {
+    background: var(--ink) !important;
+  }
+  .plate:active:not(:disabled),
+  .map-tool:active {
+    background: #bfd2e3 !important;
+  }
+}
+
+/* ------------------------------------------------------------- what fingers do, in words */
+
+.finger-help {
+  display: grid;
+  gap: 1.25rem;
+}
+.finger-help li {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: 1rem;
+  align-items: center;
+}
+.finger-help b {
+  font-weight: 700;
+}
+.finger-help p {
+  color: var(--ink2);
+  font-size: var(--s);
+  text-wrap: pretty;
+}
+.finger-sign {
+  display: grid;
+  width: 4rem;
+  height: 4rem;
+}
+.finger-sign svg {
+  width: 100%;
+  height: 100%;
+}
+.fg-ring {
+  fill: var(--frost);
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.fg-way {
+  stroke: var(--ink);
+  stroke-width: 3.5;
+}
+.fg-tip {
+  fill: var(--orange);
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.finger-button {
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--white);
+  font-size: 1.625rem;
+}
+.finger-button .ico svg {
+  width: 100%;
+}
+
+/* ------------------------------------------------------------- tablets */
+
+.coarse:not(.tall, .wide) .title {
+  padding: calc(3rem + var(--top)) calc(3.5rem + var(--right)) calc(2rem + var(--bottom)) calc(3.5rem + var(--left));
+}
+.coarse:not(.tall, .wide) .title-lang {
+  top: calc(3rem + var(--top));
+  right: calc(3.5rem + var(--right));
+}
+.coarse:not(.tall, .wide) :is(.on-its-way, .run-stats) {
+  right: calc(3.5rem + var(--right));
+}
+.coarse:not(.tall, .wide) .frame-head {
+  padding: 0 1rem;
+}
+.coarse:not(.tall, .wide) .tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+@media (orientation: portrait) {
+  .coarse:not(.tall, .wide) .tabs span {
+    display: none;
+  }
+  .coarse:not(.tall, .wide) .conditions,
+  .coarse:not(.tall, .wide) .lesson-sheet {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .coarse:not(.tall, .wide) .lesson-track {
+    grid-template-rows: 18rem auto;
+  }
+  .coarse:not(.tall, .wide) .run-stats {
+    top: calc(3rem + var(--top));
+    bottom: auto;
+  }
+}
+@media (min-width: 641px) and (max-width: 1000px) {
+  .results {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .results > .board-table {
+    margin: 1.5rem 0;
+    width: 100%;
+  }
+  .board-table :is(th, td) {
+    padding: 0.5rem;
+  }
+}
+
+/* ------------------------------------------------------------- upright: one column, the way on stays at the thumb */
+
+.tall .title {
+  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  padding: calc(1.25rem + var(--top)) calc(1.25rem + var(--right)) calc(1rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.tall .title .wordmark {
+  grid-row: 1;
+  padding-top: 2.5rem;
+  font-size: 3.5rem;
+}
+.tall .title .signpost {
+  grid-row: 3;
+  margin-bottom: 1rem;
+  gap: 0.625rem;
+}
+.tall .title-foot {
+  grid-row: 4;
+}
+.tall .title .on-its-way {
+  grid-row: 5;
+}
+.tall .title-lang {
+  top: calc(1rem + var(--top));
+  right: calc(1.25rem + var(--right));
+}
+.tall #first {
+  inset: auto calc(1.25rem + var(--right)) calc(1.5rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.tall .pause .wordmark {
+  padding-top: 0;
+  font-size: 3rem;
+}
+.tall .pause .run-stats {
+  position: static;
+  grid-row: 2;
+  grid: repeat(4, auto) / auto-flow minmax(0, 1fr);
+  gap: 0 1rem;
+  margin-top: 0.75rem;
+}
+.tall .pause .run-stats dt {
+  text-align: left;
+  font-size: var(--s);
+}
+.tall .pause .run-stats dd {
+  font-size: 1.375rem;
+  line-height: 1.2;
+  margin-bottom: 0.25rem;
+}
+@media (max-height: 700px) {
+  .tall .frame-stage {
+    flex-basis: 30%;
+  }
+  .tall .with-map:not(.only-map) .side-scroll > .note {
+    display: none;
+  }
+  .tall .title .wordmark {
+    padding-top: 0;
+    font-size: 2.75rem;
+  }
+  .tall .title .signpost {
+    padding-top: 1.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .tall .title .board:not(.board-go) .board-text {
+    padding-block: 0.5rem;
+  }
+  .tall .title .board-go {
+    min-height: 4.25rem;
+  }
+}
+
+.tall .frame {
+  display: flex;
+  flex-direction: column;
+}
+.tall .frame-head {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  padding: var(--top) calc(0.75rem + var(--right)) 0 calc(1rem + var(--left));
+}
+.tall .frame-head .plate {
+  min-height: 3rem;
+}
+.tall .frame-head h1 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 1.375rem;
+}
+.tall .tabs {
+  flex: none;
+  width: calc(100% + 1.75rem);
+  margin: 0 -0.75rem 0 -1rem;
+  padding: 0 0.25rem;
+  justify-content: space-between;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tall .tabs::-webkit-scrollbar {
+  display: none;
+}
+.tall .tabs button {
+  flex: 1 0 auto;
+  justify-content: center;
+  min-height: max(44px, 2.75rem);
+  min-width: 44px;
+  padding: 0 0.375rem;
+  border-top-width: 0;
+}
+.tall .tabs b {
+  font-size: 0.9375rem;
+  font-stretch: 88%;
+  white-space: nowrap;
+}
+.tall .tabs span {
+  display: none;
+}
+.tall .frame-side {
+  display: contents;
+}
+.tall .frame-stage {
+  order: 1;
+  flex: 0 0 38%;
+}
+.tall .side-scroll {
+  order: 2;
+  flex: 1 1 0;
+  padding: 1rem calc(1.25rem + var(--right)) 1rem calc(1.25rem + var(--left));
+  background: var(--white);
+}
+.tall .side-foot {
+  order: 3;
+  flex: none;
+  gap: 0.375rem;
+  padding: 0.375rem calc(1.25rem + var(--right)) calc(0.875rem + var(--bottom)) calc(1.25rem + var(--left));
+  background: var(--white);
+}
+.tall .side-foot .summary {
+  min-height: 44px;
+}
+.tall .side-foot .summary > span:first-child {
+  line-height: 1.25;
+}
+.tall .side-foot .board-text {
+  padding-block: 0.5rem;
+}
+/* nothing but a map: it takes what there is */
+.tall .only-map .frame-stage {
+  flex: 1 1 0;
+  order: 2;
+}
+.tall .only-map .side-scroll {
+  flex: none;
+  order: 1;
+  padding-block: 0.625rem;
+}
+
+/* long sheets scroll as a whole under their head and over their foot */
+.tall .frame.flow {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tall .flow .frame-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.tall .flow .side-scroll {
+  order: 1;
+  flex: none;
+  overflow: visible;
+}
+.tall .flow .frame-stage {
+  order: 2;
+  flex: 1 0 auto;
+  overflow: visible;
+}
+.tall .flow .frame-stage > * {
+  position: static;
+}
+.tall .flow .side-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+}
+
+.tall .stage-split {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.tall .stage-split .map {
+  height: 18rem;
+}
+.tall .strip {
+  grid-template-rows: auto 11rem;
+  padding: 0.875rem calc(1.25rem + var(--right)) 0.5rem calc(1.25rem + var(--left));
+}
+.tall .strip-head {
+  display: grid;
+}
+
+.tall .conditions {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  padding: 1.25rem calc(1.25rem + var(--right)) 1.75rem calc(1.25rem + var(--left));
+}
+:is(.tall, .wide) .conditions .field {
+  gap: 0;
+}
+:is(.tall, .wide) .conditions .slider,
+:is(.tall, .wide) .stack .slider {
+  grid-template-columns: minmax(0, 1fr) 6.75rem;
+}
+
+/* the eight lessons as numbered discs, as they stand on the piste */
+.tall .pupils .side-scroll {
+  order: 1;
+  flex: none;
+  padding-block: 0.625rem;
+}
+.tall .pupils .side-scroll > h2 {
+  display: none;
+}
+.tall .lessons {
+  display: flex;
+  justify-content: space-between;
+  gap: 0;
+  margin: 0 -1.125rem;
+}
+.tall .lessons .row {
+  position: relative;
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  min-height: 3.5rem;
+  padding: 0.25rem 0 !important;
+}
+.tall .lessons .disc {
+  width: 1.875rem;
+  height: 1.875rem;
+  font-size: var(--m);
+}
+.tall .lessons .row-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.tall .lessons .stars {
+  font-size: 0.5rem;
+}
+.tall .pupils .frame-stage {
+  order: 2;
+  flex: 1 1 0;
+}
+.tall .lesson-sheet {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  padding: 1.25rem calc(1.25rem + var(--right)) 1.5rem calc(1.25rem + var(--left));
+}
+:is(.tall, .wide) .lesson-main h2 {
+  font-size: 2rem;
+}
+:is(.tall, .wide) .lesson-main .lead {
+  font-size: 1.125rem;
+}
+:is(.tall, .wide) .lesson-sheet {
+  align-content: start;
+}
+:is(.tall, .wide) .lesson-track {
+  grid-template-rows: 17rem auto;
+  min-height: auto;
+}
+:is(.tall, .wide) .explain {
+  max-width: none;
+}
+
+/* settings, controls, credits */
+:is(.tall, .wide) .sheet {
+  width: 100%;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.tall .sheet-body {
+  gap: 1.5rem;
+  padding: 1.25rem calc(1.25rem + var(--right)) calc(2rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.tall .sheet .field:not(:has(.toggle)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.tall .sheet .slider {
+  grid-template-columns: minmax(0, 1fr) 6.75rem;
+}
+.tall .sheet .seg {
+  width: 100%;
+}
+.tall .sheet .seg button {
+  flex: 1 1 auto;
+  text-align: center;
+}
+.tall .credits li {
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.tall, .wide) .keys th span {
+  display: block;
+  margin: 0;
+}
+:is(.tall, .wide) .keys .caps {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+/* loading */
+.tall .loading {
+  padding: calc(2.25rem + var(--top)) calc(1.25rem + var(--right)) calc(1.25rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.tall .load-slope {
+  bottom: calc(6rem + var(--bottom));
+  height: 18%;
+}
+
+/* results */
+.tall .results {
+  display: block;
+}
+.tall .results > .board-table {
+  width: 100%;
+  margin: 0;
+}
+.tall .board-table :is(th, td) {
+  padding: 0.5rem 0.375rem;
+}
+.tall .board-table tr > :first-child {
+  padding-left: calc(1.25rem + var(--left));
+}
+.tall .board-table tr > :last-child {
+  padding-right: calc(1.25rem + var(--right));
+}
+.tall .board-table tbody :is(td, th) {
+  font-size: 0.9375rem;
+  font-stretch: 86%;
+}
+.tall .finished .frame-stage {
+  background: var(--white);
+}
+.tall .finished .actions .plate {
+  flex: 1;
+  justify-content: center;
+  background: var(--frost) !important;
+}
+
+/* after a lesson, a day or a fall */
+:is(.tall, .wide) .done-sheet {
+  width: 100%;
+  padding: 1.25rem;
+}
+.tall .title.conduct {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+:is(.tall, .wide) .conduct .done-sheet {
+  max-height: 100%;
+}
+.tall .title.conduct .done-sheet {
+  grid-row: 1;
+}
+.tall .title.conduct .signpost {
+  grid-row: 2;
+}
+.tall .title.conduct .title-foot {
+  grid-row: 3;
+}
+
+/* ------------------------------------------------------------- sideways: everything twice as low, two columns */
+
+.wide .title {
+  padding: calc(0.875rem + var(--top)) calc(1.25rem + var(--right)) calc(0.75rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.wide .title-lang {
+  top: calc(0.875rem + var(--top));
+  right: calc(1.25rem + var(--right));
+}
+.wide .title .signpost {
+  width: 100%;
+  gap: 0.625rem;
+}
+.wide .title .board {
+  min-height: 3.75rem;
+}
+.wide .title .board-text {
+  padding-block: 0.5rem;
+}
+.wide .title .board-go strong {
+  font-size: 1.375rem;
+}
+.wide .on-its-way {
+  right: calc(1.25rem + var(--right));
+  bottom: calc(0.75rem + var(--bottom));
+}
+.wide .way {
+  width: 15rem;
+  padding: 0.375rem 0.75rem 0.5rem;
+}
+.wide .way-bar {
+  margin-top: 1rem;
+}
+.wide #first {
+  left: calc(1.25rem + var(--left));
+  bottom: calc(1rem + var(--bottom));
+}
+.wide .pause .run-stats {
+  top: calc(0.875rem + var(--top));
+  right: calc(1.25rem + var(--right));
+  bottom: auto;
+  grid: auto auto / auto-flow auto;
+  gap: 0 1.5rem;
+}
+.wide .pause .run-stats dt {
+  text-align: left;
+  font-size: var(--s);
+}
+.wide .pause .run-stats dd {
+  font-size: 1.375rem;
+}
+.wide .title.done {
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 0.5rem 1.5rem;
+}
+.wide .title.done .done-sheet {
+  align-self: center;
+  max-height: 100%;
+  overflow-y: auto;
+}
+.wide .title.done .signpost {
+  grid-template-columns: minmax(0, 1fr);
+  align-self: center;
+  margin: 0;
+}
+.wide .title.done .title-foot {
+  grid-column: 2;
+}
+
+.wide .frame {
+  grid-template: auto minmax(0, 1fr) / calc(19rem + var(--left)) minmax(0, 1fr);
+}
+.wide .frame-head {
+  min-height: 3rem;
+  gap: 0.75rem;
+  padding: var(--top) calc(1rem + var(--right)) 0 calc(1.25rem + var(--left));
+}
+.wide .frame-head h1 {
+  font-size: 1.375rem;
+}
+.wide .tabs {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wide .tabs::-webkit-scrollbar {
+  display: none;
+}
+.wide .tabs button {
+  min-height: 3rem;
+  padding: 0 0.625rem;
+}
+.wide .tabs span {
+  display: none;
+}
+.wide .side-scroll {
+  padding: 0.75rem 1.25rem 0.75rem calc(1.25rem + var(--left));
+}
+.wide .side-foot {
+  gap: 0.25rem;
+  padding: 0.25rem 1.25rem calc(0.5rem + var(--bottom)) calc(1.25rem + var(--left));
+}
+.wide .side-foot .summary {
+  min-height: 44px;
+}
+.wide .side-foot .summary > span:first-child {
+  line-height: 1.2;
+}
+.wide .side-foot .board {
+  min-height: 3rem;
+}
+.wide .side-foot .board-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.75rem;
+  padding-block: 0.25rem;
+}
+.wide .finished .side-foot .actions .plate {
+  padding: 0 0.5rem !important;
+}
+.wide .stage-split {
+  grid-template-rows: minmax(0, 1fr) calc(9.5rem + var(--bottom));
+}
+.wide .strip {
+  padding: 0.5rem calc(1rem + var(--right)) calc(0.25rem + var(--bottom)) 1rem;
+}
+.wide .strip-head {
+  gap: 0 0.875rem;
+  font-size: var(--s);
+}
+.wide .strip-head h2 {
+  font-size: var(--m);
+}
+.wide :is(.conditions, .lesson-sheet) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  padding: 1rem calc(1.25rem + var(--right)) calc(1.25rem + var(--bottom)) 1.25rem;
+}
+.wide .results > .board-table {
+  width: 100%;
+  margin: 0;
+}
+.wide .results {
+  display: block;
+  overflow-y: auto;
+  background: var(--white);
+}
+.wide .results .strip {
+  grid-template-rows: auto 9rem;
+}
+.wide .board-table :is(th, td) {
+  padding: 0.25rem 0.625rem;
+}
+.wide .board-table tr > :last-child {
+  padding-right: calc(1.25rem + var(--right));
+}
+.wide .sheet-body {
+  padding: 1rem calc(1.5rem + var(--right)) calc(1.5rem + var(--bottom)) calc(1.5rem + var(--left));
+}
+.wide .finger-help {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.wide .loading {
+  padding: calc(1rem + var(--top)) calc(1.5rem + var(--right)) calc(0.75rem + var(--bottom)) calc(1.5rem + var(--left));
+}
+.wide .load-slope {
+  bottom: calc(3.75rem + var(--bottom));
+}
+.wide .load-text {
+  left: calc(1.5rem + var(--left));
+}
+
+:is(.tall, .wide) .disc-long {
+  font-size: 0.8125rem;
+  font-stretch: 75%;
+  letter-spacing: -0.02em;
+}
+
+/* map furniture on small sheets */
+:is(.tall, .wide) .map-tools {
+  right: calc(0.625rem + var(--right));
+  top: 0.625rem;
+}
+:is(.tall, .wide) .map-legend {
+  left: 0.5rem;
+  bottom: 1.75rem;
+  max-width: calc(100% - 1rem);
+  padding: 0.25rem 0.5rem;
+  gap: 0.125rem 0.75rem;
+  font-size: 0.8125rem;
+}
+:is(.tall, .wide) .map-credit {
+  max-width: 100%;
+}
+.wide .map-credit {
+  right: var(--right);
+}
+.wide .map-legend {
+  bottom: calc(1.75rem + var(--bottom));
+}
+.wide .map-credit {
+  bottom: var(--bottom);
+}
+.wide .stage-split .map-legend {
+  bottom: 1.75rem;
+}
+.wide .stage-split .map-credit {
+  bottom: 0;
+}
+
+:is(.tall, .wide) .toasts {
+  top: calc(1rem + var(--top));
+  width: max-content;
+  max-width: calc(100% - 2rem);
+}
+:is(.tall, .wide) .toast {
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+
+/* ------------------------------------------------------------- the run on a phone: numbers above, thumbs below */
+
+:is(.tall, .wide) .mini {
+  width: 100%;
+  height: 100%;
+}
+:is(.tall, .wide) .hud-pip,
+:is(.tall, .wide) .hud-lift .plate {
+  display: none;
+}
+:is(.tall, .wide) .hud-sign .disc {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+:is(.tall, .wide) .race-clock {
+  font-size: 2.75rem;
+}
+:is(.tall, .wide) :is(.race-facts, .race-section, .race-split, .race-missed) {
+  font-size: 1.0625rem;
+}
+:is(.tall, .wide) .race-facts {
+  gap: 1rem;
+}
+:is(.tall, .wide) .hud-lesson {
+  padding: 0.625rem 0.75rem;
+  gap: 0.375rem;
+}
+:is(.tall, .wide) .hud-lesson h2 {
+  font-size: var(--m);
+}
+:is(.tall, .wide) .hud-lesson :is(p, li:not(.now)),
+:is(.tall, .wide) .hud-lesson.compact h2 {
+  display: none;
+}
+:is(.tall, .wide) .hud-coach {
+  font-size: 1.1875rem;
+}
+:is(.tall, .wide) .hud-prompt {
+  font-size: 1.125rem;
+  line-height: 1.25;
+  gap: 0.25rem 0.5rem;
+}
+:is(.tall, .wide) .hud-prompt.urgent {
+  font-size: 1.5rem;
+}
+:is(.tall, .wide) .hud-prompt.urgent kbd {
+  min-width: 2.5rem;
+  height: 2.5rem;
+  font-size: 1.25rem;
+}
+:is(.tall, .wide) .hud-summary {
+  gap: 0 1rem;
+  font-size: 1.0625rem;
+}
+:is(.tall, .wide) .hud-message strong {
+  font-size: 2.25rem;
+}
+:is(.tall, .wide) .hud .hud-count {
+  font-size: 7rem;
+  height: 8rem;
+}
+:is(.tall, .wide) .ride-text {
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  font-size: 1.0625rem;
+  text-align: center;
+}
+:is(.tall, .wide) .hud-lift {
+  gap: 0.75rem;
+}
+/* the lesson has explained the drawings, the number and the green field are what one can read on the way */
+:is(.tall, .wide) .hud-panel,
+:is(.tall, .wide) .hud-panel.dense {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+:is(.tall, .wide) .hud-panel .ins {
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0.3125rem 0.625rem 0.3125rem 0.375rem;
+}
+:is(.tall, .wide) .hud-panel .ins-pic {
+  width: auto;
+  margin: 0;
+}
+:is(.tall, .wide) .hud-panel :is(.ins-ends, .ins-top span) {
+  display: none;
+}
+:is(.tall, .wide) .hud-panel .ins-top b {
+  font-size: var(--m);
+  white-space: nowrap;
+}
+.wide .hud-panel .ins {
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  gap: 0.25rem;
+  padding-right: 0.5rem;
+}
+/* one thing after the other: first how the thumb moves, then how the body does */
+.hinting .hud-coach,
+.wide .hinting.hint-high .sign-name {
+  opacity: 0;
+}
+:is(.tall, .wide) .hud-race .speed-sub {
+  display: none;
+}
+:is(.tall, .wide) .hud-panel .forces {
+  display: none;
+}
+
+.tall .hud-tl {
+  left: calc(1rem + var(--left));
+  top: calc(0.75rem + var(--top));
+  width: calc(100% - 5rem - var(--left) - var(--right));
+  height: 9rem;
+}
+.tall .sign-name {
+  max-width: calc(100vw - 8.75rem);
+  font-size: 1.0625rem;
+  line-height: 1.15;
+  white-space: normal;
+  text-wrap: balance;
+}
+.tall .hud-lesson {
+  width: 100%;
+}
+.tall .hud-bl {
+  left: calc(1rem + var(--left));
+  top: calc(3.75rem + var(--top));
+  bottom: auto;
+  width: 14rem;
+  height: 6rem;
+}
+.tall .hud-race > .hud-bl {
+  top: calc(10.5rem + var(--top));
+}
+.tall .hud-school > .hud-bl {
+  top: calc(9.75rem + var(--top));
+}
+.tall .hud-school .speed-main b {
+  font-size: 2.5rem;
+}
+.tall .hud .hud-count {
+  top: max(30%, calc(13.75rem + var(--top)));
+  height: 6rem;
+  font-size: 5.5rem;
+}
+.tall .hud-speed {
+  bottom: auto;
+  top: 0;
+}
+.tall .speed-main {
+  gap: 0.375rem;
+}
+.tall .speed-main b {
+  font-size: 3.5rem;
+}
+.tall .speed-main span {
+  font-size: var(--m);
+}
+.tall .speed-sub {
+  gap: 0.875rem;
+  font-size: var(--m);
+}
+.tall .slope-mark {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+.tall .hud-br {
+  right: calc(0.75rem + var(--right));
+  top: calc(4.25rem + var(--top));
+  bottom: auto;
+  width: 6.5rem;
+  height: 6.5rem;
+}
+.tall .hud-tr {
+  left: calc(0.75rem + var(--left));
+  right: calc(0.75rem + var(--right));
+  top: calc(11.625rem + var(--top));
+  width: auto;
+  height: 7rem;
+}
+.tall .hud:has(.dense) > .hud-bc {
+  top: calc(18.5rem + var(--top));
+}
+.tall .hud-school > .hud-br {
+  display: none;
+}
+.tall .hud-school > .hud-tr {
+  top: calc(6.125rem + var(--top));
+}
+.tall .hud-bc {
+  left: calc(1rem + var(--left));
+  right: calc(1rem + var(--right));
+  top: calc(11.625rem + var(--top));
+  bottom: auto;
+  height: 11rem;
+}
+.tall .hud-race > .hud-bc {
+  top: calc(16.5rem + var(--top));
+}
+.tall .hud-school > .hud-bc {
+  top: calc(14.25rem + var(--top));
+}
+.tall .hud-bc > * {
+  top: 0;
+  bottom: auto !important;
+}
+.tall .hud-prompt.over {
+  top: 4.75rem;
+}
+.tall .hud-summary {
+  top: 3rem;
+}
+.tall .fingers .toasts {
+  top: calc(12rem + var(--top));
+}
+
+.wide .hud-tl {
+  left: calc(1.25rem + var(--left));
+  top: calc(0.75rem + var(--top));
+  width: 17rem;
+  height: 9rem;
+}
+.wide .hud-lesson {
+  width: 17rem;
+}
+.wide .hud-bl {
+  left: calc(1.25rem + var(--left));
+  top: calc(3.5rem + var(--top));
+  bottom: auto;
+  width: 14rem;
+  height: 5.5rem;
+}
+.wide .hud-race > .hud-bl {
+  left: calc(13rem + var(--left));
+  top: calc(0.75rem + var(--top));
+}
+.wide .hud-school > .hud-bl {
+  left: calc(19rem + var(--left));
+  top: calc(0.75rem + var(--top));
+}
+.wide .hud-school .speed-sub {
+  display: none;
+}
+.wide .hud-speed {
+  bottom: auto;
+  top: 0;
+}
+.wide .speed-main {
+  gap: 0.375rem;
+}
+.wide .speed-main b {
+  font-size: 3rem;
+}
+.wide .speed-main span {
+  font-size: var(--m);
+}
+.wide .speed-sub {
+  font-size: 0.9375rem;
+}
+.wide .slope-mark {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.wide .hud-br {
+  right: calc(4.75rem + var(--right));
+  top: calc(0.625rem + var(--top));
+  bottom: auto;
+  width: 6.5rem;
+  height: 6.5rem;
+}
+.wide .hud-tr {
+  right: calc(11.75rem + var(--right));
+  top: calc(0.625rem + var(--top));
+  width: 16rem;
+  height: 7rem;
+}
+.wide .hud-school > .hud-br {
+  display: none;
+}
+.wide .hud-school > .hud-tr {
+  right: calc(4.75rem + var(--right));
+}
+.wide .hud-bc {
+  left: 50%;
+  right: auto;
+  width: min(24rem, 40%);
+  margin-left: calc(min(24rem, 40%) / -2);
+  bottom: calc(0.75rem + var(--bottom));
+  height: 8rem;
+}
+/* on a lift nobody steers: the left side is free, the buttons lie on the right */
+.wide .hud.lifting > .hud-bc {
+  left: calc(1.25rem + var(--left));
+  width: min(26rem, 44%);
+  margin: 0;
+}
+.wide .left-hand .hud.lifting > .hud-bc {
+  left: auto;
+  right: calc(1.25rem + var(--right));
+}
+.wide .hud-prompt.over {
+  bottom: 3.5rem !important;
+}
+.wide .hud-message {
+  bottom: 4rem !important;
+}
+.wide .hud-coach {
+  bottom: 0 !important;
+}
+.wide .fingers .toasts {
+  top: calc(0.75rem + var(--top));
+}
+
+/* ------------------------------------------------------------- a big screen while fingers steer: hands cover the lower corners */
+
+.large .fingers .hud-tl {
+  left: calc(1.5rem + var(--left));
+  top: calc(1.25rem + var(--top));
+}
+.large .fingers .hud-bl {
+  left: calc(1.5rem + var(--left));
+  top: calc(4.5rem + var(--top));
+  bottom: auto;
+}
+.large .fingers .hud-speed {
+  top: 0;
+  bottom: auto;
+}
+.large .fingers .hud-race > .hud-bl {
+  top: calc(13.5rem + var(--top));
+}
+.large .fingers .hud-school > .hud-bl {
+  left: calc(24rem + var(--left));
+  top: calc(1.25rem + var(--top));
+}
+.large .fingers .hud-br {
+  right: calc(5.25rem + var(--right));
+  top: calc(1rem + var(--top));
+  bottom: auto;
+  height: 9rem;
+}
+.large .fingers .mini {
+  width: 9rem;
+  height: 9rem;
+}
+.large .fingers .hud-pip {
+  right: 10rem;
+}
+.large .fingers .hud-school > .hud-br {
+  display: none;
+}
+.large .fingers .hud:has(.dense) > .hud-br {
+  right: calc(21rem + var(--right));
+}
+.large .fingers .hud-tr {
+  right: calc(1.5rem + var(--right));
+  top: calc(4.75rem + var(--top));
+}
+.large .fingers .hud-bc {
+  left: calc(15rem + var(--left));
+  right: calc(17rem + var(--right));
+  bottom: calc(1.25rem + var(--bottom));
+}
+.large .fingers.left-hand .hud-bc {
+  left: calc(17rem + var(--left));
+  right: calc(15rem + var(--right));
+}
+.large .fingers .hud-lift .plate {
+  display: none;
+}
+.large .fingers .toasts {
+  top: calc(8.5rem + var(--top));
+}
+.large .fingers .touch-hint.high.race {
+  top: calc(14.75rem + var(--top));
+}
+@media (orientation: portrait) {
+  .large .fingers .hud-lesson :is(p, li:not(.now)) {
+    display: none;
+  }
+  .large .fingers .hud-school > .hud-bl {
+    left: calc(1.5rem + var(--left));
+    top: calc(11rem + var(--top));
+  }
+  .large .fingers .hud:has(.dense) > .hud-br {
+    display: none;
+  }
+  .large .fingers .hud .hud-count {
+    font-size: 9rem;
+  }
+  .large .fingers .hud-bc {
+    left: calc(1.5rem + var(--left));
+    right: calc(1.5rem + var(--right));
+    top: calc(16.5rem + var(--top));
+    bottom: auto;
+  }
+  .large .fingers .hud-race > .hud-bc {
+    top: calc(22rem + var(--top));
+  }
+  .large .fingers .hud-school > .hud-bc {
+    top: calc(19rem + var(--top));
+  }
+  .large .fingers .hud-bc > * {
+    top: 0;
+    bottom: auto !important;
+  }
+  .large .fingers .hud-prompt.over {
+    top: 5.5rem;
+  }
+  .large .fingers .hud-summary {
+    top: 3.5rem;
+  }
+  .large .fingers .toasts {
+    top: calc(12rem + var(--top));
+  }
+}
+
+/* ------------------------------------------------------------- fingers on the picture */
+
+.touch-layer {
+  position: absolute;
+  inset: 0;
+  --in: calc(0.75rem + var(--right));
+  --out: calc(0.75rem + var(--left));
+}
+.hud-slot.away + .touch-layer {
+  visibility: hidden;
+}
+.touch-layer * {
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.touch-layer .away {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* the discs that number a run, for the two things that are always there */
+.ui .touch-disc {
+  position: relative;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  border-radius: 50%;
+  background: rgb(12 28 43 / 0.82);
+  color: var(--white);
+  box-shadow:
+    0 0 0 2px var(--white),
+    0 0 0 3.5px var(--ink);
+  pointer-events: auto;
+  transition:
+    opacity 160ms,
+    background-color 100ms;
+}
+.ui .touch-pause {
+  position: absolute;
+  top: calc(0.75rem + var(--top));
+  right: var(--in);
+  width: 3rem;
+  height: 3rem;
+  font-size: 1.25rem;
+}
+/* the finger may land a little beside it */
+.touch-pause::after {
+  content: '';
+  position: absolute;
+  inset: -0.625rem;
+}
+.ui .touch-jump {
+  width: 5rem;
+  height: 5rem;
+  font-size: 2rem;
+  line-height: 1.1;
+  text-align: center;
+}
+.touch-jump span {
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+.ui .touch-disc.held {
+  background: var(--orange);
+  color: var(--ink);
+}
+
+.touch-side {
+  position: absolute;
+  right: calc(0.5rem + var(--in));
+  bottom: calc(1.25rem + var(--bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.875rem;
+}
+.touch-moves {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+/* small direction boards: white face, ink line, the sign on its own field */
+.ui .touch-move {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: max(46px, 3rem);
+  padding: 0 0.875rem 0 0.25rem;
+  background: var(--white);
+  border-radius: 3px;
+  box-shadow:
+    inset 0 0 0 2px var(--white),
+    inset 0 0 0 3.5px rgb(12 28 43 / 0.85),
+    0 2px 6px rgb(12 28 43 / 0.28);
+  font-weight: 700;
+  font-stretch: 90%;
+  white-space: nowrap;
+  pointer-events: auto;
+  transition: background-color 100ms;
+}
+.ui .touch-move.away {
+  display: none;
+}
+.touch-move .ico {
+  box-sizing: border-box;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0.5625rem;
+  background: var(--ink);
+  color: var(--white);
+  border-radius: 2px 0 0 2px;
+}
+.ui .touch-move:is([data-move='go'], [data-move='off']) {
+  min-height: 4rem;
+  padding: 0 1.25rem 0 0.25rem;
+  font-size: var(--l);
+  background: var(--orange);
+}
+.touch-move:is([data-move='go'], [data-move='off']) .ico {
+  width: 3.5rem;
+  height: 3.5rem;
+}
+.ui .touch-move.soon {
+  background: var(--white);
+}
+.ui .touch-move.held {
+  background: #ffc29f;
+}
+.left-hand .touch-side {
+  right: auto;
+  left: calc(0.5rem + var(--out));
+  align-items: flex-start;
+}
+.left-hand .touch-moves {
+  align-items: flex-start;
+}
+.wide .touch-side {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 1rem;
+  bottom: calc(1rem + var(--bottom));
+}
+.wide .left-hand .touch-side {
+  flex-direction: row-reverse;
+}
+
+/* the stick: a ring in the snow around the thumb and the orange that marks where it is */
+.touch-stick {
+  position: absolute;
+  inset: 0;
+  transition: opacity 120ms;
+}
+.touch-ring,
+.touch-ring > i,
+.touch-knob,
+.touch-knob > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  will-change: transform;
+}
+.touch-ring > i > i,
+.touch-knob > i > i {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+}
+.touch-ring > i > i {
+  width: calc(2 * var(--reach, 64px));
+  height: calc(2 * var(--reach, 64px));
+  left: calc(-1 * var(--reach, 64px));
+  top: calc(-1 * var(--reach, 64px));
+  border: 2px solid var(--ink);
+  background: rgb(255 255 255 / 0.16);
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 0.85),
+    inset 0 0 0 2px rgb(255 255 255 / 0.85);
+  opacity: 0.75;
+}
+.touch-knob > i > i {
+  width: 3.5rem;
+  height: 3.5rem;
+  left: -1.75rem;
+  top: -1.75rem;
+  background: rgb(255 106 19 / 0.85);
+  box-shadow:
+    0 0 0 2px var(--ink),
+    0 0 0 4px var(--white);
+}
+
+/* the first ride */
+.touch-hint {
+  position: absolute;
+  left: calc(1.25rem + var(--left));
+  bottom: calc(1.25rem + var(--bottom));
+  display: grid;
+  justify-items: center;
+  gap: 0.375rem;
+  width: 11.25rem;
+  padding: 0.75rem 0.625rem 0.875rem;
+  background: rgb(255 255 255 / 0.95);
+  border-radius: 3px;
+  box-shadow:
+    inset 0 0 0 3px var(--white),
+    inset 0 0 0 4.5px rgb(12 28 43 / 0.85),
+    0 4px 10px rgb(12 28 43 / 0.28);
+  text-align: center;
+  font-weight: 700;
+  font-stretch: 90%;
+  line-height: 1.25;
+  text-wrap: balance;
+  transition: opacity 200ms;
+}
+.left-hand .touch-hint {
+  left: auto;
+  right: calc(1.25rem + var(--right));
+}
+.ui .touch-hint.high {
+  inset: calc(11.75rem + var(--top)) auto auto 50%;
+  grid-template-columns: 5rem auto;
+  align-items: center;
+  gap: 0.5rem;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 0.375rem 1rem 0.375rem 0.5rem;
+  transform: translateX(-50%);
+  text-align: left;
+}
+.tall .touch-hint.high.race {
+  top: calc(14.75rem + var(--top));
+}
+.wide .ui .touch-hint.high {
+  top: calc(0.75rem + var(--top));
+}
+.touch-hint.high .hint-drawing {
+  width: 5rem;
+  height: 3.75rem;
+}
+.touch-hint.high > span {
+  max-width: 10.5rem;
+}
+.hint-drawing {
+  width: 8rem;
+  height: 6rem;
+}
+.hint-drawing svg {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.hint-way {
+  stroke: var(--orange);
+  stroke-width: 5;
+}
+.hint-thumb {
+  fill: var(--white);
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+.hint-nail {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.touch-hint > .ico {
+  position: absolute;
+  right: -0.625rem;
+  top: -0.625rem;
+  width: 2rem;
+  height: 2rem;
+  padding: 0.375rem;
+  border-radius: 50%;
+  background: var(--green);
+  color: var(--white);
+  box-shadow: 0 0 0 2px var(--white);
+  opacity: 0;
+}
+.touch-hint.done > .ico {
+  opacity: 1;
+}
+.touch-hint.done .hint-way {
+  stroke: var(--green);
+}
+.hint-hand {
+  animation: 1.6s var(--ease) infinite;
+}
+.hint-hand.up {
+  animation-name: hint-up;
+}
+.hint-hand.down {
+  animation-name: hint-down;
+}
+.hint-hand.side {
+  animation-name: hint-side;
+  animation-duration: 2.4s;
+}
+@keyframes hint-up {
+  from {
+    transform: translateY(8px);
+  }
+  60%,
+  to {
+    transform: translateY(-14px);
+  }
+}
+@keyframes hint-down {
+  from {
+    transform: translateY(-4px);
+  }
+  60%,
+  to {
+    transform: translateY(26px);
+  }
+}
+@keyframes hint-side {
+  0%,
+  100% {
+    transform: translateX(-26px);
+  }
+  50% {
+    transform: translateX(26px);
+  }
+}

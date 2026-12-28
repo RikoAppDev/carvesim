@@ -12,6 +12,7 @@ import { LESSONS } from './lessons';
 import { disc, liftTargets, PisteMap, spawnPiste, spawnTargets, targetName, targetSub, type MapPlayer, type MapTarget } from './map';
 import { PRESETS, SKIS, WEATHERS, defaultSpawn, type Plan, type PresetId } from './plan';
 import { hosted, touchOnly } from './device';
+import { fingerTable } from './touch-help';
 import { drawTracker, FrameCheck, type Check } from './pose';
 import { ProfileView, steepest, type SplitMark } from './profile';
 
@@ -130,7 +131,14 @@ function footer(a: App): (Node | null)[] {
 }
 
 function goBoard(a: App): HTMLElement {
-  return board('go', tr(a)('go_ski'), null, () => a.start(), { 'data-go': true, disabled: !a.resort });
+  return board('go', tr(a)('go_ski'), weight(a), () => a.start(), { 'data-go': true, disabled: !a.resort });
+}
+
+/** On a phone the start says how much it downloads. */
+function weight(a: App): string | null {
+  if (!touchOnly() || !a.plan.resort) return null;
+  const mb = Math.round(a.handlers.weight(a.plan.resort) / 1e6);
+  return mb > 0 ? tr(a)('go_weight').replace('{mb}', String(mb)) : null;
 }
 
 /* ------------------------------------------------------------------- title */
@@ -146,11 +154,14 @@ export function titleScreen(a: App): Screen {
   };
   const where = r ? `${r.meta.name}, ${planPlace(a, r)}` : (RESORTS.find((x) => x.id === a.plan.resort)?.name ?? '');
   const status = loadStatus(a);
+  const start = board('go', t('go_ski'), where, () => a.start(), { 'data-first': true, disabled: !r });
+  const mb = weight(a);
+  if (mb) start.lastElementChild!.append(h('span', null, mb));
   const post = h(
     'nav',
     { class: 'signpost', 'aria-label': 'CarveSim' },
     h('i', { class: 'post' }),
-    board('go', t('go_ski'), where, () => a.start(), { 'data-first': true, disabled: !r }),
+    start,
     board('blue', t('mode_free'), t('mode_free_sub'), go('free')),
     board('red', t('mode_race'), t('mode_race_sub'), go('race')),
     board('green', t('mode_school'), t('mode_school_sub'), go('school')),
@@ -164,10 +175,9 @@ export function titleScreen(a: App): Screen {
       h(
         'div',
         { class: 'title-foot' },
-        touchOnly() ? h('p', { class: 'needs-keys' }, t('needs_keys')) : null,
-        plate(t('webcam'), 'camera', () => a.open('tracker')),
+        touchOnly() ? null : plate(t('webcam'), 'camera', () => a.open('tracker')),
         plate(t('settings'), 'sliders', () => a.open('settings')),
-        plate(t('controls'), 'keys', () => a.open('controls')),
+        plate(t('controls'), touchOnly() ? 'thumb' : 'keys', () => a.open('controls')),
         plate(t('about'), 'info', () => a.open('about')),
       ),
       h('div', { class: 'title-lang' }, languageSwitch(a)),
@@ -295,7 +305,7 @@ function freeScreen(a: App): Screen {
   map.setResort(r, targets);
   map.select(targets[a.plan.spawn] ?? null, false);
   return {
-    el: frame(a, t('mode_free'), { tools: resortTabs(a), side: [h('h2', null, t('where_start')), h('p', { class: 'note' }, t('pick_on_map')), list], foot: footer(a), stage: map.el, cls: 'with-map' }),
+    el: frame(a, t('mode_free'), { tools: resortTabs(a), side: [h('h2', null, t('where_start')), h('p', { class: 'note' }, t(touchOnly() ? 'tap_on_map' : 'pick_on_map')), list], foot: footer(a), stage: map.el, cls: 'with-map' }),
     dispose: () => map.destroy(),
   };
 }
@@ -362,7 +372,7 @@ function raceScreen(a: App): Screen {
       ],
       foot: footer(a),
       stage: h('div', { class: 'stage-split' }, map.el, strip),
-      cls: 'with-map',
+      cls: 'with-map flow',
     }),
     dispose: () => {
       map.destroy();
@@ -414,7 +424,7 @@ function schoolScreen(a: App): Screen {
   );
   list.append(...rows);
   show(a.plan.lesson);
-  return { el: frame(a, t('mode_school'), { tools: resortTabs(a), side: [h('h2', null, t('which_lesson')), list], foot: footer(a), stage: sheet }) };
+  return { el: frame(a, t('mode_school'), { tools: resortTabs(a), side: [h('h2', null, t('which_lesson')), list], foot: footer(a), stage: sheet, cls: 'pupils' }) };
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -507,7 +517,7 @@ export function conditionsScreen(a: App): Screen {
         p.mode === 'race' ? null : skiField,
         p.mode === 'race'
           ? field(t('opponents'), t('opponents_help'), opponentSlider(a))
-          : field(t('traffic'), t('traffic_help'), slider(t('traffic'), { min: 0, max: 60, step: 5, value: p.traffic, format: (v) => (v === 0 ? t('traffic_none') : intStr(v)) }, (v) => {
+          : field(t('traffic'), t(touchOnly() ? 'traffic_help_touch' : 'traffic_help'), slider(t('traffic'), { min: 0, max: 60, step: 5, value: p.traffic, format: (v) => (v === 0 ? t('traffic_none') : intStr(v)) }, (v) => {
               p.traffic = v;
               a.savePlan();
             })),
@@ -526,7 +536,7 @@ export function conditionsScreen(a: App): Screen {
   );
   list.append(...rows);
   details();
-  return { el: frame(a, t('conditions'), { side: [h('h2', null, t('presets_title')), list], foot: [goBoard(a)], stage }) };
+  return { el: frame(a, t('conditions'), { side: [h('h2', null, t('presets_title')), list], foot: [goBoard(a)], stage, cls: 'flow' }) };
 }
 
 function assistField(a: App): HTMLElement {
@@ -601,22 +611,26 @@ export function settingsScreen(a: App): Screen {
       a,
       t('settings'),
       h('h2', null, t('set_game')),
-      field(
-        t('control'),
-        t('control_help'),
-        segmented(t('control'), opt('c_', ['keys', 'gamepad', 'camera'] as const), s.control, (v) => {
-          a.change({ control: v });
-          if (v === 'camera') a.open('tracker');
-        }),
-      ),
-      figureField(a),
-      field(t('view'), t('view_help'), segmented(t('view'), opt('v_', ['chase', 'first', 'drone', 'side'] as const satisfies readonly CameraMode[]), s.camera, (v) => a.change({ camera: v }))),
+      ...(touchOnly()
+        ? [field(t('hand'), t('hand_help'), segmented(t('hand'), opt('hand_', ['right', 'left'] as const), s.hand, (v) => a.change({ hand: v })))]
+        : [
+            field(
+              t('control'),
+              t('control_help'),
+              segmented(t('control'), opt('c_', ['keys', 'gamepad', 'camera'] as const), s.control, (v) => {
+                a.change({ control: v });
+                if (v === 'camera') a.open('tracker');
+              }),
+            ),
+            figureField(a),
+          ]),
+      field(t('view'), t(touchOnly() ? 'view_help_touch' : 'view_help'), segmented(t('view'), opt('v_', ['chase', 'first', 'drone', 'side'] as const satisfies readonly CameraMode[]), s.camera, (v) => a.change({ camera: v }))),
       assistField(a),
       field(t('lift_mode'), t('lift_mode_help'), segmented(t('lift_mode'), opt('lm_', ['hand', 'auto'] as const), s.lifts, (v) => a.change({ lifts: v }))),
       field(t('rules'), t('rules_help'), toggle(t('rules'), s.rules, (v) => a.change({ rules: v }))),
       field(t('telemetry'), t('telemetry_help'), toggle(t('telemetry'), s.telemetry, (v) => a.change({ telemetry: v }))),
       h('h2', null, t('set_picture')),
-      field(t('quality'), t('quality_help'), segmented(t('quality'), opt('q_', ['low', 'medium', 'high', 'ultra'] as const), s.quality, (v) => a.change({ quality: v }))),
+      field(t('quality'), t(touchOnly() ? 'quality_help_touch' : 'quality_help'), segmented(t('quality'), opt('q_', ['low', 'medium', 'high', 'ultra'] as const), s.quality, (v) => a.change({ quality: v }))),
       field(t('resolution'), t('resolution_help'), slider(t('resolution'), { min: 50, max: 100, step: 5, value: Math.round(s.resolution * 100), format: pct }, (v) => a.change({ resolution: v / 100 }))),
       field(t('reduced'), t('reduced_help'), toggle(t('reduced'), s.reducedMotion, (v) => a.change({ reducedMotion: v }))),
       full,
@@ -669,6 +683,17 @@ export const CONTROLS: readonly { action: string; keys: readonly string[]; pad: 
 export function controlsScreen(a: App): Screen {
   const t = tr(a);
   const caps = (list: readonly string[]): HTMLElement => h('span', { class: 'caps' }, ...list.map((k) => h('kbd', null, /^[kp]_/.test(k) ? t(k) : k)));
+  if (touchOnly())
+    return {
+      el: sheet(
+        a,
+        t('controls'),
+        fingerTable(t),
+        h('h2', null, t('pad')),
+        h('p', { class: 'note' }, t('pad_on_phone')),
+        h('table', { class: 'keys' }, h('tbody', null, ...CONTROLS.map((c) => h('tr', null, h('th', { scope: 'row' }, t(c.action), c.note ? h('span', null, t(c.note)) : null), h('td', null, caps(c.pad)))))),
+      ),
+    };
   return {
     el: sheet(
       a,
@@ -816,8 +841,8 @@ export function pauseScreen(a: App): Screen {
         'div',
         { class: 'title-foot' },
         plate(t('settings'), 'sliders', () => a.open('settings')),
-        plate(t('controls'), 'keys', () => a.open('controls')),
-        plate(t('webcam'), 'camera', () => a.open('tracker')),
+        plate(t('controls'), touchOnly() ? 'thumb' : 'keys', () => a.open('controls')),
+        touchOnly() ? null : plate(t('webcam'), 'camera', () => a.open('tracker')),
         plate(t('about'), 'info', () => a.open('about')),
       ),
       s.distance > 0
@@ -890,7 +915,7 @@ export function mapScreen(a: App): Screen {
   const course = a.playing === 'race' ? r.meta.courses.find((c) => c.id === a.plan.course) : null;
   if (course) map.showCourse(course);
   return {
-    el: frame(a, t('map'), { side: [h('p', { class: 'note' }, t(free ? 'teleport_hint' : 'map_look')), list], foot: free ? [go] : undefined, stage: map.el, cls: 'with-map' }),
+    el: frame(a, t('map'), { side: [h('p', { class: 'note' }, t(free ? 'teleport_hint' : 'map_look')), list], foot: free ? [go] : undefined, stage: map.el, cls: `with-map ${free ? '' : 'only-map'}` }),
     dispose: () => map.destroy(),
   };
 }
@@ -959,6 +984,7 @@ export function resultsScreen(a: App, rows: ResultRow[], course: RaceCourse, spl
         profile.el,
       ),
     ),
+    cls: 'flow finished',
   });
   return { el, dispose: () => profile.destroy() };
 }

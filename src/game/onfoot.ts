@@ -72,6 +72,16 @@ export class OnFoot {
     return this.guide !== null;
   }
 
+  /** What the feet are at, for the buttons on a touch screen. */
+  get doing(): 'skis' | 'busy' | 'walk' | 'led' | 'far' {
+    if (this.rescuing || this.lapse !== 'none' || this.walker.busy || this.plan !== 'none') return 'busy';
+    if (this.guide) {
+      const p = this.walker.position;
+      return this.guide.remaining(p.x, p.z) > LAPSE_FROM ? 'far' : 'led';
+    }
+    return this.active ? 'walk' : 'skis';
+  }
+
   /** The picture is dark. */
   get hidden(): boolean {
     return this.alpha === 1;

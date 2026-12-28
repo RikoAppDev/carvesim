@@ -17,6 +17,9 @@ const SHARED: readonly string[] = [...SKIER_FILES, ...ROCK_FILES, ...TREE_FILES,
 /** Part of the bar that belongs to the download; the rest is for building the resort. */
 const DOWNLOAD = 0.92;
 
+/** Bytes that still have to come before a resort can be skied. */
+export const weightOf = (id: ResortId, furnished: boolean, queue: Downloads = files): number => queue.missing([...resortFiles(id), ...(furnished ? [] : SHARED)]);
+
 /** Everything that has to arrive and be built before a resort can be skied, as one share that only grows. */
 export class Haul {
   /** Share of the building work that is done. */

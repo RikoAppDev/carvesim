@@ -201,7 +201,7 @@ export class PisteMap {
 
   private fitBox(b: Box, animated: boolean): void {
     if (!this.w) return;
-    const k = Math.min((this.w - 150) / Math.max(200, b.x1 - b.x0), (this.hgt - 130) / Math.max(200, b.z1 - b.z0));
+    const k = Math.min((this.w - Math.min(150, this.w * 0.3)) / Math.max(200, b.x1 - b.x0), (this.hgt - Math.min(130, this.hgt * 0.28)) / Math.max(200, b.z1 - b.z0));
     if (this.geo && b === this.geo.box) this.kFit = k;
     const x = (b.x0 + b.x1) / 2;
     const z = (b.z0 + b.z1) / 2;
@@ -306,7 +306,7 @@ export class PisteMap {
     const up = (e: PointerEvent): void => {
       if (!this.pointers.delete(e.pointerId)) return;
       c.style.cursor = '';
-      if (e.type === 'pointerup' && this.moved <= 5 && this.pointers.size === 0) {
+      if (e.type === 'pointerup' && this.moved <= (e.pointerType === 'mouse' ? 5 : 12) && this.pointers.size === 0) {
         const r = c.getBoundingClientRect();
         this.click(e.clientX - r.left, e.clientY - r.top, e.pointerType !== 'mouse');
       }
@@ -490,6 +490,11 @@ export class PisteMap {
         this.cx = this.player.x;
         this.cz = this.player.z;
         this.k = Math.max(this.k, 0.22);
+      } else if (this.selected && this.w < 480) {
+        // On a phone a whole resort is a knot of lines, so the map opens around the start.
+        this.cx = this.selected.x;
+        this.cz = this.selected.z;
+        this.k = Math.max(this.k, 0.12);
       }
     }
     cancelAnimationFrame(this.frame);

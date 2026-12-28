@@ -54,24 +54,31 @@ export class AudioEngine {
   constructor() {
     if (typeof document === 'undefined') return;
     document.addEventListener('visibilitychange', () => this.visibility(document.hidden));
-    /* A browser starts sound only after a click or a key; a gamepad does not count, so the next one of those is taken. */
+    /*
+     * A browser starts sound only after a click or a key; a gamepad does not count, so the next one of those is taken.
+     * Of a finger only its end counts. After a call the sound of a phone comes back in the same way.
+     */
     const unlock = () => {
-      if (this.wanted && this.ctx?.state === 'suspended' && !document.hidden) void this.ctx.resume();
+      if (this.locked) this.start();
     };
-    addEventListener('pointerdown', unlock, true);
-    addEventListener('keydown', unlock, true);
+    for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) addEventListener(type, unlock, true);
   }
 
   /** The browser still holds the sound back. */
   get locked(): boolean {
-    return this.wanted && this.ctx?.state === 'suspended' && !document.hidden;
+    return this.wanted && this.ctx !== null && this.ctx.state !== 'running' && !document.hidden;
+  }
+
+  /** A browser may refuse, or not answer before the next touch. */
+  private start(): Promise<void> {
+    return this.ctx!.resume().catch(() => undefined);
   }
 
   /** Starts the engine without bringing back the sounds of a paused run: for the menus. */
   async unlock(): Promise<void> {
     if (!this.ctx) this.build();
     this.wanted = true;
-    if (this.ctx!.state !== 'running') await this.ctx!.resume();
+    if (this.ctx!.state !== 'running') await this.start();
   }
 
   /** The run goes on. */
@@ -97,9 +104,9 @@ export class AudioEngine {
   private visibility(hidden: boolean): void {
     const c = this.ctx;
     if (!c) return;
-    if (!hidden && this.wanted) void c.resume();
+    if (!hidden && this.wanted) void this.start();
     this.ramp(this.out, hidden ? 0 : 1);
-    if (hidden) setTimeout(() => document.hidden && void c.suspend(), FADE * 2000);
+    if (hidden) setTimeout(() => document.hidden && void c.suspend().catch(() => undefined), FADE * 2000);
   }
 
   setVolume(v: number): void {

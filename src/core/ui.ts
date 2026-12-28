@@ -41,6 +41,8 @@ export interface Settings {
   rules: boolean;
   /** Queueing, getting on and off a lift: by the player or without him. */
   lifts: 'hand' | 'auto';
+  /** Side of a touch screen on which the buttons lie. */
+  hand: 'right' | 'left';
 }
 
 /** A hard hit of the player: against what, and the speed across the surface, m/s. */
@@ -80,6 +82,8 @@ export interface UIHandlers {
   onBrowse(id: ResortId): void;
   /** The download has given up and the player wants another try. */
   onRetry(): void;
+  /** Bytes that still have to come before this resort can be skied. */
+  weight(id: ResortId): number;
 }
 
 export interface RaceView {
@@ -136,6 +140,8 @@ export interface HudData {
   tracker: TrackerView | null;
   /** Hints name the buttons of the pad instead of keys. */
   pad?: boolean;
+  /** Fingers steer: what can be done here has buttons of its own. */
+  touch?: boolean;
   fps: number;
   /** Other skiers as x, z pairs for the map. */
   others: Float32Array;

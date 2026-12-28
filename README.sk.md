@@ -14,7 +14,7 @@ pnpm build
 pnpm preview
 ```
 
-Na Macu stačí po `pnpm install` dvakrát kliknúť na `Hraj.command`. Okno terminálu nechaj počas hrania otvorené. Pri vývoji použi `pnpm dev`. Najlepšie beží v Chrome.
+Na Macu stačí po `pnpm install` dvakrát kliknúť na `Hraj.command`. Okno terminálu nechaj počas hrania otvorené. Pri vývoji použi `pnpm dev`. Na počítači beží najlepšie v Chrome. Na telefóne a tablete sa hrá [dotykom](#dotyk).
 
 ## Čo v hre je
 
@@ -41,9 +41,24 @@ Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des R
 | Dôjsť pešo na zjazdovku | podržať F | podržať B |
 | Mapa, pohľad, reštart, pauza | M, C, R, Esc | View, Y, podrž RB, Menu |
 
+### Dotyk
+
+S telefónom na výšku stačí jeden palec. Na šírku môže druhý palec riadiť rýchlosť.
+
+| Akcia | Prsty |
+|---|---|
+| Zatáčanie | polož palec kamkoľvek do dolnej časti obrazu a potiahni ho do strany; keď ho zdvihneš, lyže idú rovno |
+| Odpich, potom zjazdový postoj; posun v rade a výstup z lanovky | potiahni hore |
+| Brzdenie; úplne dole zastavenie naprieč svahom | potiahni nadol |
+| Skok | podrž a pusti tlačidlo Skok, potiahnutím na ňom zatáčaš |
+| Rozhliadnutie | potiahni prstom v hornej časti obrazu |
+| Lanovka, lyže, cesta na zjazdovku, pluh, mapa, pohľad, reštart | tlačidlá, ktoré sa ukážu, keď sa dajú použiť |
+
+Na notebooku s dotykovou obrazovkou sa ovládanie ukáže pri prvom dotyku v hre a zmizne pri prvom klávese. Zatiaľ je vyskúšané so simulovanými prstami v prehliadačoch Chromium a WebKit a v Safari v simulátore iPhonu, na skutočných telefónoch ešte nie.
+
 ### Jazda s webkamerou
 
-V nastaveniach zapni ovládanie kamerou, postav sa asi dva metre od nej a chvíľu stoj rovno. Náklon tela zatáča, podrep zníži postoj, široký postoj urobí pluh, výskok je skok. Obraz spracúva len tvoj počítač, nikam sa neposiela.
+Na počítači v nastaveniach zapni ovládanie kamerou, postav sa asi dva metre od nej a chvíľu stoj rovno. Náklon tela zatáča, podrep zníži postoj, široký postoj urobí pluh, výskok je skok. Obraz spracúva len tvoj počítač, nikam sa neposiela.
 
 ## Ako hra vznikla
 
