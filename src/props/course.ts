@@ -6,6 +6,7 @@ import { letGo } from '../core/pictures';
 import type { V3 } from '../core/types';
 import { paintedLane, smoothLine, type CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
+import type { Envelope } from '../lifts/envelope';
 import { COUNTDOWN } from '../game/race';
 import { Bodies } from './bodies';
 import { Geo, MATS, type Mat } from './kit/geo';
@@ -191,7 +192,7 @@ export class Course {
   private clockAt = -1;
   private clockShows = 0;
 
-  constructor(parent: Object3D, kit: Material, patch: Patch | undefined, private readonly terrain: Slope, quality: number, private readonly blocked: (x: number, z: number) => boolean) {
+  constructor(parent: Object3D, kit: Material, patch: Patch | undefined, private readonly terrain: Slope, quality: number, private readonly blocked: (x: number, z: number) => boolean, private readonly envelope?: Envelope) {
     this.root.name = 'course';
     this.root.matrixAutoUpdate = false;
     parent.add(this.root);
@@ -248,6 +249,14 @@ export class Course {
     this.nets = new Nets(this.netMesh, this.banners, this.pole, terrain);
     for (const m of [this.netMesh, this.dye, this.banners]) fill(m, ribbon());
     this.show(null);
+  }
+
+  /** True where something `r` thick and `up` metres high between two points would stand in the way of the carriers of a lift. */
+  private inWay(ax: number, az: number, bx: number, bz: number, r: number, up: number): boolean {
+    const { envelope: e, terrain: t } = this;
+    if (!e) return false;
+    const [ha, hb] = [t.height(ax, az), t.height(bx, bz)];
+    return e.blocked(ax, az, bx, bz, r, Math.min(ha, hb) - 0.3, Math.max(ha, hb) + up);
   }
 
   private mesh(m: Material, name: string, cast: boolean): Mesh {
@@ -578,7 +587,10 @@ export class Course {
         for (let i = 1; i + 1 < n; i++) if (off[i] && off[i - 1] && off[i + 1]) off[i] = Math.max(Math.min(off[i], speed ? 11 : 9.5), (off[i - 1] + off[i] * 2 + off[i + 1]) / 4);
       // Nets pass in front of buildings and end where there is no room for them.
       for (let i = 0; i < n; i++) {
-        const hit = (r: number) => this.blocked(line.x[i] - line.dz[i] * r * side, line.z[i] + line.dx[i] * r * side);
+        const hit = (r: number) => {
+          const [px, pz] = [line.x[i] - line.dz[i] * r * side, line.z[i] + line.dx[i] * r * side];
+          return this.blocked(px, pz) || this.inWay(px, pz, px, pz, kind[i] === 2 ? 2.2 : 1.8, kind[i] === 2 ? 4.6 : 2.5);
+        };
         for (let r = room; off[i] && r <= off[i] + 6; r += 1.5)
           if (hit(r)) off[i] = r - 7 >= room ? r - 7 : 0;
         if (off[i] && !clear(i)) off[i] = 0;
@@ -747,7 +759,11 @@ export class Course {
     for (let a = -W; a <= W; a += W / 3) for (const b of [0, L / 2, L]) y = Math.max(y, Math.min(gy(a, b), gy(0, 0) + 1.2));
     const H = y + 2.85;
     // A hut needs fairly level ground; on a steep slope there is only the starting gate.
-    const open = gy(0, L) - gy(0, 0) > 0.4 * L;
+    const beam = (b: number) => {
+      const [p, q] = [at(-W - 0.8, b), at(W + 0.8, b)];
+      return this.inWay(p.x, p.z, q.x, q.z, 1.8, 5.6);
+    };
+    const open = gy(0, L) - gy(0, 0) > 0.4 * L || beam(0.5) || beam(L / 2) || beam(L);
     const timber: Mat = { ...MATS.timber, color: 0x8a5f38, snow: 0.1 };
     const planks: Mat = { ...MATS.planks, color: 0x7b5734, snow: 0 };
     const rise = W * 0.17;
@@ -926,7 +942,7 @@ export class Course {
     for (; depth < want; depth += 2)
       for (let a = -11; a <= 11; a += 1.1) {
         const p = at(a, depth + 2);
-        if (this.hard(p.x, p.z, 1.2)) return depth;
+        if (this.hard(p.x, p.z, 1.2) || this.inWay(p.x, p.z, p.x, p.z, 1.2, 1.4)) return depth;
       }
     return depth;
   }
@@ -1026,14 +1042,21 @@ export class Course {
     }
     for (let b = depth - C - 2.5; b >= -14; b -= 2.5) ring.push(at(Math.min(R, width / 2 + 4 + Math.max(0, b + 8) * 0.8), b));
     // Keep to ground that is not too far below or above the finish.
-    const fence = new NetRun('fence', 1, 0, 1.25, ring, -1, t);
-    this.nets.runs.push(fence);
-    this.nets.sheet(nets, fence, 0, 0.02, 1.25, 0.05, [0.012, 0.09, 0.42], 2.5);
-    this.fenceBoards(boards, fence, -1, 0.12, 1.0, 1, 1);
     const m = this.m;
-    for (let i = 0; i < fence.n; i += FINE) {
-      m.makeScale(1.3, 0.74, 1.3).setPosition(fence.x[i], fence.y[i], fence.z[i]);
-      this.nets.stake(fence, 0, i, m, [0.8, 0.8, 0.82]);
+    // It stops on either side of a lift.
+    for (let i = 0, from = 0; i <= ring.length; i++) {
+      if (i < ring.length && !this.inWay(ring[i].x, ring[i].z, ring[i].x, ring[i].z, 1.3, 1.4)) continue;
+      const part = ring.slice(from, i);
+      from = i + 1;
+      if (part.length < 4) continue;
+      const fence = new NetRun('fence', 1, 0, 1.25, part, -1, t);
+      this.nets.runs.push(fence);
+      this.nets.sheet(nets, fence, 0, 0.02, 1.25, 0.05, [0.012, 0.09, 0.42], 2.5);
+      this.fenceBoards(boards, fence, -1, 0.12, 1.0, 1, 1);
+      for (let k = 0; k < fence.n; k += FINE) {
+        m.makeScale(1.3, 0.74, 1.3).setPosition(fence.x[k], fence.y[k], fence.z[k]);
+        this.nets.stake(fence, 0, k, m, [0.8, 0.8, 0.82]);
+      }
     }
     const seed = random(77);
     const tints = [[0.36, 0.03, 0.03], [0.02, 0.07, 0.2], [0.42, 0.24, 0.03], [0.02, 0.02, 0.025], [0.025, 0.028, 0.035], [0.4, 0.4, 0.4], [0.03, 0.12, 0.08], [0.2, 0.04, 0.1], [0.05, 0.18, 0.26], [0.06, 0.065, 0.075], [0.18, 0.14, 0.09]];
@@ -1052,7 +1075,7 @@ export class Course {
       const f = seed();
       const px = p.x + (q.x - p.x) * f + nx * back;
       const pz = p.z + (q.z - p.z) * f + nz * back;
-      if (this.hard(px, pz, 0.4)) continue;
+      if (this.hard(px, pz, 0.4) || this.inWay(px, pz, px, pz, 0.45, 2.3)) continue;
       i++;
       const k2 = 0.92 + seed() * 0.14;
       m.makeRotationY(Math.atan2(nx, nz) + (seed() - 0.5) * 0.9).multiply(this.q.makeRotationX((seed() - 0.5) * 0.08)).multiply(this.q.makeScale(k2, k2, k2)).setPosition(px, t.height(px, pz) - 0.02, pz);
@@ -1065,8 +1088,12 @@ export class Course {
   }
 
   private scoreboard(setup: CourseSetup, g: Geo, boards: Ribbon, at: (a: number, b: number) => { x: number; z: number }, gy: (a: number, b: number) => number, yaw: number, R: number) {
-    const a = R + 9;
-    const b = 22;
+    const place = [[R + 9, 22], [R + 9, 12], [R + 9, 34], [-R - 9, 22], [-R - 9, 12], [-R - 9, 34]].find(([a, b]) => {
+      const p = at(a, b);
+      return !this.inWay(p.x, p.z, p.x, p.z, 3.6, 7);
+    });
+    if (!place) return;
+    const [a, b] = place;
     const p = at(a, b);
     const y = gy(a, b);
     // Faces the run-out and the finish line.

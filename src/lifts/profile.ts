@@ -1,4 +1,6 @@
 import type { Building, Lift, LiftType, TerrainSampler } from '../core/types';
+import { roofTop } from '../props/plan';
+import { chairWidth, GONDOLA, TRAM } from './carriers';
 
 /** Dimensions of one ropeway, metres and seconds. */
 export interface LiftSpec {
@@ -38,6 +40,23 @@ export const boardAt = (s: LiftSpec) => (s.type === 'gondola' ? 4.2 : s.type ===
 export const unloadAt = (s: LiftSpec) =>
   s.type === 'gondola' ? 9 : s.type === 'drag_lift' ? Math.max(7, s.speed * (SWITCH + 0.46 * s.speed) + 0.4) : !s.detachable ? 5 : 8;
 
+/** Ramp on which people glide away from the place where they get off: metres before the top wheel where it begins, length and height. */
+export interface Ramped {
+  from: number;
+  run: number;
+  drop: number;
+}
+
+/**
+ * The ramp falls by about an eighth, inside the 10 to 15 % of the Austrian Sessellift-Richtlinie (6.4.13): it takes a skier
+ * who does nothing past the turning carriers and off the platform. People whom a T-bar lets go are the faster the less they have to fall.
+ */
+export const exitRamp = (s: LiftSpec): Ramped | null =>
+  s.type === 'chair_lift' ? { from: unloadAt(s) - 0.4, run: 4.8, drop: 0.54 }
+  : s.type === 'drag_lift' ? { from: unloadAt(s) + 1.6, run: 4, drop: 0.74 - Math.max(2.1, Math.min(2.9, s.speed)) ** 2 / 19.6 }
+  : s.type === 'magic_carpet' ? { from: -1.2, run: 4.4, drop: 0.52 }
+  : null;
+
 /** Seconds behind the unloading line at which the safety switch stops the lift. */
 export const SWITCH = 0.95;
 
@@ -55,7 +74,7 @@ export function liftSpec(l: Lift): LiftSpec {
     case 'cable_car':
       return {
         type: l.type, seats, detachable: false, bubble: false, gauge: 9.5, drop: 8.3, seat: 8.2, clear: 5,
-        railUp: 8.35, minTower: 22, maxTower: 85, curve: 2.3e-4, terminal: 17, speed: l.speed, slow: 0.4, headway: 0, train: 5,
+        railUp: 8.35, minTower: 22, maxTower: 85, curve: 2.3e-4, terminal: 19.5, speed: l.speed, slow: 0.4, headway: 0, train: 5,
       };
     case 'drag_lift':
       return {
@@ -196,11 +215,25 @@ export function platformHeight(t: TerrainSampler, x: number, z: number, dx: numb
 /** A tower costs nothing on free ground, up to a few points on a groomed run and 100 or more in a race line. */
 export type SiteCost = (x: number, z: number, radius: number) => number;
 
+/** Most by which the hill inside a hall raises its floor, metres. */
+const RAISE = 0.9;
+/** Floor of a hall in metres from the wheel: behind it (negative), in front of it, and half its width. */
+export interface Floor {
+  back: number;
+  front: number;
+  half: number;
+}
+
+/** Height in the world of what stands or runs under a line at a point, up to `r` metres beside it; -Infinity where there is nothing. */
+export type Overhead = (x: number, z: number, r: number) => number;
+/** From the lowest point of a loaded carrier down to a roof or another lift: skis that hang and a metre to spare, metres. */
+const ABOVE = 1.8;
+
 /**
  * Rope line of an aerial lift. Tower heights follow from three conditions: free height under the carriers,
  * rope pressing on the sheaves (or a hold-down tower where the ground is hollow) and bounded angles at towers.
  */
-export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Building[], site: SiteCost = () => 0): Profile {
+export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Building[], site: SiteCost = () => 0, halls: [Floor | null, Floor | null] = [null, null], under: Overhead = () => -Infinity, lift: readonly [number, number] = [0, 0], again = 3): Profile {
   const spec = liftSpec(l);
   const plan = planPath(l, spec);
   const L0 = plan.length;
@@ -211,6 +244,7 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
   const dx = new Float32Array(n);
   const dz = new Float32Array(n);
   const ground = new Float32Array(n);
+  const wing = (spec.type === 'gondola' ? GONDOLA.a : spec.type === 'cable_car' ? TRAM.a : chairWidth(spec.seats) / 2) + 0.2 * spec.drop;
   {
     let seg = 0;
     let s0 = 0;
@@ -235,6 +269,8 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
         g ? terrain.height(px[i] - dz[i] * g, pz[i] + dx[i] * g) : -Infinity,
         g ? terrain.height(px[i] + dz[i] * g, pz[i] - dx[i] * g) : -Infinity,
       );
+      // On a slope across the line the snow comes nearest to the outer end of a carrier.
+      if (g && spec.type !== 'drag_lift') for (const e of [-g - wing, wing - g, g - wing, g + wing]) ground[i] = Math.max(ground[i], terrain.height(px[i] - dz[i] * e, pz[i] + dx[i] * e));
     }
   }
   const at = (s: number) => Math.max(0, Math.min(n - 1, Math.round(s / step)));
@@ -246,7 +282,9 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
   const z1 = Math.max(pz[0], pz[n - 1]) + 40;
   for (const b of buildings) {
     if (b.poly[0] < x0 || b.poly[0] > x1 || b.poly[1] < z0 || b.poly[1] > z1) continue;
+    if (spec.type === 'drag_lift') break;
     let r = 0;
+    const roof = roofTop(b, (x, z) => terrain.height(x, z));
     for (let k = 0; k < b.poly.length; k += 2) r = Math.max(r, Math.hypot(b.poly[k] - b.poly[0], b.poly[k + 1] - b.poly[1]));
     for (let i = at(spec.terminal + 14); i < at(L0 - spec.terminal - 14); i += 2) {
       const bx = px[i] - b.poly[0];
@@ -254,8 +292,12 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
       if (bx * bx + bz * bz > (r + 6) * (r + 6)) continue;
       const g = spec.gauge / 2;
       if (inPoly(b.poly, px[i] - dz[i] * g, pz[i] + dx[i] * g) || inPoly(b.poly, px[i] + dz[i] * g, pz[i] - dx[i] * g) || inPoly(b.poly, px[i], pz[i]))
-        need[i] = need[i + 1] = Math.max(need[i], b.height + 4 + spec.drop);
+        for (const k of [i, i + 1]) need[k] = Math.max(need[k], roof - ground[k] + spec.drop + ABOVE);
     }
+  }
+  for (let i = 0; i < n; i += 2) {
+    const h = under(px[i], pz[i], spec.gauge / 2 + wing + 1.5);
+    if (h > -Infinity) for (const k of [i, Math.min(n - 1, i + 1)]) need[k] = Math.max(need[k], h - ground[k] + spec.drop + ABOVE);
   }
 
   const T = spec.terminal;
@@ -269,8 +311,25 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
       for (let b = -wide; b <= wide + 0.01; b += wide / 4) h = Math.max(h, terrain.height(px[i] + dx[i] * a * dir - dz[i] * b, pz[i] + dz[i] * a * dir + dx[i] * b));
     return h + 0.06;
   };
-  const y0 = Math.max(pad(0, 1), platformHeight(terrain, px[at(T * 0.6)], pz[at(T * 0.6)], dx[0], dz[0], half));
-  const y1 = Math.max(pad(n - 1, -1), platformHeight(terrain, px[at(L0 - T * 0.6)], pz[at(L0 - T * 0.6)], dx[n - 1], dz[n - 1], half));
+  // People walk all over the floor of a hall, so the hill stays below it where the platform can be raised that far.
+  const floor = (y: number, i: number, dir: 1 | -1, f: Floor | null) => {
+    if (!f) return y;
+    let h = -Infinity;
+    for (let a = f.back; a <= f.front + 0.01; a++)
+      for (let b = -f.half; b <= f.half; b += 0.95) h = Math.max(h, terrain.height(px[i] + dx[i] * a * dir - dz[i] * b, pz[i] + dz[i] * a * dir + dx[i] * b));
+    return Math.max(y, Math.min(h + 0.06, y + RAISE));
+  };
+  const y0 = floor(Math.max(pad(0, 1), platformHeight(terrain, px[at(T * 0.6)], pz[at(T * 0.6)], dx[0], dz[0], half)), 0, 1, halls[0]) + lift[0];
+  let y1 = floor(Math.max(pad(n - 1, -1), platformHeight(terrain, px[at(L0 - T * 0.6)], pz[at(L0 - T * 0.6)], dx[n - 1], dz[n - 1], half)), n - 1, -1, halls[1]) + lift[1];
+  const ramp = exitRamp(spec);
+  if (ramp) {
+    // The snow behind the wheel, over which people leave, lies below the foot of the ramp.
+    let h = -Infinity;
+    const wide = spec.gauge / 2 + 3;
+    for (let a = -spec.gauge / 2 - 6; a <= ramp.from - ramp.run; a++)
+      for (let b = -wide; b <= wide + 0.01; b += wide / 5) h = Math.max(h, terrain.height(px[n - 1] - dx[n - 1] * a - dz[n - 1] * b, pz[n - 1] - dz[n - 1] * a + dx[n - 1] * b));
+    y1 = Math.max(y1, Math.min(h + 0.06 + ramp.drop, y1 + ramp.drop + 1));
+  }
 
   // The rope leaves a terminal at its front, level with the rail.
   const nodes: Node[] = [{ s: Math.min(T, L0 * 0.2), h: y0 + spec.railUp, g: y0, fixed: true, min: 0 }];
@@ -505,6 +564,17 @@ export function solveProfile(l: Lift, terrain: TerrainSampler, buildings: Buildi
     }
   }
   for (let i = 0; i < n; i++) slope[i] = (y[Math.min(n - 1, i + 1)] - y[Math.max(0, i - 1)]) / ((Math.min(n - 1, i + 1) - Math.max(0, i - 1)) * step);
+
+  // Where the hill rises right in front of a station, its platform goes up instead of the line.
+  if (spec.clear > 2.5 && again) {
+    const short = [0, 0];
+    for (let i = at(T); i <= at(L0 - T); i++) {
+      const s = i * step;
+      const e = Math.min(s, L0 - s) - T;
+      if (e < 40) short[s < L0 / 2 ? 0 : 1] = Math.max(short[s < L0 / 2 ? 0 : 1], ground[i] + spec.drop + 0.1 - y[i]);
+    }
+    if (short[0] > 0 || short[1] > 0) return solveProfile(l, terrain, buildings, site, halls, under, [Math.min(3, lift[0] + short[0]), Math.min(3, lift[1] + short[1])], again - 1);
+  }
 
   const towers: Tower[] = [];
   let maxBreak = 0;

@@ -172,30 +172,38 @@ export interface CabinShape {
   /** Lower and upper edge of the windows above the floor. */
   sill: number;
   head: number;
-  doors: number;
+  /** Middles of the doors on either side, and half their width. */
+  doors: number[];
+  door: number;
   bench: boolean;
   racks: boolean;
 }
 
-export const GONDOLA: CabinShape = { a: 1.0, b: 1.13, h: 2.2, floor: -3.9, corner: 0.34, sill: 0.62, head: 1.98, doors: 1, bench: true, racks: true };
-export const TRAM: CabinShape = { a: 1.75, b: 3.3, h: 2.75, floor: -8.2, corner: 0.45, sill: 1.0, head: 2.25, doors: 2, bench: false, racks: false };
-export const TRAIN: CabinShape = { a: 1.33, b: 7.6, h: 2.9, floor: 0, corner: 0.3, sill: 0.95, head: 2.2, doors: 3, bench: true, racks: false };
+export const GONDOLA: CabinShape = { a: 1.0, b: 1.13, h: 2.2, floor: -3.9, corner: 0.34, sill: 0.62, head: 1.98, doors: [0], door: 0.5, bench: true, racks: true };
+export const TRAM: CabinShape = { a: 1.75, b: 3.3, h: 2.75, floor: -8.2, corner: 0.45, sill: 1.0, head: 2.25, doors: [-2.05, 2.05], door: 0.75, bench: false, racks: false };
+export const TRAIN: CabinShape = { a: 1.33, b: 7.6, h: 2.9, floor: 0, corner: 0.3, sill: 0.95, head: 2.2, doors: [-5.07, 0, 5.07], door: 0.9, bench: true, racks: false };
 
 type Ring = [number, number][];
 
-function ring(a: number, b: number, r: number, k = 5): Ring {
+/** `cuts`: more points on the two long sides, in rising order. */
+function ring(a: number, b: number, r: number, k = 5, cuts: number[] = []): Ring {
   const out: Ring = [];
   r = Math.min(r, a * 0.95, b * 0.95);
-  for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]] as const)
+  for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]] as const) {
     for (let i = 0; i <= k; i++) {
       const t = ((a0 + i / k) * Math.PI) / 2;
       out.push([sx * (a - r) + r * Math.cos(t), sz * (b - r) + r * Math.sin(t)]);
     }
+    if (a0 === 1) for (let i = cuts.length - 1; i >= 0; i--) out.push([-a, cuts[i]]);
+    if (a0 === 3) for (const z of cuts) out.push([a, z]);
+  }
   return out;
 }
 
-/** Skin between horizontal rings; `inside` flips it. */
-function loft(g: Geo, rings: { y: number; p: Ring }[], inside = false) {
+const doorEdges = (c: CabinShape) => c.doors.flatMap((z) => [z - c.door, z + c.door]);
+
+/** Skin between horizontal rings; `inside` flips it, `gaps` leaves the doors open. */
+function loft(g: Geo, rings: { y: number; p: Ring }[], inside = false, gaps: CabinShape | null = null) {
   const m = rings[0].p.length;
   const base = g.nv;
   let v = 0;
@@ -225,6 +233,11 @@ function loft(g: Geo, rings: { y: number; p: Ring }[], inside = false) {
   }
   for (let j = 0; j + 1 < rings.length; j++)
     for (let i = 0; i < m; i++) {
+      if (gaps) {
+        const [ax, az] = rings[j].p[i];
+        const [bx, bz] = rings[j].p[(i + 1) % m];
+        if (Math.abs(ax - bx) < 1e-4 && gaps.doors.some((z) => Math.abs((az + bz) / 2 - z) < gaps.door)) continue;
+      }
       const o = base + j * (m + 1) + i;
       const c = o + m + 1;
       // Rings run counter-clockwise from +X to +Z, so the outside is on the right of travel.
@@ -247,15 +260,11 @@ function lid(g: Geo, y: number, p: Ring, up: boolean) {
 /** Vertical posts between the panes: position along the outline and half width. */
 function posts(c: CabinShape): { x: number; z: number; w: number; side: boolean }[] {
   const out: { x: number; z: number; w: number; side: boolean }[] = [];
-  const doorHalf = c.doors > 1 ? 0.75 : 0.42;
-  const gap = (2 * c.b) / c.doors;
   for (const s of [-1, 1]) {
-    for (let d = 0; d < c.doors; d++) {
-      const z = -c.b + gap * (d + 0.5);
-      for (const e of [-1, 1]) out.push({ x: s * c.a, z: z + e * doorHalf, w: 0.03, side: true });
-      out.push({ x: s * c.a, z, w: 0.022, side: true });
-      if (d) out.push({ x: s * c.a, z: -c.b + gap * d, w: 0.03, side: true });
-    }
+    c.doors.forEach((z, d) => {
+      for (const e of [-1, 1]) out.push({ x: s * c.a, z: z + e * (c.door + 0.03), w: 0.03, side: true });
+      if (d) out.push({ x: s * c.a, z: (z + c.doors[d - 1]) / 2, w: 0.03, side: true });
+    });
     if (c.a > 1.2) out.push({ x: 0, z: s * c.b, w: 0.03, side: false });
   }
   return out;
@@ -265,15 +274,16 @@ const bulge = (t: number) => 1 - 0.055 * (2 * t - 1) * (2 * t - 1) * (2 * t - 1)
 
 export function cabinNear(c: CabinShape, body: Mat = PAINT): Geo {
   const g = new Geo(12000);
+  const cuts = doorEdges(c);
   const at = (y: number, inset = 0): { y: number; p: Ring } => {
     const k = bulge(Math.max(0, Math.min(1, y / c.h)));
-    return { y: c.floor + y, p: ring(c.a * k - inset, c.b * k - inset, c.corner - inset) };
+    return { y: c.floor + y, p: ring(c.a * k - inset, c.b * k - inset, c.corner - inset, 5, cuts) };
   };
   // Bumper, lower panel, waist line.
   g.use(MATS.rubber);
   loft(g, [at(-0.1, 0.1), at(-0.1, 0.0), at(0.02, -0.025), at(0.1, -0.025), at(0.12, 0.0)]);
   g.use(body);
-  loft(g, [at(0.12), at(0.3), at(0.55), at(c.sill - 0.03), at(c.sill, 0.012)]);
+  loft(g, [at(0.12), at(0.3), at(0.55), at(c.sill - 0.03), at(c.sill, 0.012)], false, c);
   loft(g, [at(c.head, 0.012), at(c.head + 0.03), at(c.h - 0.12), at(c.h - 0.04, 0.03), at(c.h, 0.12), at(c.h + 0.05, 0.4), at(c.h + 0.06, 0.6)]);
   const roof = at(c.h + 0.06, 0.6);
   lid(g, roof.y, roof.p, true);
@@ -281,7 +291,7 @@ export function cabinNear(c: CabinShape, body: Mat = PAINT): Geo {
   lid(g, c.floor - 0.1, at(-0.1, 0.1).p, false);
   // Window frames at the sill and the head.
   g.use(MATS.anthracite);
-  loft(g, [at(c.sill, 0.012), at(c.sill, -0.006), at(c.sill + 0.045, -0.006), at(c.sill + 0.045, 0.02)]);
+  loft(g, [at(c.sill, 0.012), at(c.sill, -0.006), at(c.sill + 0.045, -0.006), at(c.sill + 0.045, 0.02)], false, c);
   loft(g, [at(c.head - 0.045, 0.02), at(c.head - 0.045, -0.006), at(c.head, -0.006), at(c.head, 0.012)]);
   for (const q of posts(c)) {
     const mk = (y: number, e: number, o: number): P3 => {
@@ -306,7 +316,7 @@ export function cabinNear(c: CabinShape, body: Mat = PAINT): Geo {
   }
   // Inner lining, floor and ceiling.
   g.use(MATS.grey).shade(0.75);
-  loft(g, [at(0.02, 0.05), at(0.5, 0.05), at(c.sill, 0.04), at(c.sill, 0.0)], true);
+  loft(g, [at(0.02, 0.05), at(0.5, 0.05), at(c.sill, 0.04), at(c.sill, 0.0)], true, c);
   g.use(MATS.white).shade(0.7);
   loft(g, [at(c.head, 0.0), at(c.head, 0.04), at(c.h - 0.1, 0.07), at(c.h - 0.04, 0.25)], true);
   lid(g, c.floor + c.h - 0.04, at(c.h - 0.04, 0.25).p, false);
@@ -318,6 +328,7 @@ export function cabinNear(c: CabinShape, body: Mat = PAINT): Geo {
       const z0 = pairs === 1 ? 0 : -c.b + 0.6 + 1.7 * (i + 0.5);
       const reach = pairs === 1 ? c.b - 0.33 : 0.62;
       for (const s of [-1, 1]) {
+        if (c.doors.some((z) => Math.abs(z0 + s * reach - z) < c.door + 0.25 && pairs > 1)) continue;
         g.use(MATS.cushion).shade(0.8);
         const wide = pairs === 1 ? 2 * c.a - 0.45 : 2 * c.a - 0.5;
         g.box(0, c.floor + 0.44, z0 + s * reach, wide, 0.09, 0.42, 0.03);
@@ -328,21 +339,63 @@ export function cabinNear(c: CabinShape, body: Mat = PAINT): Geo {
   } else {
     // Standing room: hand rails.
     g.use(MATS.galvanised);
-    for (const s of [-1, 1]) g.tube([[s * (c.a - 0.12), c.floor + 1.0, -c.b + 0.4], [s * (c.a - 0.12), c.floor + 1.0, c.b - 0.4]], 0.02, 8);
+    const free = [-c.b + 0.4, ...cuts, c.b - 0.4];
+    for (const s of [-1, 1])
+      for (let i = 0; i < free.length; i += 2) if (free[i + 1] - free[i] > 0.3) g.tube([[s * (c.a - 0.12), c.floor + 1.0, free[i]], [s * (c.a - 0.12), c.floor + 1.0, free[i + 1]]], 0.02, 8);
     for (const z of [-c.b * 0.5, 0, c.b * 0.5]) g.tube([[0, c.floor, z], [0, c.floor + c.h - 0.05, z]], 0.02, 8);
   }
-  if (c.racks) {
-    for (const s of [-1, 1])
-      for (const z of [-0.5, 0.5]) {
-        g.use(MATS.galvanised);
-        for (const y of [0.32, 0.98]) {
-          const k = bulge(y / c.h);
-          g.tube([[s * c.a * k, c.floor + y, z - 0.17], [s * (c.a * k + 0.13), c.floor + y, z - 0.17], [s * (c.a * k + 0.13), c.floor + y, z + 0.17], [s * c.a * k, c.floor + y, z + 0.17]], 0.011, 6);
-          for (const d of [-0.06, 0.06]) g.tube([[s * c.a * k, c.floor + y, z + d], [s * (c.a * k + 0.13), c.floor + y, z + d]], 0.008, 5);
-        }
-        g.use(MATS.machine).box(s * (c.a * 0.97 + 0.07), c.floor + 0.2, z, 0.15, 0.03, 0.38);
+  return g;
+}
+
+/** The leaves on the right side that slide back; the others are the same, moved by their width or turned round. */
+export function cabinDoors(c: CabinShape): Geo {
+  const g = new Geo(1500);
+  const w = c.door;
+  const x = (y: number, o: number) => c.a * bulge(Math.max(0, Math.min(1, y / c.h))) + o;
+  for (const z of c.doors) {
+    const strip = (y0: number, y1: number, z0: number, z1: number, o: number, m: Mat) => {
+      const n = Math.max(1, Math.round((y1 - y0) / 0.35));
+      g.use(m);
+      for (let i = 0; i < n; i++) {
+        const a = y0 + ((y1 - y0) * i) / n;
+        const b = y0 + ((y1 - y0) * (i + 1)) / n;
+        const p = (y: number, q: number, d: number): P3 => [x(y, d), c.floor + y, z + q];
+        g.face(p(a, z1, o), p(a, z0, o), p(b, z0, o), p(b, z1, o));
+        g.face(p(b, z1, -0.03), p(b, z0, -0.03), p(a, z0, -0.03), p(a, z1, -0.03));
       }
+    };
+    strip(0.1, c.sill, 0, w, 0.008, PAINT);
+    strip(c.sill, c.sill + 0.05, 0, w, 0.014, MATS.anthracite);
+    strip(c.head - 0.05, c.head, 0, w, 0.014, MATS.anthracite);
+    for (const q of [0, w - 0.045]) strip(c.sill + 0.05, c.head - 0.05, q, q + 0.045, 0.014, MATS.anthracite);
+    // Rubber at the edge where the leaves meet.
+    strip(0.1, c.head, 0, 0.018, 0.017, MATS.rubber);
+    if (!c.racks) continue;
+    const m = z + w / 2;
+    g.use(MATS.galvanised);
+    for (const y of [0.32, 0.98]) {
+      const k = x(y, 0);
+      g.tube([[k, c.floor + y, m - 0.17], [k + 0.13, c.floor + y, m - 0.17], [k + 0.13, c.floor + y, m + 0.17], [k, c.floor + y, m + 0.17]], 0.011, 6);
+      for (const d of [-0.06, 0.06]) g.tube([[k, c.floor + y, m + d], [k + 0.13, c.floor + y, m + d]], 0.008, 5);
+    }
+    g.use(MATS.machine).box(c.a * 0.97 + 0.07, c.floor + 0.2, m, 0.15, 0.03, 0.38);
   }
+  return g;
+}
+
+/** Panes of these leaves. */
+export function doorGlass(c: CabinShape): Geo {
+  const g = new Geo(60);
+  g.use(MATS.glass);
+  const p = (y: number, z: number): P3 => [c.a * bulge(y / c.h) - 0.002, c.floor + y, z];
+  const y0 = c.sill + 0.05;
+  const y1 = c.head - 0.05;
+  for (const z of c.doors)
+    for (let i = 0; i < 3; i++) {
+      const a = y0 + ((y1 - y0) * i) / 3;
+      const b = y0 + ((y1 - y0) * (i + 1)) / 3;
+      g.face(p(a, z + c.door - 0.045), p(a, z + 0.045), p(b, z + 0.045), p(b, z + c.door - 0.045));
+    }
   return g;
 }
 
@@ -396,12 +449,13 @@ export function tramNear(): Geo {
 export function cabinGlass(c: CabinShape): Geo {
   const g = new Geo(400);
   g.use(MATS.glass);
+  const cuts = doorEdges(c);
   const at = (y: number) => {
     const k = bulge(y / c.h);
-    return { y: c.floor + y, p: ring(c.a * k - 0.006, c.b * k - 0.006, c.corner) };
+    return { y: c.floor + y, p: ring(c.a * k - 0.006, c.b * k - 0.006, c.corner, 5, cuts) };
   };
   const m = 4;
-  loft(g, Array.from({ length: m + 1 }, (_, i) => at(c.sill + 0.02 + ((c.head - c.sill - 0.04) * i) / m)));
+  loft(g, Array.from({ length: m + 1 }, (_, i) => at(c.sill + 0.02 + ((c.head - c.sill - 0.04) * i) / m)), false, c);
   return g;
 }
 
@@ -423,7 +477,7 @@ export function cabinMid(c: CabinShape, k = 2): Geo {
   lid(g, r.y, r.p, true);
   g.use(MATS.machine);
   lid(g, c.floor - 0.08, at(-0.08).p, false);
-  if (c.doors < 3) {
+  if (c.doors.length < 3) {
     g.use(MATS.anthracite);
     for (const s of [-1, 1]) g.box(s * c.a * 0.985, c.floor + c.h * 0.45, 0, 0.03, c.h * 0.86, 0.06);
   }

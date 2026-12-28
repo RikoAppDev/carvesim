@@ -27,6 +27,15 @@ export const SKI_FRONT = 0.95;
 export const SKI_BACK = 0.75;
 export const SKI_HALF = 0.17;
 
+/** Two side steps into the lane beside, seconds on skis and on foot, and how high a ski is lifted, metres. */
+const SIDLE = 1.24;
+const SIDLE_FOOT = 1.1;
+const RAISE = 0.07;
+const ease = (t: number) => {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+};
+
 export class Person {
   readonly s = newSkier('chair_lift');
   readonly seat = new Float32Array(16);
@@ -60,6 +69,15 @@ export class Person {
   along = 0;
   /** Door time of the arrival at which a cabin is reached, lift seconds. */
   door = 0;
+  /** Seconds since the first side step, -1 for somebody who does not step sideways. */
+  sidling = -1;
+  /** Sideways offset at the start, way along the lane that is left, and the lane that is not free of the skis yet. */
+  private wide = 0;
+  private shiftU = 0;
+  old = -1;
+  /** Sideways place of each ski from the body, and its height, metres. */
+  private readonly foot = [0, 0];
+  private readonly up = [0, 0];
   /** Not at the place in line yet, but on the way to it. */
   hold = false;
   /** Drawn once since standing still. */
@@ -88,13 +106,15 @@ export class Person {
       const q = i ? 1 : -1;
       // One ski a little ahead, a different one for everybody.
       const b = 0.05 * q * (this.turned > 0 ? 1 : -1);
+      const w = 0.115 * q + (this.sidling < 0 ? 0 : this.foot[i]);
+      const lift = this.sidling < 0 ? 0 : this.up[i];
       k.fwd.x = hx * c; k.fwd.y = n; k.fwd.z = hz * c;
       k.up.x = -hx * n; k.up.y = c; k.up.z = -hz * n;
       k.right.x = -hz; k.right.y = 0; k.right.z = hx;
-      k.pos.x = x - hz * 0.115 * q + hx * b;
-      k.pos.y = y + rise * b;
-      k.pos.z = z + hx * 0.115 * q + hz * b;
-      k.lifted = false;
+      k.pos.x = x - hz * w + hx * b;
+      k.pos.y = y + rise * b + lift;
+      k.pos.z = z + hx * w + hz * b;
+      k.lifted = lift > 0.006;
     }
     this.move(x, y, z, hx, hz, dt);
     this.rise = n;
@@ -103,8 +123,58 @@ export class Person {
     s.mode = speed > 0.05 ? 'ski' : 'idle';
     // Shuffling: short steps of about 0.35 m.
     this.stepped = (this.stepped + (speed * dt) / 0.7) % 1;
+    if (this.sidling >= 0) return;
     s.gait.phase = this.stepped;
     s.gait.speed = speed;
+  }
+
+  /** Starts two side steps from the lane `from`; `side`: where he stands seen from the new one, `du`: way along the lane. */
+  sidle(from: number, side: number, du: number): void {
+    this.old = from;
+    this.sidling = this.v = 0;
+    this.side = this.wide = side;
+    this.shiftU = du;
+    this.u += du;
+    const { gait } = this.s;
+    gait.kind = this.s.carry ? 'none' : 'side';
+    gait.side = side < 0 ? 1 : -1;
+    gait.speed = Math.abs(side) / SIDLE;
+  }
+
+  /** One ski goes, takes the weight, and the other one follows; twice. */
+  sidestep(dt: number): void {
+    const { foot, up } = this;
+    const { gait } = this.s;
+    this.sidling += dt;
+    const h = (this.sidling / (this.s.carry ? SIDLE_FOOT : SIDLE)) * 4;
+    if (h >= 4) {
+      this.sidling = this.old = -1;
+      this.side = foot[0] = foot[1] = up[0] = up[1] = 0;
+      gait.kind = 'none';
+      gait.side = 0;
+      return;
+    }
+    const n = Math.floor(h);
+    const u = h - n;
+    const first = this.wide < 0 ? 1 : 0;
+    const now = n % 2 ? 1 - first : first;
+    const go = ease((u - 0.1) / 0.78);
+    // Share of the way behind each ski: the first one is a step ahead.
+    const lead = (n >> 1) + (n % 2 ? 1 : go);
+    const last = (n >> 1) + (n % 2 ? go : 0);
+    const mid = (lead + last) / 4;
+    this.side = this.wide * (1 - mid);
+    foot[first] = -this.wide * (lead / 2 - mid);
+    foot[1 - first] = -this.wide * (last / 2 - mid);
+    up[now] = RAISE * Math.sin(Math.PI * Math.max(0, Math.min(1, (u - 0.06) / 0.86)));
+    up[1 - now] = 0;
+    gait.phase = (now ? 0.5 : 0) + 0.5 * Math.min(0.9999, u);
+    if (Math.abs(this.side) < 0.45 * Math.abs(this.wide)) this.old = -1;
+  }
+
+  /** Way along the lane that he still has to cover while he steps sideways, metres. It is done with the first step. */
+  get behind(): number {
+    return this.sidling < 0 ? 0 : this.shiftU * (1 - ease(this.sidling / 0.5));
   }
 
   /** Centre of mass over the skis. Who waits (`target` = 1) puts the weight on one leg and now and then on the other. */
@@ -198,6 +268,7 @@ export class People {
     p.stage = 'line';
     p.player = p.hold = p.still = false;
     p.v = p.react = p.along = p.off = p.side = 0;
+    p.sidling = p.old = -1;
     p.lift = -1;
     p.character(r, foot);
     p.s.lift.kind = kind;
@@ -206,6 +277,7 @@ export class People {
     p.s.lift.sit = p.s.lift.bar = p.s.lift.look = 0;
     p.s.carry = foot ? 1 : 0;
     p.s.gait.kind = 'none';
+    p.s.gait.side = 0;
     return p;
   }
 

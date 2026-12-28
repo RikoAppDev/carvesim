@@ -2,6 +2,7 @@ import { Euler, Matrix4 } from 'three';
 import { finish, type Work } from '../core/slices';
 import type { Difficulty, Lift, Piste, Resort } from '../core/types';
 import { inCorral, makeCorral, type Corral } from '../lifts/corral';
+import type { Envelope } from '../lifts/envelope';
 import { inZone, type StationZone } from '../lifts/layout';
 import type { Slope } from '../game/ground';
 import { CORE_BLEND, treeLine } from '../world/terrain';
@@ -142,7 +143,8 @@ export class Placer {
 
   private readonly queues: Corral[];
 
-  constructor(private readonly resort: Resort, private readonly terrain: Slope, private readonly zones: StationZone[]) {
+  /** `envelope`: the space of the carriers of all lifts. */
+  constructor(private readonly resort: Resort, private readonly terrain: Slope, private readonly zones: StationZone[], private readonly envelope?: Envelope) {
     this.queues = zones.filter((z) => !z.top).map((z) => makeCorral(z, 6, 1000));
   }
 
@@ -204,6 +206,31 @@ export class Placer {
     return false;
   }
 
+  /** True when a wall `r` thick between two points, from the snow up to `high` in the world, stays out of the way of all carriers. */
+  free(ax: number, az: number, bx: number, bz: number, r: number, high: number, low = -Infinity): boolean {
+    const t = this.terrain;
+    return !this.envelope?.blocked(ax, az, bx, bz, r, Math.max(low, Math.min(t.height(ax, az), t.height(bx, bz)) - 0.3), high);
+  }
+
+  /** The first place beside a piste that `fits`, near point `i` of its line; `sides` in order of preference. */
+  spot(p: Piste, i: number, reach: number, sides: readonly (1 | -1)[], out: number, fits: (e: Side, side: 1 | -1) => boolean): { e: Side; side: 1 | -1 } | null {
+    const line = this.path(p);
+    for (let k = 0; k <= reach * 2; k++) {
+      const j = i + (k & 1 ? (k + 1) / 2 : -k / 2);
+      if (j < 0 || j >= line.length) continue;
+      let met = false;
+      for (const side of sides) {
+        const e = this.edge(p, line[j], side, out);
+        if (!e) continue;
+        if (fits(e, side)) return { e, side };
+        met = true;
+      }
+      // Only a carrier in the way is a reason to look further along the piste.
+      if (!k && !met) return null;
+    }
+    return null;
+  }
+
   /** The nearest point of a piste's line. */
   project(p: Piste, x: number, z: number) {
     const l = this.path(p);
@@ -252,8 +279,9 @@ export function placeMarkers(resort: Resort, terrain: Slope, place: Placer, pool
         if (!e) continue;
         const key = Math.round(e.x / 11) * 100003 + Math.round(e.z / 11);
         if (used.has(key) || used.has(key + 1) || used.has(key - 1) || used.has(key + 100003) || used.has(key - 100003)) continue;
-        used.add(key);
         const y = terrain.height(e.x, e.z);
+        if (!place.free(e.x, e.z, e.x, e.z, 0.35, y + 2.3)) continue;
+        used.add(key);
         const h = hash(`${e.x.toFixed(1)}`);
         // The disc faces skiers coming from above; poles are never quite plumb.
         const yaw = Math.atan2(-e.dx, -e.dz);
@@ -282,8 +310,10 @@ export function placeSigns(resort: Resort, terrain: Slope, place: Placer, g: Geo
     const line = place.path(p);
     const at = line[Math.min(line.length - 1, 3)];
     if (done.some((d) => Math.hypot(d.x - at.x, d.z - at.z) < 45)) continue;
-    const e = place.edge(p, at, 1, 1.6) ?? place.edge(p, at, -1, 1.6);
-    if (!e) continue;
+    // Width of the boards and height of the tallest one.
+    const found = place.spot(p, line.indexOf(at), 8, [1, -1], 1.6, (q) => place.free(q.x - q.dz * 0.95, q.z + q.dx * 0.95, q.x + q.dz * 0.95, q.z - q.dx * 0.95, 0.2, terrain.height(q.x, q.z) + 3.8));
+    if (!found) continue;
+    const { e } = found;
     done.push({ x: at.x, z: at.z });
     // Skiers arrive looking along the piste; the boards face them.
     const fx = at.dx;
@@ -344,9 +374,10 @@ export function placeSigns(resort: Resort, terrain: Slope, place: Placer, g: Geo
     const line = place.path(p);
     const last = line[line.length - 1];
     if (!pistes.some((q) => q !== p && place.project(q, last.x, last.z).d < q.width * 0.7 + 8)) continue;
-    const at = line[Math.max(0, line.length - 12)];
-    const e = place.edge(p, at, 1, 1.5);
-    if (!e) continue;
+    const found = place.spot(p, Math.max(0, line.length - 12), 8, [1], 1.5, (q) => place.free(q.x - q.dz * 0.6, q.z + q.dx * 0.6, q.x + q.dz * 0.6, q.z - q.dx * 0.6, 0.1, terrain.height(q.x, q.z) + 2.7));
+    if (!found) continue;
+    const { e } = found;
+    const at = e;
     const yaw = Math.atan2(-at.dx, -at.dz);
     const y = terrain.height(e.x, e.z);
     const r = signs.label('warn', 128, 128, warning);
@@ -437,14 +468,27 @@ export function placeSnowmaking(resort: Resort, terrain: Slope, place: Placer, p
     const side = hash(p.id) & 1 ? 1 : -1;
     let k = hash(p.id) % 5;
     for (let i = 10; i < line.length - 8; i += 14) {
-      const e = place.edge(p, line[i], side, 3.4);
-      if (!e || spots.some((q) => Math.hypot(q.x - e.x, q.z - e.z) < 45)) continue;
+      const fan = k % 5 === 0;
+      const found = place.spot(p, i, 5, [side], 3.4, (q) => {
+        const y = terrain.height(q.x, q.z);
+        if (fan) return place.free(q.x, q.z, q.x, q.z, 1.2, y + 4.4);
+        // The mast in pieces, as it leans over the piste.
+        const [tx, tz] = [q.dz * side + q.dx * 0.3, -q.dx * side + q.dz * 0.3];
+        const l = Math.hypot(tx, tz);
+        for (let n = 0; n < 4; n++) {
+          const [a, b] = [(n / 4) * 2.7 / l, ((n + 1) / 4) * 2.7 / l];
+          if (!place.free(q.x + tx * a, q.z + tz * a, q.x + tx * b, q.z + tz * b, n ? 0.25 : 0.9, y + 1.6 + (n + 1) * 2.1, n ? y + 1 + n * 2.1 : undefined)) return false;
+        }
+        return true;
+      });
+      if (!found || spots.some((q) => Math.hypot(q.x - found.e.x, q.z - found.e.z) < 45)) continue;
+      const { e } = found;
+      k++;
       spots.push(e);
       const y = terrain.height(e.x, e.z);
       // -Z points onto the piste.
       const nx = e.dz * side;
       const nz = -e.dx * side;
-      const fan = k++ % 5 === 0;
       const tx = nx + e.dx * (fan ? 0.8 : 0.3);
       const tz = nz + e.dz * (fan ? 0.8 : 0.3);
       const yaw = Math.atan2(-tx, -tz);
@@ -460,7 +504,7 @@ export function placeSnowmaking(resort: Resort, terrain: Slope, place: Placer, p
         const up = y - snow(cx, cz);
         bodies.box(cx, cz, ux, uz, 0.42, 0.34, up + 1.24, up + 2.08, false, snow);
       } else {
-        bodies.post(e.x, e.z, 0.075, 0, 9);
+        bodies.post(e.x, e.z, 0.075, 0, 2.6);
         // Hydrant box beside the mast, with the snow on it; it stands on the level of the mast.
         const hx = e.x + ux * 0.55 - uz * 0.25;
         const hz = e.z + uz * 0.55 + ux * 0.25;
@@ -504,6 +548,8 @@ export function* placeMaps(resort: Resort, terrain: Slope, place: Placer, g: Geo
       if (place.blocked(x, q, 1) || terrain.pisteDistance(x, q) > 3) continue;
       const yaw = Math.atan2(-z.dz * Math.sign(b), z.dx * Math.sign(b));
       const y = terrain.height(x, q);
+      const [ux, uz] = [Math.cos(yaw) * 2.4, -Math.sin(yaw) * 2.4];
+      if (!place.free(x - ux, q - uz, x + ux, q + uz, 0.8, y + 4.5)) continue;
       g.push().move(x, y, q).ry(yaw);
       g.use(SIGN_WOOD);
       for (const s of [-1, 1]) {

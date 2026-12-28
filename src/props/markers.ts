@@ -51,6 +51,13 @@ export class Markers {
   private readonly before = new Map<number, Float32Array>();
   private pool!: Pool;
   private signs: Mesh | null = null;
+  /** x, z, radius of every pole, for whoever looks for a free way. */
+  circles(): Float32Array {
+    const out = new Float32Array(this.count * 3);
+    for (let i = 0; i < out.length; i += 3) out.set([this.at[i], this.at[i + 2], 0.05], i);
+    return out;
+  }
+
   private readonly m = new Float32Array(16);
   private readonly px = new Float64Array(6);
 

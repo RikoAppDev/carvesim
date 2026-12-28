@@ -14,6 +14,8 @@ export interface ExitPath {
   reason: string;
   /** Total climb on the way, metres. */
   climb: number;
+  /** What the way costs, in metres of easy gliding. */
+  price: number;
 }
 
 /** Where a rider gets off: position, first direction of travel, half the free width of a cabin door or 0. */
@@ -45,13 +47,30 @@ const M = Math.ceil(N / CELL);
 const DIRS = 24;
 const STEP = 2;
 const SUB = 4;
-const BENDS = [0, 0.07, -0.07, 0.17, -0.17, 0.35, -0.35];
+const BENDS = [0, 0.07, -0.07, 0.17, -0.17, 0.35, -0.35, 0.75, -0.75];
+/** Only people on foot turn as sharply as the last two. */
+const FOOT_BEND = 0.5;
+/** Marks a quarter turn on the spot, which people make in front of the cabin door. */
+const PIVOT = 9;
 /** Sharper bends than this are stepped round, only at walking pace in front of the station. */
 const GLIDE_BEND = 0.2;
 const STEP_ROUND = 16;
-/** The skier keeps this distance from everything solid; people like to have more. */
-const KEEP = 1.15;
+/** The skier keeps this distance from everything solid: a way is 3 m wide, and narrower only where there is no other. */
+const KEEP = 1.55;
+const SQUEEZE = 1.15;
 const COMFORT = 3;
+/** Free width on either side of somebody who walks through a station, needed and wanted, and what a metre on foot costs. */
+const FEET = 0.6;
+const ELBOWS = 1.1;
+const WALKED = 2.2;
+/** Half length and half width of what a cabin takes in a station, with the gap to the edge of the platform. */
+const CABIN_HALF = 1.15;
+const TRAM_FROM = 5.9;
+const TRAM_HALF = 6.6;
+/** Snow around a station on which people put on their skis, metres. */
+const APRON = 6;
+/** Width of the doorstep around it, metres. */
+const EDGE = 1.2;
 /** Below this distance the price grows quickly: a turn at walking pace drifts more than a metre wide. */
 const NARROW = 2.2;
 /** Distance to trees: people like the first, the second is needed. */
@@ -59,6 +78,11 @@ const LANE = 3.2;
 const TRUNK = 1.7;
 /** Way that is ridden in about 12 s; every further metre counts double. */
 const SOON = 38;
+/** On the first metres a beginner finds his balance: slope across the way that is no trouble there. */
+const EVEN = 18;
+/** A way leads at least this far from the place of getting off, metres. */
+const AWAY = 5;
+const LEVEL = 0.11;
 const FAR = 260;
 
 /** Detour in metres that is worth taking to get to an easier piste. */
@@ -90,6 +114,8 @@ export class ExitPlanner {
   private readonly far = new Float32Array(N * N);
   /** Share of bare rock, worked out where a way comes past; below zero: not yet. */
   private readonly bare = new Float32Array(N * N);
+  /** 1 on the floor of the own station, where people walk, 2 on the snow around it. */
+  private readonly floor = new Uint8Array(N * N);
   private x0 = 0;
   private z0 = 0;
   private local: Line[] = [];
@@ -132,10 +158,11 @@ export class ExitPlanner {
     let u = ways[0];
     let toPiste = -1;
     let o = -1;
-    for (const goal of [this.arrival, this.openSlope])
+    for (const [goal, keep] of [[this.arrival, KEEP], [this.arrival, SQUEEZE], [this.openSlope, SQUEEZE]] as const)
       for (const w of ways) {
         if (o >= 0) continue;
         u = w;
+        this.keep = keep;
         yield* this.survey(z, u);
         if (goal === this.arrival) this.reach();
         else this.far.fill(0);
@@ -149,7 +176,7 @@ export class ExitPlanner {
     let climb = 0;
     for (let i = 2; i < n; i += 2) climb += Math.max(0, this.height(pts[i], pts[i + 1]) - this.height(pts[i - 2], pts[i - 1]));
     const piste = toPiste >= 0 ? this.lines[this.aim(pts[n - 2], pts[n - 1], heading).line].piste : null;
-    return { pts, heading, piste, reason: !piste ? this.why(u) : this.s.terrain.pisteDistance(pts[n - 2], pts[n - 1]) < 1 ? 'marked route without grooming' : '', climb };
+    return { pts, heading, piste, price: o >= 0 ? this.price : Infinity, reason: !piste ? this.why(u) : this.s.terrain.pisteDistance(pts[n - 2], pts[n - 1]) < 1 ? 'marked route without grooming' : '', climb };
   }
 
   /* ---------------------------------------------------------------- fields */
@@ -222,6 +249,7 @@ export class ExitPlanner {
     this.wood.fill(9);
     this.toll.fill(0);
     this.bare.fill(-1);
+    this.floor.fill(0);
     const close = (x: number, z: number, r: number) => Math.abs(x - u.x) < R + r && Math.abs(z - u.z) < R + r;
     for (const s of solids)
       for (let i = 0; i < s.length; i += 3)
@@ -259,13 +287,22 @@ export class ExitPlanner {
     // Inside the own station only the lane of the rider is free.
     const a0 = (u.x - own.x) * own.dx + (u.z - own.z) * own.dz;
     const b0 = (u.x - own.x) * -own.dz + (u.z - own.z) * own.dx;
-    const side = Math.sign(b0) || 1;
+    // Trains can be left on either side, everything else on the side of the rider.
+    const side = Math.sign(u.door ? u.hx * -own.dz + u.hz * own.dx : b0) || 1;
     const wheel = own.spec.gauge / 2 + 1.6;
+    const hall = u.door > 0 && own.spec.type !== 'funicular';
     this.stamp(this.wall, own.x, own.z, own.front - own.back + own.halfW, 0, (x, z) => {
       const a = (x - own.x) * own.dx + (z - own.z) * own.dz;
       const b = ((x - own.x) * -own.dz + (z - own.z) * own.dx) * side;
-      if (Math.abs(b) > own.halfW || a > own.front || a < own.back) return 9;
-      if (u.door) return b > Math.abs(b0) - 1 && Math.abs(a - a0) < u.door ? 9 : 0;
+      const beyond = Math.max(Math.abs(b) - own.halfW, a - own.front, own.back - a);
+      if (hall && beyond < APRON) this.floor[this.at(x, z)] = beyond > EDGE ? 2 : 1;
+      if (beyond > 0) return 9;
+      if (hall) {
+        // Everything outside the way of the cabins is a platform; in front of the own door people step over its edge.
+        if (Math.abs(a - a0) < 1 && b > Math.abs(b0) - 1.2) return 9;
+        return Math.max(0, own.spec.type === 'cable_car' ? Math.max(TRAM_FROM - a, Math.abs(b) - TRAM_HALF) : (a > 0 ? Math.abs(b) : Math.hypot(a, b)) - own.spec.gauge / 2 - CABIN_HALF);
+      }
+      if (u.door) return b > b0 * side - 1 && Math.abs(a - a0) < u.door ? 9 : 0;
       if (a > a0 + 1.5) return 0;
       return own.spec.gauge && b < Math.abs(b0) - 0.9 && a > -wheel ? 0 : 9;
     });
@@ -343,9 +380,9 @@ export class ExitPlanner {
     sum[first] = rest(this.at(u.x, u.z), 0);
     heap.push(first, sum[first]);
     // A narrow door may leave less room than wanted.
-    const tight = Math.min(KEEP, this.read(this.wall, u.x, u.z) - 0.1);
+    const tight = Math.min(this.keep, this.read(this.wall, u.x, u.z) - 0.1);
     // Straight off the ramp before anything else; whoever lets go of a drag lift turns away from the wheel at once.
-    const lead = u.door ? 3 : own.spec.type === 'drag_lift' ? 0 : 4;
+    const lead = u.door ? (own.spec.type === 'funicular' ? 3 : 2) : own.spec.type === 'drag_lift' ? 0 : 4;
     let best = Infinity;
     let end = -1;
     let count = 0;
@@ -355,16 +392,33 @@ export class ExitPlanner {
       if (heap.last > sum[o]) continue;
       if (heap.last >= best || heap.last > FAR) break;
       const c = cost[o];
-      if (run[o] > lead + 2) {
+      if (run[o] > Math.max(lead + 2, AWAY) && this.floor[this.at(px[o], pz[o])] !== 1) {
         const f = finish(o, best - c);
         if (c + f < best) {
           best = c + f;
           end = o;
         }
       }
+      const { floor } = this;
+      const ground = floor[this.at(px[o], pz[o])];
+      if (ground === 1 && run[o] === lead && Math.abs(bend[o]) < PIVOT)
+        for (const k of [PIVOT, -PIVOT]) {
+          const h = wrap(ph[o] + (Math.sign(k) * Math.PI) / 2);
+          const n = state(px[o], pz[o], h);
+          if (n < 0 || c + 1 >= cost[n]) continue;
+          cost[n] = c + 1;
+          from[n] = o;
+          px[n] = px[o];
+          pz[n] = pz[o];
+          ph[n] = h;
+          run[n] = run[o];
+          bend[n] = k;
+          sum[n] = c + 1 + rest(this.at(px[o], pz[o]), run[o]);
+          heap.push(n, sum[n]);
+        }
       for (const k of BENDS) {
         if (k && run[o] < lead) continue;
-        if (Math.abs(k) > GLIDE_BEND && run[o] > STEP_ROUND) continue;
+        if (Math.abs(k) > FOOT_BEND ? ground !== 1 : Math.abs(k) > GLIDE_BEND && run[o] > STEP_ROUND && !ground) continue;
         let x = px[o];
         let z = pz[o];
         let h = ph[o];
@@ -383,7 +437,8 @@ export class ExitPlanner {
             break;
           }
           const room = this.read(this.wall, x, z);
-          if (room < (run[o] < 3 ? tight : KEEP) || this.wood[a] < TRUNK) {
+          const feet = floor[a] === 1;
+          if (room < (feet ? FEET : run[o] < 3 ? tight : this.keep) || this.wood[a] < TRUNK) {
             price = Infinity;
             break;
           }
@@ -397,13 +452,17 @@ export class ExitPlanner {
           }
           // The slope across changes little within a step.
           if (q === 1) side = Math.abs(this.height(x + Math.cos(h), z + Math.sin(h)) - this.height(x - Math.cos(h), z - Math.sin(h))) / 2;
+          if (feet) {
+            price += d * (WALKED + (run[o] > SOON ? 1 : 0) + Math.max(0, Math.abs(fall) - 0.05) * 20 + Math.max(0, ELBOWS - room) * 2);
+            continue;
+          }
           price +=
             d *
-            (1 + (run[o] > SOON ? 1 : 0) + this.toll[a] + this.stone(a) * 12 + Math.max(0, -fall) * (40 + Math.abs(k) * 200) + Math.max(0, fall - 0.25) * 12 + Math.max(0, side - 0.25) * 8 +
+            (1 + (run[o] > SOON ? 1 : 0) + this.toll[a] + this.stone(a) * 12 + Math.max(0, -fall) * (40 + Math.abs(k) * 200) + Math.max(0, fall - 0.25) * 12 + Math.max(0, side - 0.25) * 8 + (run[o] < EVEN ? Math.max(0, side - LEVEL) * 60 : 0) +
               Math.max(0, COMFORT - room) * 0.5 + Math.max(0, NARROW - room) ** 2 * 3 + Math.max(0, LANE - this.wood[a]) * 1.1);
         }
         if (!(price < 1e3)) continue;
-        price += k * k * 70 + Math.abs(k - bend[o]) * 5;
+        price += ground === 1 ? k * k * 6 : k * k * 70 + Math.abs(k - bend[o]) * 5;
         const n = state(x, z, h);
         if (n < 0 || c + price >= cost[n]) continue;
         cost[n] = c + price;
@@ -417,8 +476,11 @@ export class ExitPlanner {
         heap.push(n, sum[n]);
       }
     }
+    this.price = best;
     return end;
   }
+  private price = Infinity;
+  private keep = KEEP;
 
   /** The piste that suits a skier at a point with a heading best: its index and the price of the mismatch. */
   private aim(x: number, z: number, h: number): { line: number; price: number; across: number } {
@@ -542,6 +604,7 @@ export class ExitPlanner {
     const z = [u.z];
     for (let i = 1; i < chain.length; i++) {
       const k = this.bend[chain[i]];
+      if (Math.abs(k) === PIVOT) continue;
       let h = this.ph[chain[i - 1]];
       let a = this.px[chain[i - 1]];
       let b = this.pz[chain[i - 1]];
@@ -560,7 +623,7 @@ export class ExitPlanner {
       for (let i = 3; i < n - 3; i++) {
         const a = x[i] + (x[i - 1] + x[i + 1] - 2 * x[i]) * 0.4;
         const b = z[i] + (z[i - 1] + z[i + 1] - 2 * z[i]) * 0.4;
-        if (this.read(this.wall, a, b) < Math.min(KEEP + 0.3, this.read(this.wall, x[i], z[i]))) continue;
+        if (this.read(this.wall, a, b) < Math.min(this.floor[this.at(a, b)] === 1 ? ELBOWS : this.keep + 0.3, this.read(this.wall, x[i], z[i]))) continue;
         x[i] = a;
         z[i] = b;
       }

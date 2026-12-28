@@ -1,19 +1,19 @@
 import { Matrix4 } from 'three';
-import type { Lift, LiftStance, V3 } from '../core/types';
+import type { Lift, LiftStance, SkierState, V3 } from '../core/types';
 import { hypot2 } from './hypot';
-import type { Spot } from './corral';
+import { openFrom, type Spot } from './corral';
 import type { Drive, Pendulum } from './drive';
 import type { ExitPath } from './exit';
 import type { CarrierPose, Loop, Shuttle } from './loop';
 import type { Person } from './people';
 import { SWITCH } from './profile';
 import type { LiftControl, StationQueue } from './queue';
-import { across, ASIDE, leaveRamp, pushOff, RISE, SLIP, TURN, type Leave, type Ramp } from './unload';
+import { across, ASIDE, leaveRamp, pushOff, RISE, SLIP, STEP_OFF, TURN, type Leave, type Ramp } from './unload';
 
 /** What the player should know or do now; the interface has a text for each. */
 export type LiftCue = 'queue' | 'fast' | 'gate' | 'line' | 'bar' | 'ready' | 'early' | 'now' | 'drag' | 'letgo' | 'belt' | 'doors' | 'stopped';
 /** Lines of the attendant and of the people in the queue. */
-export type LiftSay = 'push' | 'skis' | 'closed' | 'late' | 'missed' | 'helped' | 'clear' | 'thanks' | 'way';
+export type LiftSay = 'full' | 'rail' | 'skis' | 'closed' | 'late' | 'missed' | 'helped' | 'clear' | 'thanks' | 'way';
 
 export interface LiftRide {
   readonly lift: Lift;
@@ -30,9 +30,11 @@ export interface LiftRide {
   readonly velocity: V3;
   /** Centre of mass of the player. */
   readonly com: V3;
+  /** Writes the skis into `s` while the player steps into the lane beside; false while `matrix` says where he stands. */
+  steps(s: SkierState, dt: number): boolean;
   readonly done: boolean;
-  /** Where the player is when the ride ends, his heading and speed, and whether he falls there. */
-  readonly exit: { x: number; z: number; heading: number; speed: number; fall: boolean };
+  /** Where the player is when the ride ends, his heading and speed. */
+  readonly exit: { x: number; z: number; heading: number; speed: number };
   /** Direction of the planned way to the piste, seen from the place where the ride ends. */
   readonly hint: number;
   /** queue: in line, board: from the gate to the carrier, ride: on it, exit: getting off. */
@@ -178,7 +180,7 @@ export class Ride implements LiftRide {
   readonly matrix = new Matrix4();
   readonly velocity: V3 = { x: 0, y: 0, z: 0 };
   readonly com: V3 = { x: 0, y: 0, z: 0 };
-  readonly exit = { x: 0, z: 0, heading: 0, speed: 0, fall: false };
+  readonly exit = { x: 0, z: 0, heading: 0, speed: 0 };
   readonly input: LiftControl;
   readonly stance: LiftStance;
   hint = 0;
@@ -251,7 +253,7 @@ export class Ride implements LiftRide {
 
     const { queue, me } = s;
     const { c } = queue;
-    const lane = from ? queue.laneAt((from.x - c.x) * c.dx + (from.z - c.z) * c.dz) : queue.shortest();
+    const lane = from ? queue.laneAt((from.x - c.x) * c.dx + (from.z - c.z) * c.dz, (from.z - c.z) * c.dx - (from.x - c.x) * c.dz - c.gates[0].b) : queue.shortest();
     const away = from ? this.away(lane, from.x, from.z) : Infinity;
     queue.enter(me, lane, queue.tail(lane, away), 0, 0, away);
     if (from) {
@@ -260,6 +262,7 @@ export class Ride implements LiftRide {
       this.z = from.z;
       this.heading = from.heading;
       this.speed = from.speed;
+      this.locate();
       this.driftX = Math.sin(from.heading) * from.speed;
       this.driftZ = -Math.cos(from.heading) * from.speed;
       this.plan();
@@ -287,8 +290,14 @@ export class Ride implements LiftRide {
     if (this.phase === 'queue' || this.phase === 'board') {
       if (this.walking) {
         const { left, right } = this.input;
+        const { queue } = s;
+        const { c } = queue;
         const next = me.lane + (left ? 1 : -1);
-        if (left !== right && s.queue.choose(me, next, this.away(next, this.x, this.z))) this.plan();
+        this.locate();
+        if (left !== right) {
+          if (next >= 0 && next < c.gates.length && queue.height > openFrom(c, me.lane, next) && this.over(next) > queue.height + 0.3) queue.tell('full');
+          else if (queue.choose(me, next, this.speed)) this.plan();
+        }
         this.input.left = this.input.right = false;
         this.approach(h);
       }
@@ -299,7 +308,7 @@ export class Ride implements LiftRide {
         this.z = me.z;
         this.heading = Math.atan2(me.hx, -me.hz);
         this.speed = 0;
-        this.finish(false);
+        this.finish();
         return;
       }
       if (me.stage === 'go') {
@@ -335,6 +344,63 @@ export class Ride implements LiftRide {
     return hypot2((x - c.x) * c.dx + (z - c.z) * c.dz - g.a, (x - c.x) * -c.dz + (z - c.z) * c.dx - g.b);
   }
 
+  steps(s: SkierState, dt: number): boolean {
+    const { me } = this.s;
+    if (this.phase !== 'queue' || this.walking || me.sidling < 0 || this.cabin) {
+      if (this.stepped) s.gait.kind = 'none';
+      return (this.stepped = false);
+    }
+    this.stepped = true;
+    const e = this.matrix.elements;
+    const y = e[13] - this.s.stand;
+    const { floor } = this.s;
+    const rise = floor(e[12] - e[8], e[14] - e[10]) - floor(e[12] + e[8], e[14] + e[10]);
+    me.stand(e[12], y, e[14], -e[8], -e[10], rise / 2, 0, dt);
+    for (let i = 0; i < 2; i++) {
+      const a = s.skis[i];
+      const b = me.s.skis[i];
+      Object.assign(a.pos, b.pos);
+      Object.assign(a.fwd, b.fwd);
+      Object.assign(a.up, b.up);
+      Object.assign(a.right, b.right);
+      a.edge = a.slip = a.flex = 0;
+      a.contact = !b.lifted;
+      a.lifted = b.lifted;
+    }
+    Object.assign(s.gait, me.s.gait);
+    s.stroke = -1;
+    s.lean = s.angulation = s.foreAft = s.counter = s.tuck = s.wedge = s.spring = 0;
+    s.flexion[0] = s.flexion[1] = 0.3;
+    return true;
+  }
+  private stepped = false;
+
+  /** Tells the line where he is. */
+  private locate(): void {
+    const { queue } = this.s;
+    const { c } = queue;
+    queue.height = c.ub ? (this.x - c.x) * -c.dz + (this.z - c.z) * c.dx - c.gates[0].b : Infinity;
+    queue.column = (this.x - c.x) * c.dx + (this.z - c.z) * c.dz;
+  }
+
+  /** Nearest place to the gates at which he can turn over to a lane: behind the people whom he passes and past the barriers. */
+  private over(lane: number): number {
+    const { queue } = this.s;
+    const { c } = queue;
+    const a = (this.x - c.x) * c.dx + (this.z - c.z) * c.dz;
+    let mine = 0;
+    for (let k = 1; k < c.gates.length; k++) if (Math.abs(c.gates[k].a - a) < Math.abs(c.gates[mine].a - a)) mine = k;
+    const step = Math.sign(lane - mine);
+    let u = 0;
+    for (let k = mine; k !== lane; k += step) {
+      const l = queue.lanes[k];
+      let last = l.length - 1;
+      while (last >= 0 && (l[last].player || l[last].u > queue.height + 0.3)) last--;
+      u = Math.max(u, openFrom(c, k, k + step), k === mine || last < 0 ? 0 : l[last].u + c.pitch);
+    }
+    return u;
+  }
+
   /** Around the end of the fence, if the player comes from the side, and past the people in the other lanes. */
   private plan(): void {
     const { queue, me } = this.s;
@@ -347,8 +413,55 @@ export class Ride implements LiftRide {
     const end = g.b + Math.max(c.fence, c.rows * c.pitch) + 1;
     this.via.length = 0;
     if (c.ua || !c.fence || (Math.abs(a - g.a) < 0.6 && b > g.b + me.u - 0.5)) return;
+    if (a > lo && a < hi) {
+      // Between the fences he turns over to his lane ahead of him.
+      const over = Math.max(me.u, this.over(me.lane));
+      if (over <= b - g.b - (this.speed * this.speed) / 6.6 + 0.35) {
+        if (over > me.u) this.via.push(g.a, g.b + over);
+        return;
+      }
+    }
     if (b < end - 0.6 && (a < lo || a > hi || b < g.b + me.u - 0.5)) this.via.push(Math.abs(a - lo) < Math.abs(a - hi) ? lo - 0.3 : hi + 0.3, end);
     if (me.u < c.fence) this.via.push(g.a, end);
+  }
+
+  /** Speed at which he does not run into the people ahead of him, m/s. */
+  private clear(): number {
+    const { queue } = this.s;
+    const { c } = queue;
+    const near = c.foot ? 0.75 : 1.85;
+    const hx = Math.sin(this.heading);
+    const hz = -Math.cos(this.heading);
+    let top = 9;
+    for (const l of queue.lanes)
+      for (const p of l) {
+        // Whoever is farther from the gates waits for him.
+        if (p.player || p.u > queue.height) continue;
+        queue.place(p, this.spot);
+        this.s.world(this.spot, this.at);
+        const dx = this.at.x - this.x;
+        const dz = this.at.z - this.z;
+        const f = dx * hx + dz * hz;
+        if (f > 0 && f < near + 2 && Math.abs(dx * -hz + dz * hx) < 0.5) top = Math.min(top, p.v + 1.3 * Math.max(0, f - near));
+      }
+    return top;
+  }
+  private stuck = 0;
+  /** There is no place ahead of him any more, so he may go back. */
+  private turned = false;
+
+  /** Speed at which somebody gets ahead of him who is in the way beside him; 9 if nobody is. `da`: way across the lanes, `to`: metres from the gates at its end. */
+  private beside(da: number, to: number): number {
+    const { queue } = this.s;
+    const { c } = queue;
+    let top = 9;
+    if (!c.ub || Math.abs(da) < 0.05) return top;
+    for (let k = 0; k < c.gates.length; k++) {
+      const off = (c.gates[k].a - queue.column) * Math.sign(da);
+      if (off < 0.3 || off > 1.35 || off > Math.abs(da) + 0.6) continue;
+      for (const p of queue.lanes[k]) if (!p.player && Math.abs(p.u - queue.height) < (c.foot ? 0.6 : 1.72)) top = Math.min(top, p.u > to ? 2.3 : Math.max(0, p.v - 0.6));
+    }
+    return top;
   }
 
   /** Glides from where the player is to the end of the line. */
@@ -356,6 +469,7 @@ export class Ride implements LiftRide {
     const { queue, me, world } = this.s;
     const { via } = this;
     const { c } = queue;
+    const free = this.clear();
     queue.place(me, this.spot);
     world(this.spot, this.at);
     const lane = Math.atan2(this.at.hx, -this.at.hz);
@@ -367,10 +481,27 @@ export class Ride implements LiftRide {
       if (!via.length) world(this.spot, this.at);
     }
     const last = !via.length;
-    const dx = this.at.x - this.x;
-    const dz = this.at.z - this.z;
+    let dx = this.at.x - this.x;
+    let dz = this.at.z - this.z;
+    const pass = this.beside(dx * c.dx + dz * c.dz, queue.height - dx * c.dz + dz * c.dx);
+    if (pass < 9) {
+      // Somebody is beside him: straight on until that one is out of the way.
+      const on = Math.max(0, dx * c.dz - dz * c.dx);
+      dx = c.dz * on;
+      dz = -c.dx * on;
+    }
     const d = hypot2(dx, dz);
-    const top = Math.min(2.3, last ? Math.sqrt(2 * 1.1 * d) : 2.3);
+    // The one before him goes on in a moment: he waits for that and does not turn round.
+    const wait = last && c.ub && me.u > queue.height + 0.05 && !this.turned;
+    const top = Math.min(2.3, last ? Math.sqrt(2 * 1.1 * d) : 2.3, free, wait ? 0 : pass);
+    // Somebody has come to a stand in the way.
+    this.stuck = top < 0.1 && (d > 0.3 || pass < 9) ? this.stuck + h : 0;
+    if (this.stuck > 2.5) {
+      this.stuck = 0;
+      this.turned = true;
+      queue.after(me);
+      this.plan();
+    }
     // The speed changes its size and its direction only as fast as somebody on skis can do it.
     const ax = (d > 1e-4 ? (dx / d) * top : 0) - this.driftX;
     const az = (d > 1e-4 ? (dz / d) * top : 0) - this.driftZ;
@@ -382,8 +513,16 @@ export class Ride implements LiftRide {
     this.speed = hypot2(this.driftX, this.driftZ);
     const want = (last && d < 0.5) || this.speed < 0.15 ? (last && d < 0.5 ? lane : this.heading) : Math.atan2(this.driftX, -this.driftZ);
     this.heading = wrap(this.heading + Math.max(-2.6 * h, Math.min(2.6 * h, wrap(want - this.heading))));
-    if (last && d < 0.004 && this.speed < 0.2 && Math.abs(wrap(lane - this.heading)) < 0.03) {
-      this.walking = me.hold = false;
+    if (!last || Math.abs(wrap(lane - this.heading)) > 0.04) return;
+    // In the lane, at the pace of the line: from here on he is one of those who wait.
+    const { a, b, ha, hb } = this.spot;
+    const da = (this.x - c.x) * c.dx + (this.z - c.z) * c.dz - a;
+    const db = (this.x - c.x) * -c.dz + (this.z - c.z) * c.dx - b;
+    const back = -da * ha - db * hb;
+    const side = db * ha - da * hb;
+    if (Math.abs(side) < 0.05 && back > -0.25 && (back < 0.25 || me.u + back < queue.depth)) {
+      this.walking = false;
+      queue.arrived(me, me.u + back, side, this.speed);
       this.speed = this.driftX = this.driftZ = 0;
     }
   }
@@ -457,7 +596,10 @@ export class Ride implements LiftRide {
       s.say('missed');
     }
     if (this.touched) drive.stop(2);
-    if (this.touched && drive.rate < (s.kind === 'drag' ? 0.3 : 0.02)) this.stepOff('slip');
+    if (this.touched && drive.rate < (s.kind === 'drag' ? 0.3 : 0.02)) {
+      s.say('helped');
+      this.stepOff('slip');
+    }
   }
 
   private stepOff(mode: 'glide' | 'walk' | 'slip'): void {
@@ -509,7 +651,7 @@ export class Ride implements LiftRide {
     const { kind } = s;
     const slip = this.mode === 'slip';
     // Slipping off the edge of the seat, or pushed gently by it.
-    const end = slip ? SLIP : kind === 'belt' ? 1.5 : pushOff(Math.abs(this.pose.speed));
+    const end = slip ? SLIP : kind === 'belt' ? STEP_OFF : pushOff(Math.abs(this.pose.speed));
     this.speed += (end - this.speed) * Math.min(1, h / Math.max(h, (slip ? 0.6 : RISE) - this.t + h));
     if (this.t <= this.led + 1e-6) this.heading = wrap(this.heading + ((this.leave?.turn ?? 0) * h) / this.led);
     this.x += Math.sin(this.heading) * this.speed * h;
@@ -519,7 +661,7 @@ export class Ride implements LiftRide {
       this.along = this.strip?.(this.x, this.z, ASIDE) ? 0 : this.along + this.speed * h;
       if (this.along < 0.6 && this.t < 9) return;
     }
-    this.finish(slip);
+    this.finish();
   }
 
   /** On foot with the skis in the hand, out of the station to the snow. */
@@ -547,16 +689,16 @@ export class Ride implements LiftRide {
     this.heading = wrap(this.heading + Math.max(-2.4 * h, Math.min(2.4 * h, off)));
     if (left < 0.02 && Math.abs(off) < 0.05) {
       this.speed = 0;
-      this.finish(false);
+      this.finish();
     }
   }
 
-  private finish(fall: boolean): void {
+  private finish(): void {
     const { s } = this;
     this.done = true;
     this.progress = 1;
     this.remaining = 0;
-    Object.assign(this.exit, { x: this.x, z: this.z, heading: this.heading, speed: this.speed, fall });
+    Object.assign(this.exit, { x: this.x, z: this.z, heading: this.heading, speed: this.speed });
     this.hint = this.ahead(12);
     s.release();
     s.car.rider = -1;

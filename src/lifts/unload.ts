@@ -12,94 +12,140 @@ const MU = 0.035;
 const G = 9.81;
 
 export interface Leave {
-  /** Angle from the direction of travel to the way off, positive to the outside. */
+  /** Angle from the direction of travel to the way off, positive to the right. */
   turn: number;
   /** World heading in which the skier leaves the ramp. */
   heading: number;
-  /** Where he comes to rest without a key: distance on the way, slope along the skis there. */
+  /** Where the look ahead ends: distance on the way and place. */
   run: number;
-  slope: number;
   x: number;
   z: number;
-  /** True when he stops by himself on the levelled snow. */
-  rests: boolean;
+  /** Slowest and fastest speed between FROM and FAR without a key, m/s. */
+  low: number;
+  high: number;
+  /** Least distance to anything solid on that stretch, metres. */
+  room: number;
 }
 
 export interface Ramp {
-  /** Place of the skier when he stands up, direction of travel, side of the way out (+1 right). */
+  /** Place of the skier when he stands up and direction of travel. */
   x: number;
   z: number;
   heading: number;
-  out: 1 | -1;
-  /** Free to leave to either side: nothing comes back beside the skier. */
-  both?: boolean;
-  /** Speed of the carrier. */
+  /** Speed of the carrier, and the one to which the skier brings himself when he stands up. */
   speed: number;
+  end: number;
   ground: (x: number, z: number) => number;
-  /** Distance to the next solid thing, at most about 2 m. */
+  /** Distance to the next solid thing, at most about 3 m. */
   room: (x: number, z: number) => number;
   /** True where carriers pass, or `more` metres beside them. */
   strip: (x: number, z: number, more?: number) => boolean;
+  /** True where another carrier is `t` seconds after he has stood up. */
+  meets?: (x: number, z: number, t: number) => boolean;
+  /** Planned way to the piste, x, z pairs about a metre apart. */
+  way?: ArrayLike<number>;
 }
 
+/** Stretch on which a skier who does nothing glides at an easy pace: metres from the place where he stands up. */
+export const FROM = 2;
+export const FAR = 17;
+/** Free width on either side of the way off, metres, and the speeds aimed at on it, m/s: 4 to 15 km/h with something to spare. */
+export const FREE = 1.5;
+const SLOW = 1.35;
+const FAST = 3.8;
+/** Share of the time that somebody needs who pushes with the poles. */
+const SOONER = 0.7;
+/** Slope across the skis that a beginner does not notice. */
+const TILT = 0.09;
+
 /** Speed of the skier when the carrier lets go. */
-export const pushOff = (carrier: number) => Math.max(PUSH, Math.min(2.4, carrier));
+export const pushOff = (carrier: number) => Math.max(PUSH, Math.min(2.9, carrier));
+/** The same at the end of a belt, which nobody pushes off. */
+export const STEP_OFF = 1.6;
+
+function beside(way: ArrayLike<number> | undefined, x: number, z: number): number {
+  if (!way || way.length < 4) return 0;
+  let d = Infinity;
+  for (let i = 0; i + 1 < way.length; i += 2) d = Math.min(d, hypot2(way[i] - x, way[i + 1] - z));
+  return d;
+}
 
 /**
- * Finds the direction in which a skier glides off the ramp and comes to rest out of the way of the next carrier: glides
- * every direction to its end, with the friction of skis on snow and the slope of the ground. `short`: the skier is
- * helped off and only has to get out of the way by the shortest free way.
+ * Finds the direction in which a skier glides off the ramp: past the turning carriers, clear of everything solid and along
+ * the planned way, at an easy pace without a key. Glides every direction to its end, with the friction of skis on snow and
+ * the slope of the ground. `short`: the skier is helped off and only has to get out of the way by the shortest free way.
  */
 export function leaveRamp(r: Ramp, short = false): Leave {
   let best: Leave | null = null;
   let least = Infinity;
-  const end = short ? SLIP : pushOff(r.speed);
+  const end = short ? SLIP : r.end;
   const dt = 0.1;
-  for (let k = r.both ? -18 : -3; k <= (r.both ? 18 : 26); k++) {
+  for (let k = -18; k <= 26; k++) {
     const turn = (k * 5 * Math.PI) / 180;
     let x = r.x;
     let z = r.z;
     let v = r.speed;
     let run = 0;
-    let slope = 0;
-    let room = 2;
+    let room = 3;
+    let near = 3;
     let inStrip = 0;
     let crossed = 0;
+    let passed = 0;
+    let met = 0;
     let h = r.heading;
     let y = r.ground(x, z);
     let steep = 0;
+    let tilt = 0;
+    let low = 9;
+    let high = 0;
+    let off = 0;
     let t = 0;
     const led = Math.max(RISE, Math.abs(turn) / TURN);
-    for (; t < 14; t += dt) {
+    for (; t < 20; t += dt) {
       const f = Math.min(1, t / led);
-      h = r.heading + r.out * turn * f;
+      h = r.heading + turn * f;
       const ds = Math.max(0.04, v * dt);
+      const was = run;
       x += Math.sin(h) * ds;
       z -= Math.cos(h) * ds;
       const y1 = r.ground(x, z);
-      slope = (y - y1) / ds;
+      const slope = (y - y1) / ds;
       y = y1;
       run += ds;
-      steep = Math.max(steep, Math.abs(slope));
       if (t < led) v += (end - v) * Math.min(1, dt / Math.max(dt, RISE - t));
       else if (!short) v += (slope - MU) * G * dt;
-      if (run > 0.8) room = Math.min(room, r.room(x, z));
-      inStrip = r.strip(x, z, short ? ASIDE : undefined) ? inStrip + dt : 0;
-      if (inStrip) crossed = run;
+      if (run > 0.8) near = Math.min(near, r.room(x, z));
+      inStrip = r.strip(x, z, ASIDE) ? inStrip + dt : 0;
+      if (inStrip) {
+        crossed = run;
+        passed += dt;
+        // Whoever pushes on is there sooner, and then the carrier ahead is still near.
+        if (r.meets?.(x, z, t)) met = 1;
+        else if (run > 3 && r.meets?.(x, z, t * SOONER)) met = Math.max(met, 0.2);
+      }
+      if (run <= FAR) {
+        room = near;
+        steep = Math.max(steep, Math.abs(slope));
+        tilt = Math.max(tilt, Math.abs(r.ground(x + Math.cos(h) * 0.6, z + Math.sin(h) * 0.6) - r.ground(x - Math.cos(h) * 0.6, z - Math.sin(h) * 0.6)) / 1.2);
+        if (run >= FROM) {
+          low = Math.min(low, v);
+          high = Math.max(high, v);
+        }
+      }
+      for (const d of [6, 12, FAR]) if (was < d && run >= d) off += beside(r.way, x, z) * 0.4;
       if (short && run > crossed + 2) v = 0;
-      if (v <= 0.05 || room < 0.35 || run > 24) break;
+      if (v <= 0.05 || near < 0.35 || run > 26) break;
     }
-    // Flat enough all around: a skier who turns or shifts a little must not start to slide.
-    const gx = (r.ground(x + 1, z) - r.ground(x - 1, z)) / 2;
-    const gz = (r.ground(x, z + 1) - r.ground(x, z - 1)) / 2;
-    const on = y - r.ground(x + Math.sin(h) * 1.5, z - Math.cos(h) * 1.5);
-    const rests = v <= 0.05 && Math.max(slope, on / 1.5) < MU - 0.01;
-    const cost =
-      (short ? crossed * 2 : Math.abs(turn) * 1.2 + Math.abs(run - 7) * 0.25) + (turn < 0 && !r.both ? 1 : 0) + (rests ? 0 : 60) + Math.max(0, hypot2(gx, gz) - 0.03) * 60 + (inStrip > 0 ? 40 : 0) + Math.max(0, 1.1 - room) * 40 + Math.max(0, steep - 0.12) * 60 +
-      (rests ? 0 : Math.max(0, run - 6) * 4);
+    if (run < FAR) low = 0;
+    let cost = Math.max(0, steep - 0.2) * 60 + Math.max(0, tilt - TILT) * 120 + (inStrip > 0 ? 40 : 0);
+    if (short) cost += crossed * 2 + beside(r.way, x, z) * 0.5 + Math.max(0, 1.1 - near) * 40;
+    else
+      cost +=
+        Math.abs(turn) * 0.8 + Math.max(0, Math.abs(turn) - 0.9) * 12 + off + passed * 0.5 + met * 60 + Math.max(0, FREE - room) * 30 + Math.max(0, 1 - near) * 10 + Math.max(0, FAR - run) * 1.5 +
+        Math.max(0, SLOW - low) * 14 + Math.max(0, high - FAST) * 25 + Math.max(0, v - 5) * 3;
     if (cost < least) {
       least = cost;
-      best = { turn, heading: r.heading + r.out * turn, run, slope, x, z, rests };
+      best = { turn, heading: r.heading + turn, run, x, z, low, high, room };
     }
   }
   return best!;

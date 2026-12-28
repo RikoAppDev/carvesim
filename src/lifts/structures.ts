@@ -1,5 +1,6 @@
 import { Geo, MATS, type Mat, type P3 } from '../props/kit/geo';
-import type { LiftSpec, Tower } from './profile';
+import { chairWidth } from './carriers';
+import { unloadAt, type LiftSpec, type Tower } from './profile';
 
 /** Yaw that turns the local -Z axis into the plan direction (dx, dz). */
 export const yawOf = (dx: number, dz: number) => Math.atan2(-dx, -dz);
@@ -82,17 +83,19 @@ function wall(out: number[], ax: number, az: number, bx: number, bz: number, r: 
   for (let i = 0; i <= n; i++) out.push(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n, r);
 }
 
+/** Half width of the open doors in the back wall of a hall. */
+export const HEAD_DOOR = 1.7;
+export const HEAD_DOOR_H = 2.7;
+
 /** Collision circles of the columns, walls and cabins of a station in the frame of its model: x, z, radius. */
 export function stationSolids(spec: LiftSpec, enclosed: boolean): number[] {
   const out: number[] = [];
-  const half = REF_GAUGE / 2;
   const T = spec.terminal;
   if (spec.type === 'chair_lift' && spec.detachable) {
     wall(out, 0, -T + 4.7, 0, -T + 5.7, 0.55);
     wall(out, 0, -1.3, 0, 0.1, 0.8);
-    out.push(0.4, half + 4.6, 1.45);
-  } else if (spec.type === 'chair_lift') out.push(0, -0.3, 1.25, 0, 0.5, 1.25, 0, 1.35, 0.4, -half - 3.4, half + 2.2, 1.45);
-  else if (spec.type === 'drag_lift') out.push(0, -0.1, 0.8, 0, 0.7, 0.8, -1.7 - 3.2, 2.6, 1.45);
+  } else if (spec.type === 'chair_lift') out.push(0, -0.3, 1.25, 0, 0.5, 1.25, 0, 1.35, 0.4);
+  else if (spec.type === 'drag_lift') out.push(0, -0.1, 0.8, 0, 0.7, 0.8);
   else if (spec.type === 'gondola' || spec.type === 'cable_car') {
     const tram = spec.type === 'cable_car';
     if (tram) wall(out, 0, -7, 0, 3, 1);
@@ -106,8 +109,8 @@ export function stationSolids(spec: LiftSpec, enclosed: boolean): number[] {
         wall(out, s * (H.w - 0.15), H.z0, s * (H.w - 0.15), H.open[0], 0.3);
         wall(out, s * (H.w - 0.15), H.open[1], s * (H.w - 0.15), H.z1, 0.3);
       }
-      wall(out, -H.w, H.z1 - 0.15, H.w, H.z1 - 0.15, 0.3);
-    } else out.push(0.4, half + 4.2, 1.45);
+      for (const s of [-1, 1]) wall(out, s * H.w, H.z1 - 0.15, s * (HEAD_DOOR + 0.3), H.z1 - 0.15, 0.3);
+    }
   }
   return out;
 }
@@ -333,8 +336,19 @@ function machinery(g: Geo, half: number, y: number, len: number, detail: boolean
   }
 }
 
-function hut(g: Geo, x: number, z: number, detail: boolean) {
-  g.push().move(x, 0, z);
+/** Where the hut of the operator stands: metres to the right of the turning wheel and behind it. */
+export function hutAt(spec: LiftSpec, top: boolean): [number, number] {
+  const g = spec.gauge / 2;
+  // At the top it stands beside the carriers that go down, with a view of the ramp and out of the way of those who leave.
+  if (top && spec.type === 'chair_lift') return [g + chairWidth(spec.seats) / 2 + 2.45, -0.6];
+  if (top && spec.type === 'drag_lift') return [g + 3, 0];
+  if (spec.type === 'chair_lift') return spec.detachable ? [(0.4 * spec.gauge) / REF_GAUGE, g + 4.6] : [-g - 3.4, g + 2.2];
+  return spec.type === 'drag_lift' ? [-g - 3.2, 2.6] : [0.4, g + 4.2];
+}
+
+/** Glazed hut of the operator. */
+export function stationHut(detail: boolean): Geo {
+  const g = new Geo(detail ? 1600 : 700);
   const w = 2.5;
   const d = 2.3;
   const h = 2.55;
@@ -349,21 +363,25 @@ function hut(g: Geo, x: number, z: number, detail: boolean) {
   g.use(MATS.glass).box(0, 1.66, 0, w - 0.1, 1.54, d - 0.1);
   g.use(MATS.sheet).box(0, h + 0.05, 0, w + 0.7, 0.1, d + 0.7, 0.02);
   g.snowCap(0, h + 0.1, 0, w + 0.62, d + 0.62, 0.34, 0.03, 4);
-  g.pop();
+  return g;
 }
 
-/** Belts level with the snow on the loading and the unloading side: ribbed rubber between steel edges. */
-function loadingBelts(g: Geo, half: number, z0: number, z1: number, width: number, detail: boolean) {
-  const mid = (z0 + z1) / 2;
-  const len = z1 - z0;
-  for (const s of [-1, 1]) {
-    g.use({ ...MATS.rubber, color: 0x3c4043 }).box(s * half, -0.02, mid, width, 0.06, len);
-    if (!detail) continue;
-    g.use({ ...MATS.rubber, color: 0x24272a });
-    for (let z = z0 + 0.35; z < z1; z += 0.42) g.box(s * half, 0.011, z, width - 0.1, 0.006, 0.05);
-    g.use({ ...MATS.yellow, snow: 0 });
-    for (const e of [-1, 1]) g.box(s * half + (e * width) / 2, 0.0, mid, 0.09, 0.05, len + 0.1);
-  }
+/** Mat level with the snow where people get on and off: ribbed rubber between steel edges, 1 m wide and MAT long, to be stretched. */
+export const MAT = 5.04;
+export function stationMat(): Geo {
+  const g = new Geo(700);
+  g.use({ ...MATS.rubber, color: 0x3c4043 }).box(0, -0.02, 0, 1, 0.06, MAT);
+  g.use({ ...MATS.rubber, color: 0x24272a });
+  for (let i = 0; i < 12; i++) g.box(0, 0.011, (i - 5.5) * 0.42, 0.96, 0.006, 0.05);
+  g.use({ ...MATS.yellow, snow: 0 });
+  for (const e of [-1, 1]) g.box(e * 0.5, 0, 0, 0.03, 0.05, MAT);
+  return g;
+}
+/** Metres before the turning wheel between which the mat lies, and its width. */
+export function matAt(spec: LiftSpec, top: boolean): [number, number, number] {
+  const wide = 0.5 * spec.seats + 0.7;
+  if (top) return [unloadAt(spec) - 0.1, unloadAt(spec) + (spec.detachable ? 4.2 : 3), wide];
+  return spec.detachable ? [1.4, 9.8, wide] : [1.1, 5.4, wide];
 }
 
 /** Terminal of a detachable chair lift: long capsule housing on two pillars. */
@@ -415,9 +433,6 @@ export function chairTerminal(railUp: number, T: number, detail: boolean): Geo {
   g.box(0, railUp / 2 - 1.2, -T + 5.2, 1.0, railUp + 1.9, 2.0, 0.06);
   g.box(0, railUp / 2 - 1.2, -0.6, 1.5, railUp + 1.9, 3.0, 0.06);
   g.use(MATS.darkSteel).box(0, railUp + 0.32, -T / 2 + 0.6, 0.9, 0.34, T - 1.5, 0.02);
-  hut(g, 0.4, half + 4.6, detail);
-  // Rubber mat at the loading and unloading line.
-  loadingBelts(g, half, -9.8, -1.4, 3.0, detail);
   return g;
 }
 const PAINT_SNOWLESS: Mat = { ...MATS.paint, snow: 0 };
@@ -446,8 +461,6 @@ export function fixedTerminal(railUp: number, detail: boolean): Geo {
     }
   }
   g.snowCap(0, railUp + 2.22, -0.1, 1.85, 3.35, 0.4, 0.05, 5);
-  hut(g, -half - 3.4, half + 2.2, detail);
-  loadingBelts(g, half, -5.4, -1.1, 2.4, detail);
   return g;
 }
 
@@ -489,13 +502,34 @@ function hall(g: Geo, H: Hall, detail: boolean, accent: Mat) {
     seg(z0, z1, H.openH + 0.35, h, { ...MATS.planks, color: 0x8a5c34 });
     for (const z of [o0, o1]) seg(z - 0.18, z + 0.18, 0, H.openH + 0.35, MATS.darkSteel, 0.05, 0.4);
   }
-  // Back wall with a glazed entrance.
-  g.use(MATS.concrete).box(0, 0.5, z1 - t / 2, 2 * w, 1, t);
-  g.use(MATS.glass).box(0, (h - 1.6) / 2 + 0.5, z1 - 0.2, 2 * w - 0.8, h - 2.2, 0.1);
+  // Glazed back wall; the leaves of its door stand open.
+  const d = HEAD_DOOR;
+  const top = HEAD_DOOR_H;
+  for (const s of [-1, 1]) {
+    g.use(MATS.concrete).box((s * (w + d)) / 2, 0.5, z1 - t / 2, w - d, 1, t);
+    g.use(MATS.glass).box((s * (w - 0.4 + d)) / 2, (0.8 + top) / 2, z1 - 0.2, w - 0.4 - d, top - 0.8, 0.1);
+  }
+  g.use(MATS.glass).box(0, (top + h - 1.4) / 2, z1 - 0.2, 2 * w - 0.8, h - 1.4 - top, 0.1);
   g.use(MATS.anthracite);
   const cols = detail ? Math.round(w) : 4;
-  for (let i = 0; i <= cols; i++) g.box(-w + 0.4 + ((2 * w - 0.8) * i) / cols, h / 2, z1 - 0.18, 0.12, h, 0.2);
-  if (detail) for (let y = 2.6; y < h - 1; y += 2.2) g.box(0, y, z1 - 0.18, 2 * w - 0.8, 0.1, 0.18);
+  for (let i = 0; i <= cols; i++) {
+    const x = -w + 0.4 + ((2 * w - 0.8) * i) / cols;
+    const low = Math.abs(x) < d + 0.1 ? top : 0;
+    g.box(x, (low + h) / 2, z1 - 0.18, 0.12, h - low, 0.2);
+  }
+  if (detail) for (let y = 2.6 + 2.2; y < h - 1; y += 2.2) g.box(0, y, z1 - 0.18, 2 * w - 0.8, 0.1, 0.18);
+  g.use(MATS.darkSteel).box(0, top + 0.09, z1 - 0.2, 2 * d + 0.5, 0.18, 0.42);
+  for (const s of [-1, 1]) {
+    g.use(MATS.darkSteel).box(s * (d + 0.12), top / 2, z1 - 0.2, 0.24, top, 0.42);
+    if (!detail) continue;
+    // Leaf, pushed to the side in front of the pane next to it.
+    const x = s * (d + 0.28 + d / 2);
+    g.use(MATS.anthracite);
+    for (const e of [-1, 1]) g.box(x + e * (d / 2 - 0.04), top / 2, z1 - 0.52, 0.08, top - 0.06, 0.06);
+    for (const y of [0.08, 1.05, top - 0.08]) g.box(x, y, z1 - 0.52, d - 0.16, y > 1 && y < 2 ? 0.07 : 0.1, 0.05);
+    g.use(MATS.glass).box(x, top / 2, z1 - 0.52, d - 0.16, top - 0.2, 0.02);
+  }
+  if (detail) g.use(MATS.rubber).box(0, 0.008, z1 - 1.1, 2 * d - 0.3, 0.016, 1.3);
   g.use({ ...MATS.planks, color: 0x8a5c34 }).box(0, h - 0.6, z1 - t / 2, 2 * w, 1.2, t);
   // Portal at the line.
   g.use({ ...MATS.planks, color: 0x8a5c34 });
@@ -548,7 +582,6 @@ export function gondolaTerminal(railUp: number, T: number, detail: boolean, encl
   g.box(0, railUp / 2 - 1.0, -0.4, 1.4, railUp + 1.9, 2.4, 0.05);
   if (!enclosed) {
     g.snowCap(0, y0 + 1.42, (-T + half) / 2, half * 2 + 0.5, T + half - 0.6, 0.42, 0, 5);
-    hut(g, 0.4, half + 4.2, detail);
     g.use(MATS.concrete).box(0, -1.45, (-T + half) / 2 + 3, half * 2 + 5, 2.9, T + half - 3, 0.05);
   }
   if (detail) {
@@ -584,6 +617,47 @@ export function tramTerminal(railUp: number, detail: boolean): Geo {
   return g;
 }
 
+/** Arrow on the floor of a station that points to -Z. */
+export function floorArrow(): Geo {
+  const g = new Geo(40);
+  g.use({ ...MATS.green, snow: 0 });
+  for (const s of [-1, 1]) {
+    const p = (x: number, z: number): P3 => [s * x, 0.006, z];
+    const q = [p(0, -0.34), p(0.3, 0.02), p(0.3, 0.24), p(0, -0.12)];
+    if (s > 0) q.reverse();
+    g.face(...q);
+  }
+  return g;
+}
+
+/** Board over the door through which people leave: a skier under an arrow, on both faces. Lower edge at y = 0. */
+export function exitBoard(): Geo {
+  const g = new Geo(900);
+  g.use({ ...MATS.green, snow: 0 }).box(0, 0.24, 0, 1.7, 0.48, 0.07, 0.015);
+  g.use({ ...MATS.white, snow: 0 });
+  for (const s of [-1, 1]) {
+    g.push().ry(s > 0 ? 0 : Math.PI).move(0, 0.24, 0.037);
+    const bar = (x0: number, y0: number, x1: number, y1: number, w: number) =>
+      g.push().move((x0 + x1) / 2, (y0 + y1) / 2, 0).rz(Math.atan2(y1 - y0, x1 - x0)).box(0, 0, 0, Math.hypot(x1 - x0, y1 - y0) + w * 0.6, w, 0.008).pop();
+    // Arrow ahead.
+    for (const x of [-0.52, 0.52]) {
+      bar(x, -0.15, x, 0.13, 0.05);
+      bar(x, 0.15, x - 0.11, 0.03, 0.05);
+      bar(x, 0.15, x + 0.11, 0.03, 0.05);
+    }
+    // Skier.
+    g.push().move(0.05, 0.145, 0).cyl([0, 0, -0.004], [0, 0, 0.004], 0.042, 0.042, 12).pop();
+    bar(0.02, 0.08, -0.07, -0.02, 0.06);
+    bar(-0.07, -0.02, 0.03, -0.07, 0.05);
+    bar(0.03, -0.07, -0.03, -0.15, 0.045);
+    bar(0.01, 0.06, 0.12, 0.01, 0.03);
+    bar(0.12, 0.03, 0.03, -0.17, 0.014);
+    bar(-0.2, -0.14, 0.18, -0.2, 0.024);
+    g.pop();
+  }
+  return g;
+}
+
 /** Drive or return station of a drag lift. */
 export function dragTerminal(railUp: number, detail: boolean): Geo {
   const g = new Geo(detail ? 6000 : 1000);
@@ -595,12 +669,11 @@ export function dragTerminal(railUp: number, detail: boolean): Geo {
   for (const s of [-1, 1]) g.tube([[s * 0.55, 0.3, 1.1], [0, railUp * 0.78, 0.25]], 0.07, 8);
   g.use(PAINT_SNOWLESS).box(0, railUp + 0.62, 0, 0.95, 0.75, 1.7, 0.1);
   g.snowCap(0, railUp + 0.99, 0, 0.92, 1.66, 0.24, 0.03, 4);
-  hut(g, -r - 3.2, 2.6, detail);
   return g;
 }
 
-/** Open platform with a canopy beside the track; the track runs along Z through the origin, floor level y = 0. */
-export function trainStation(detail: boolean): Geo {
+/** Open platform with a canopy beside the track, `room`: middle of the waiting room; the track runs along Z through the origin, floor level y = 0. */
+export function trainStation(detail: boolean, room = 6): Geo {
   const g = new Geo(detail ? 6000 : 1200);
   const L = 40;
   for (const s of [1]) {
@@ -618,12 +691,12 @@ export function trainStation(detail: boolean): Geo {
     g.use(MATS.sheet).box(x, 3.82, 0, 6.2, 0.16, L - 2.4, 0.02);
     g.snowCap(x, 3.9, 0, 6.05, L - 2.6, 0.42, 0.03, 5);
     // Waiting room with a glazed front.
-    g.use({ ...MATS.timber, color: 0x7a5636, snow: 0 }).box(x + s * 1.85, 1.32, 6, 1.7, 2.64, 9, 0.02);
-    g.use(MATS.glass).box(x + s * 0.99, 1.55, 6, 0.06, 1.3, 7);
+    g.use({ ...MATS.timber, color: 0x7a5636, snow: 0 }).box(x + s * 1.85, 1.32, room, 1.7, 2.64, 9, 0.02);
+    g.use(MATS.glass).box(x + s * 0.99, 1.55, room, 0.06, 1.3, 7);
     if (detail) {
       g.use(MATS.anthracite);
-      for (let i = 0; i <= 5; i++) g.box(x + s * 0.95, 1.55, 6 - 3.5 + i * 1.4, 0.06, 1.36, 0.06);
-      for (const q of [0.87, 2.23]) g.box(x + s * 0.95, q, 6, 0.07, 0.06, 7.1);
+      for (let i = 0; i <= 5; i++) g.box(x + s * 0.95, 1.55, room - 3.5 + i * 1.4, 0.06, 1.36, 0.06);
+      for (const q of [0.87, 2.23]) g.box(x + s * 0.95, q, room, 0.07, 0.06, 7.1);
     }
   }
   return g;

@@ -86,7 +86,7 @@ export function makeCorral(z: StationZone, period: number, length: number): Corr
   const n = spec.seats;
   const g = spec.gauge / 2;
   const c: Corral = {
-    kind: spec.type, x: z.x, z: z.z, dx: z.dx, dz: z.dz, gates: [], fast: -1, ua: 0, ub: -1, between: 1, pitch: PITCH_SKIS, rows: 6, room: MOST, fence: 0, inner: 2.4,
+    kind: spec.type, x: z.x, z: z.z, dx: z.dx, dz: z.dz, gates: [], fast: -1, ua: 0, ub: -1, between: 1, pitch: PITCH_SKIS, rows: 6, room: MOST, fence: 0, inner: 1,
     places: [], foot: false, ready: 1.4, files: 0, period, seats: n,
   };
   const board = boardAt(spec);
@@ -238,6 +238,15 @@ export function wayAt(c: Corral, lane: number, place: number, s: number, door: n
 /** End of the fence along the fast lane, from the gate. The last row stands free of it and can still change over. */
 export const divider = (c: Corral) => Math.max(c.inner, c.fence - 3.4);
 
+/** End of the barrier between a lane and the one before it, from the gate; 0 where nothing stands between them. */
+export const barrier = (c: Corral, lane: number) => (lane === c.fast ? divider(c) : c.inner);
+
+/** Nearest place to the gate from which somebody can step over to the lane beside: the ski tips have to be free of the barrier. */
+export function openFrom(c: Corral, lane: number, to: number): number {
+  const end = barrier(c, Math.max(lane, to));
+  return end ? end + 0.9 : 0;
+}
+
 /** All fences of a corral. Solid as drawn. */
 export function corralFences(c: Corral): Rail2[] {
   if (!c.fence) return [];
@@ -251,8 +260,10 @@ export function corralFences(c: Corral): Rail2[] {
   const h = c.between / 2 + 0.12;
   at(0, h, -0.5, c.fence);
   at(n - 1, -h, -0.5, c.fence);
-  if (c.fast >= 0) at(c.fast, c.between / 2 + 0.07, -0.5, divider(c));
-  if (c.inner) for (let k = 1; k < (c.fast >= 0 ? n - 1 : n); k++) if (k % 2 === 0 || n <= 3) at(k, c.between / 2, 0.3, c.inner);
+  for (let k = 1; k < n; k++) {
+    const end = barrier(c, k);
+    if (end) at(k, k === c.fast ? c.between / 2 + 0.07 : c.between / 2, k === c.fast ? -0.5 : 0.3, end);
+  }
   return out;
 }
 

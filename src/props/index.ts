@@ -3,6 +3,7 @@ import { finish, type Work } from '../core/slices';
 import type { QualityLevel, Resort, V3 } from '../core/types';
 import type { CourseSetup } from '../game/gates';
 import type { Slope } from '../game/ground';
+import type { Envelope } from '../lifts/envelope';
 import { stationZones } from '../lifts/layout';
 import type { Terrain } from '../world/terrain';
 import { Bodies } from './bodies';
@@ -48,7 +49,7 @@ export class Props {
   private readonly statics: Mesh[] = [];
 
   /** `snow` is what everything stands on: the mountain with the levelled snow around the lift stations. */
-  constructor(parent: Object3D, private readonly resort: Resort, private readonly terrain: Terrain, private readonly snow: Slope, private readonly opts: { patch?: Patch; quality: QualityLevel; later?: boolean }) {
+  constructor(parent: Object3D, private readonly resort: Resort, private readonly terrain: Terrain, private readonly snow: Slope, private readonly opts: { patch?: Patch; quality: QualityLevel; later?: boolean; envelope?: Envelope }) {
     this.ready = loadKit();
     this.view = new View(QSCALE[opts.quality]);
     this.root.name = 'props';
@@ -71,7 +72,7 @@ export class Props {
     this.buildings = new Buildings(this.root, this.facade, resort, terrain, zones);
     yield* this.buildings.outline(signs);
     this.stats.buildings = this.buildings.count;
-    const place = new Placer(resort, snow, zones);
+    const place = new Placer(resort, snow, zones, opts.envelope);
     yield;
     this.stats.signs = yield* placeMaps(resort, snow, place, g, signs, zones, this.bodies);
     yield;
@@ -103,7 +104,7 @@ export class Props {
     this.add(sheet, 'signs', false);
     this.markers.finish(marker, sheet);
     yield;
-    this.course = new Course(this.root, this.kit, opts.patch, snow, QSCALE[opts.quality], occupied(resort));
+    this.course = new Course(this.root, this.kit, opts.patch, snow, QSCALE[opts.quality], occupied(resort), opts.envelope);
     this.rescue = new Rescue(this.root, this.kit, (x, z, o) => snow.surface(x, z, o));
     this.stats.buildMs = performance.now() - t0;
   }

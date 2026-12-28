@@ -2,6 +2,27 @@ import type { Lift, Resort } from '../core/types';
 import { GONDOLA_HALL, TRAM_HALL } from './structures';
 import { liftSpec, unloadAt, type LiftSpec } from './profile';
 
+/**
+ * Metres to the right, seen on the way up, by which a line is moved off its mapped place. The map is a few metres out, and
+ * where two lifts stand side by side their carriers would pass within reach of the other's station.
+ */
+const ASIDE: Record<string, number> = { 'medran-2': -1.5, mayentzet: -1.1, 'alp-giop': -2.8, provuler: 2.9 };
+const moved = new WeakSet<Lift>();
+
+/** Moves the lines that run too close to a neighbour; once for each resort that is loaded. */
+export function setApart(resort: Pick<Resort, 'meta'>): void {
+  for (const l of resort.meta.lifts) {
+    const by = ASIDE[l.id];
+    if (!by || moved.has(l)) continue;
+    moved.add(l);
+    const p = l.line;
+    const n = p.length;
+    const len = Math.hypot(p[n - 2] - p[0], p[n - 1] - p[1]) || 1;
+    const [x, z] = [(-(p[n - 1] - p[1]) / len) * by, ((p[n - 2] - p[0]) / len) * by];
+    l.line = p.map((v, i) => v + (i & 1 ? z : x));
+  }
+}
+
 /** Ground taken by a station: origin at the turning wheel, (dx, dz) points along the line away from the station. */
 export interface StationZone {
   lift: number;

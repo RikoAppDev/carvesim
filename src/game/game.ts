@@ -15,12 +15,14 @@ import type {
   UIHandlers,
   UIResorts,
 } from '../core/ui';
+import { stationZones } from '../lifts/layout';
 import { LiftSystem, type LiftCue, type LiftRide, type LiftSay } from '../lifts';
 import { newPose } from '../lifts/loop';
 import { BodyTracker } from '../motion';
 import { byHand, walkByBody } from '../motion/walk';
 import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
 import { Props } from '../props';
+import { cleared } from '../props/aisle';
 import { castShadows, WorldRenderer } from '../render';
 import { sunDirection } from '../render/atmosphere';
 import { firstLevel, Pace } from '../render/power';
@@ -40,6 +42,7 @@ import { Haul, RANK, weightOf } from './haul';
 import { Input, type Action } from './input';
 import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
+import { meetLift } from './liftside';
 import { Impacts } from './impacts';
 import { Look, type Rule } from './look';
 import { Obstacles, stems } from './obstacles';
@@ -50,6 +53,7 @@ import { OnFoot } from './onfoot';
 import { Patrol } from './patrol';
 import { Race, startOf } from './race';
 import { findSlope, School } from './school';
+import { besideLifts, Escort } from './escort';
 import { overShoulder } from './shoulder';
 import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
 import { Stage, type Playing, type Question } from './stage';
@@ -202,6 +206,7 @@ export class Game {
   private foot: OnFoot | null = null;
   /** At a start the skier stands still until the player does something. */
   private held = false;
+  private escort: Escort | null = null;
   /** Freeride line that the small map shows. */
   private line: number[] = [];
   private env: Environment = DEFAULT_ENV;
@@ -483,13 +488,14 @@ export class Game {
       await sliced(lifts.raising);
       const ground = new Ground(terrain, lifts);
       await pause();
-      resort.rasters.trees = felled(resort.rasters.trees, ground);
+      resort.rasters.trees = felled(resort.rasters.trees, ground, lifts.envelope, resort.meta.baseAltitude);
+      resort.meta.buildings = cleared(resort.meta.buildings, (x, z) => ground.height(x, z), lifts.envelope, stationZones(resort));
       await this.renderer.setResort(resort, terrain, lifts.banks);
       this.renderer.setEnvironment(env);
       this.step(haul, 0.7);
-      const props = new Props(this.renderer.scene, resort, terrain, ground, opts);
+      const props = new Props(this.renderer.scene, resort, terrain, ground, { ...opts, envelope: lifts.envelope });
       await sliced(props.raising);
-      lifts.planExits(props.solids);
+      lifts.planExits(props.solids, props.markers.circles());
       lifts.say = (key) => this.liftSays(key);
       await pause();
       const height = (x: number, z: number) => ground.height(x, z);
@@ -669,7 +675,8 @@ export class Game {
     }
     w.lifts.setDemand(req.mode === 'race' ? 0 : req.traffic, this.env.hour);
     this.sim.seen = this.avatar!.solver.shape;
-    this.sim.room = (px, pz, h, from) => standingRoom(this.site(), px, pz, h, from);
+    this.sim.room = (px, pz, h, from) => standingRoom(besideLifts(this.site(), w.lifts), px, pz, h, from);
+    this.escort = req.mode === 'race' ? null : new Escort(() => this.site(), w.lifts);
     this.me = new Contact(this.sim, w.site, this.impacts);
     if (req.mode === 'free') this.patrol = this.watch(w, this.sim.state);
     this.hud.mode = req.mode;
@@ -965,6 +972,7 @@ export class Game {
         } else if (!hand) c.push = p.push;
       }
       if (this.ahead !== null && this.input.usingTouch && (s.speed > 4 || down || this.foot?.active || setOff(c, s.heading, this.ahead))) this.ahead = null;
+      if (this.escort && !this.foot?.active) this.held = this.escort.update(s, c, dt, this.held);
       this.patrol?.hold(c);
       if (this.race && this.race.phase !== 'countdown' && this.race.phase !== 'running') {
         // Whoever does nothing behind the finish line stops there.
@@ -1158,7 +1166,7 @@ export class Game {
     i.auto = settings.lifts === 'auto' || this.mode === 'school' || (camera && (ride.phase === 'queue' || ride.phase === 'board'));
     ride.update(dt);
     const cabin = ride.lift.type !== 'chair_lift' && ride.lift.type !== 'drag_lift' && ride.lift.type !== 'magic_carpet';
-    this.avatar!.setLift(ride.matrix, ride.lift.type, cabin ? 'ride' : ride.phase === 'queue' ? 'board' : ride.phase);
+    this.avatar!.setLift(ride.steps(s, dt) ? null : ride.matrix, ride.lift.type, cabin ? 'ride' : ride.phase === 'queue' ? 'board' : ride.phase);
     s.mode = 'lift';
     s.lift = ride.stance;
     s.com.x = ride.com.x;
@@ -1178,7 +1186,6 @@ export class Game {
     const e = ride.exit;
     this.sim!.reset(e.x, e.z, e.heading, e.speed);
     this.me!.reset();
-    if (e.fall) this.sim!.crash('balance');
     this.letGo = 1.2;
     if (ride.phase === 'exit') {
       this.way = ride.hint;
@@ -1196,21 +1203,16 @@ export class Game {
   private atLift(): void {
     const { lifts, resort } = this.world!;
     const s = this.sim!.state;
-    if (this.mode === 'race' || (s.mode !== 'ski' && s.mode !== 'idle')) return;
-    const i = lifts.entrance(s);
+    if (this.mode === 'race' || (s.mode !== 'ski' && s.mode !== 'idle' && s.mode !== 'crash')) return;
+    const i = s.mode === 'crash' ? -1 : lifts.entrance(s);
     if (i < 0) this.passed = -1;
     else if (i !== this.passed) return this.takeLift(i);
     const hit = lifts.contact(s);
     if (!hit) return;
-    const into = (hit.vx - s.vel.x) * hit.nx + (hit.vz - s.vel.z) * hit.nz;
-    if (hit.kind === 'carrier' ? into > 0.35 : into > 2.5) this.sim!.crash(hit.kind === 'carrier' && resort.meta.lifts[hit.lift].type !== 'gondola' ? 'balance' : 'collision', hit);
-    else {
-      const k = 6000 * hit.depth + Math.max(0, into) * 700;
-      this.sim!.applyForce(hit.nx * k, 0, hit.nz * k);
-      if (into > 0.5 && this.time - this.liftBump > 0.5) {
-        this.liftBump = this.time;
-        this.audio.play(hit.kind === 'person' ? 'person' : 'bump', Math.min(0.7, 0.15 + into / 5));
-      }
+    const into = meetLift(this.me!, hit, resort.meta.lifts[hit.lift].type === 'gondola');
+    if ((s.mode as string) !== 'crash' && into > 0.5 && this.time - this.liftBump > 0.5) {
+      this.liftBump = this.time;
+      this.audio.play(hit.kind === 'person' ? 'person' : 'bump', Math.min(0.7, 0.15 + into / 5));
     }
     if (hit.kind === 'person' && into > 0.5) this.liftSays('skis');
   }
@@ -1262,7 +1264,7 @@ export class Game {
   private liftSays(key: LiftSay): void {
     if (this.phase !== 'play' || this.time - (this.said.get(key) ?? -9) < 4) return;
     this.said.set(key, this.time);
-    const bad = key === 'push' || key === 'skis' || key === 'way' || key === 'missed';
+    const bad = key === 'skis' || key === 'way' || key === 'missed';
     this.ui.say({ key: `say_${key}`, text: this.ui.t(`say_${key}`), kind: bad ? 'rule' : 'info', tone: bad ? 'bad' : 'info' });
   }
   private readonly said = new Map<LiftSay, number>();

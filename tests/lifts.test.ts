@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Lift, LiftType, TerrainSampler } from '../src/core/types';
-import { corralFences, inCorral, makeCorral, type Corral, type Spot } from '../src/lifts/corral';
+import { corralFences, inCorral, makeCorral, openFrom, type Corral, type Spot } from '../src/lifts/corral';
 import { Drive } from '../src/lifts/drive';
 import type { StationZone } from '../src/lifts/layout';
 import { Loop, newPose, Shuttle } from '../src/lifts/loop';
 import { People, SKI_BACK, SKI_FRONT, SKI_HALF, type Person } from '../src/lifts/people';
 import { liftSpec, solveProfile, SWITCH, unloadAt } from '../src/lifts/profile';
 import { StationQueue, type Service } from '../src/lifts/queue';
-import { settleTime, WINDOW } from '../src/lifts/ride';
-import { leaveRamp, type Ramp } from '../src/lifts/unload';
+import { Ride, settleTime, WINDOW } from '../src/lifts/ride';
+import { FAR, FREE, leaveRamp, type Ramp } from '../src/lifts/unload';
 
 const metas = import.meta.glob('../public/resorts/*/meta.json', { import: 'default' });
 
@@ -273,25 +273,6 @@ describe('queue', () => {
     }
   });
 
-  it('sends him back by one row when he pushes in', () => {
-    const s = station('chair_lift', 4, 2.5);
-    s.queue.fill(15);
-    const me = new People(1).take('chair_lift', false, 1)!;
-    s.queue.enter(me, 3, s.queue.tail(3), 0, 0);
-    const u = me.u;
-    s.queue.control.right = true;
-    s.step(1 / 30, (p) => s.people.release(p));
-    s.queue.control.right = false;
-    expect(s.op.said).toContain('push');
-    expect(me.lane).toBe(3);
-    let back = 0;
-    for (let k = 0; k < 120; k++) {
-      s.step(1 / 30, (p) => s.people.release(p));
-      back = Math.max(back, me.u - u);
-    }
-    expect(back).toBeCloseTo(s.c.pitch, 1);
-  });
-
   it('lets him take the fast lane when it is open', () => {
     const s = station('chair_lift', 6, 5, undefined, 1500);
     expect(s.c.fast).toBe(6);
@@ -340,26 +321,285 @@ describe('queue', () => {
   });
 });
 
-describe('getting off', () => {
-  const ramp = (ground: Ramp['ground']): Ramp => ({ x: 0, z: 0, heading: 0, out: 1, speed: 2.5, ground, room: () => 3, strip: (x, z, more = 0.45) => Math.abs(x) < 1.2 + more && z < 3 });
+describe('changing the line', () => {
+  /** A player in lane `lane` behind the people of a full station, and one frame of the lift. */
+  const inLine = (type: LiftType, seats: number, speed: number, lane: number, others: number, capacity?: number) => {
+    const s = station(type, seats, speed, capacity);
+    s.queue.fill(others);
+    const me = new People(1).take(type, s.c.foot, 1)!;
+    s.queue.enter(me, lane, s.queue.tail(lane), 0, 0);
+    const press = (key: 'left' | 'right') => {
+      s.queue.control[key] = true;
+      s.step(1 / 60, (p) => p !== me && s.people.release(p));
+      s.queue.control[key] = false;
+    };
+    const run = (seconds: number, each: () => void = () => {}) => {
+      for (let t = 0; t < seconds; t += 1 / 60) {
+        s.step(1 / 60, (p) => p !== me && s.people.release(p));
+        each();
+      }
+    };
+    return { ...s, me, press, run };
+  };
 
-  it('ends at rest beside the lift on level ground', () => {
-    const l = leaveRamp(ramp(() => 0));
-    expect(l.rests).toBe(true);
-    expect(l.run).toBeLessThan(15);
-    expect(Math.abs(l.x)).toBeGreaterThan(1.6);
+  it('takes him straight sideways into a free place in two steps', () => {
+    for (const [type, seats] of [['chair_lift', 4], ['gondola', 10]] as const) {
+      const s = inLine(type, seats, type === 'gondola' ? 6 : 2.5, 2, 8);
+      const at = s.queue.place(s.me, { a: 0, b: 0, ha: 0, hb: 0 });
+      const { a, b } = at;
+      s.press('right');
+      expect(s.me.lane).toBe(1);
+      let done = -1;
+      let t = 0;
+      let raised = 0;
+      s.run(1.6, () => {
+        t += 1 / 60;
+        s.queue.place(s.me, at);
+        if (done < 0) expect(Math.abs(at.b - b)).toBeLessThan(0.3);
+        if (s.me.sidling >= 0) raised = Math.max(raised, 1);
+        else if (done < 0) done = t;
+      });
+      expect(raised).toBe(1);
+      expect(done).toBeGreaterThan(0.8);
+      expect(done).toBeLessThan(1.5);
+      expect(at.a - a).toBeCloseTo(s.c.between, 1);
+      expect(s.op.said).toEqual([]);
+    }
+  });
+
+  it('leaves him where he is when the place beside him is taken', () => {
+    const s = inLine('chair_lift', 4, 2.5, 3, 15);
+    const { u } = s.me;
+    s.press('right');
+    expect(s.op.said).toEqual(['full']);
+    expect(s.me.lane).toBe(3);
+    let most = -Infinity;
+    let least = Infinity;
+    s.run(1, () => {
+      if (s.me.lane !== 3) return;
+      most = Math.max(most, s.me.u);
+      least = Math.min(least, s.me.u);
+    });
+    expect(most).toBeLessThan(u + 0.01);
+    expect(least).toBeGreaterThan(u - 0.01);
+  });
+
+  it('tells him about the barriers where they stand', () => {
+    for (const [type, seats] of [['chair_lift', 4], ['chair_lift', 6], ['drag_lift', 2]] as const) {
+      const rails = corralFences(inLine(type, seats, 2.5, 1, 0).c);
+      for (let u = 0; u < 8; u += 0.1) {
+        const s = inLine(type, seats, 2.5, 1, 0);
+        s.me.u = u;
+        s.press('right');
+        // The tips cross the middle between the lanes at this height.
+        const a = (s.c.gates[0].a + s.c.gates[1].a) / 2;
+        const b = s.c.gates[0].b + u - SKI_FRONT;
+        const stands = rails.some((r) => Math.abs(r.a0 - a) < 0.2 && b < r.b1 - 0.06 && b + SKI_FRONT > r.b0);
+        const free = rails.some((r) => Math.abs(r.a0 - a) < 0.2 && b > r.b1 - 0.04);
+        if (stands) expect(s.op.said, `${type} ${u}`).toEqual(['rail']);
+        if (free) expect(s.me.lane, `${type} ${u}`).toBe(0);
+      }
+    }
+  });
+
+  it('turns to the other lane on the way in without going back', () => {
+    const got = { asked: 0, over: 0, gap: Infinity, back: 0 };
+    for (const [type, seats, speed, capacity] of kinds) {
+      if (type === 'magic_carpet' || (type === 'drag_lift' && seats === 1)) continue;
+      for (let run = 0; run < 24; run++) {
+        const s = station(type, seats, speed, capacity);
+        const { queue, c } = s;
+        const lanes = c.fast >= 0 ? c.fast : c.gates.length;
+        queue.target = Math.round(c.room * (run % 3) * 0.45);
+        queue.fill(queue.target);
+        for (let k = 0; k < 60 * (run % 7); k++) s.step(1 / 60, (p) => s.people.release(p));
+        const rails = corralFences(c);
+        const at = { a: 0, b: 0, ha: 0, hb: 0 };
+        const start = c.gates[run % lanes];
+        const b0 = start.b + c.rows * c.pitch + 3 + (run % 5);
+        // He comes in where nobody is.
+        const taken = () => queue.lanes.some((l) => l.some((p) => {
+          queue.place(p, at);
+          return Math.hypot(at.a - start.a, at.b - b0) < 2.4;
+        }));
+        while (taken()) s.step(1 / 60, (p) => s.people.release(p));
+        const me = new People(1).take(type, c.foot, 1)!;
+        const ride = new Ride({
+          lift: s.lift, car: { loop: s.loop, shuttle: null, clock: 0, drive: s.drive, rock: null!, rider: -1, sway: 0, held: false, hip: { x: 0, y: 0, z: 0 } }, queue, me,
+          advance: (dt) => s.step(dt, (p) => p !== me && s.people.release(p)),
+          ground: () => 0, floor: () => 0, world: (q, o) => Object.assign(o, { x: q.b, z: -q.a, hx: q.hb, hz: -q.ha }), seatAt: () => {},
+          exit: { pts: new Float32Array([0, 0, 0, -9]), heading: 0, piste: null!, reason: '', climb: 0, price: 0 }, ramp: null, deck: 0, walk: 0, seatDrop: 2, stand: 0.48, platform1: 0, towers: new Float32Array(0),
+          kind: type === 'drag_lift' ? 'drag' : 'hang', tStart: 0, tEnd: 100, slow: 1, say: () => {}, release: () => {},
+        }, { x: b0, z: -start.a, heading: -Math.PI / 2, speed: 2 + (run % 3) });
+        let nearest = Infinity;
+        let last = { ...at };
+        let lane = me.lane;
+        const when = 0.4 + 0.12 * run;
+        let asked = false;
+        for (let t = 0; t < 14 && me.hold; t += 1 / 60) {
+          if (t > when && !asked) {
+            asked = true;
+            got.asked++;
+            ride.input[(run % 2 ? me.lane + 1 < lanes : me.lane === 0) ? 'left' : 'right'] = true;
+            lane = me.lane;
+            nearest = Infinity;
+          }
+          ride.update(1 / 60);
+          ride.input.left = ride.input.right = false;
+          const m = ride.matrix.elements;
+          Object.assign(at, { a: -m[14], b: m[12], ha: m[10], hb: -m[8] });
+          if (asked) {
+            nearest = Math.min(nearest, at.b);
+            got.back = Math.max(got.back, at.b - nearest);
+          }
+          if (t > 0) for (const f of rails) expect(cross(last.a, last.b, at.a, at.b, f.a0, f.b0, f.a1, f.b1), `${type} ${seats} run ${run}: rail`).toBe(false);
+          last = { ...at };
+          for (const l of queue.lanes)
+            for (const p of l) {
+              if (p === me) continue;
+              const q = queue.place(p, { a: 0, b: 0, ha: 0, hb: 0 });
+              const d = Math.hypot(q.a - at.a, q.b - at.b);
+              if (d < 2.6) got.gap = Math.min(got.gap, c.foot ? d - 0.5 : gapOf(q, at));
+            }
+        }
+        expect(me.hold, `${type} ${seats} run ${run}: arrives`).toBe(false);
+        if (asked && me.lane !== lane) got.over++;
+      }
+    }
+    expect(got.over / got.asked).toBeGreaterThan(0.8);
+    expect(got.back).toBeLessThan(0.5);
+    expect(got.gap).toBeGreaterThan(0);
+  });
+
+  /** Wishes of players who come one after the other and change the lane now and then, in lines of a certain length. */
+  const wishes = (fill: number) => {
+    const sum = { asked: 0, once: 0, soon: 0, gap: Infinity, back: 0, along: 0 };
+    let seed = 3;
+    const random = () => {
+      const f = Math.sin(seed++ * 91.17) * 43758.5453;
+      return f - Math.floor(f);
+    };
+    for (const [type, seats, speed, capacity] of kinds) {
+      if (type === 'magic_carpet' || (type === 'drag_lift' && seats === 1)) continue;
+      const s = station(type, seats, speed, capacity);
+      const { queue, c } = s;
+      queue.target = Math.round(c.room * fill);
+      queue.fill(queue.target);
+      queue.control.auto = true;
+      const mine = new People(1);
+      let me: Person | null = null;
+      let pause = 0;
+      let since = -1;
+      let went = false;
+      let from = { a: 0, b: 0, ha: 0, hb: 0 };
+      const at = { a: 0, b: 0, ha: 0, hb: 0 };
+      let lane = 0;
+      const [n0, dt] = [sum.asked, 1 / 30];
+      for (let t = 0; t < 1500 && sum.asked - n0 < 60; t += dt) {
+        if (!me) {
+          me = mine.take(type, c.foot, seed)!;
+          const k = queue.shortest();
+          queue.enter(me, k, queue.tail(k), 0, 0);
+          pause = random() * 3;
+          since = -1;
+        }
+        if (me.stage === 'line' && since < 0 && me.sidling < 0 && (pause -= dt) < 0) {
+          const step = random() < 0.5 ? -1 : 1;
+          const to = me.lane + step;
+          if (to >= 0 && to < c.gates.length && to !== c.fast && me.u >= openFrom(c, me.lane, to)) {
+            sum.asked++;
+            since = 0;
+            went = false;
+            lane = me.lane;
+            from = { ...queue.place(me, at) };
+            queue.control[step < 0 ? 'right' : 'left'] = true;
+          }
+          pause = 1 + random() * 5;
+        }
+        s.step(dt, (p) => {
+          if (p !== me) s.people.release(p);
+        });
+        queue.control.left = queue.control.right = false;
+        if (me.stage === 'line') queue.place(me, at);
+        if (since >= 0) {
+          since += dt;
+          if (me.lane !== lane && me.sidling < 0) {
+            sum.along = Math.max(sum.along, Math.abs(at.b - from.b));
+            since = -1;
+          } else {
+            if (me.lane !== lane && !went) {
+              went = true;
+              if (since < 0.52) sum.once++;
+              if (since <= 3.05) sum.soon++;
+            }
+            sum.back = Math.max(sum.back, at.b - from.b);
+            if (since > 5) since = -1;
+          }
+        }
+        for (const l of queue.lanes)
+          for (const p of l)
+            if (p !== me && me.stage === 'line') {
+              const q = queue.place(p, { a: 0, b: 0, ha: 0, hb: 0 });
+              const d = Math.hypot(q.a - at.a, q.b - at.b);
+              if (d < 2.6) sum.gap = Math.min(sum.gap, c.foot ? d - 0.5 : gapOf(q, at));
+            }
+        if (me.stage === 'seat') {
+          queue.leave();
+          mine.release(me);
+          me = null;
+        }
+      }
+    }
+    return sum;
+  };
+
+  it('grants most wishes in half full lines at once and in full ones within three seconds', () => {
+    const half = wishes(0.5);
+    const full = wishes(1);
+    expect(Math.min(half.asked, full.asked)).toBeGreaterThan(600);
+    expect(half.once / half.asked).toBeGreaterThan(0.8);
+    expect(full.soon / full.asked).toBeGreaterThan(0.6);
+    for (const w of [half, full]) {
+      expect(w.gap).toBeGreaterThan(0.02);
+      expect(w.back).toBeLessThan(0.3);
+      expect(w.along).toBeLessThan(0.3);
+    }
+  });
+});
+
+describe('getting off', () => {
+  const ramp = (ground: Ramp['ground'], more: Partial<Ramp> = {}): Ramp => ({ x: 0, z: 0, heading: 0, speed: 0.95, end: 2.1, ground, room: () => 3, strip: (x, z, wide = 0.45) => Math.abs(x) < 1.2 + wide && z > -7, ...more });
+  // The snow falls by half a metre just behind the line.
+  const falls = (_x: number, z: number) => -0.5 * Math.max(0, Math.min(1, (-z - 0.4) / 4.6));
+
+  it('takes a skier who does nothing 15 metres down the ramp at 4 to 15 km/h', () => {
+    const l = leaveRamp(ramp(falls));
+    expect(l.low * 3.6).toBeGreaterThan(4);
+    expect(l.high * 3.6).toBeLessThan(15);
+    expect(l.run).toBeGreaterThan(FAR);
+  });
+
+  it.each([['right', 1], ['left', -1]])('follows the planned way to the %s', (_name, side) => {
+    const way = Array.from({ length: 20 }, (_, i) => [side * i * 0.4, -i * 0.92]).flat();
+    const l = leaveRamp(ramp(falls, { way, strip: () => false }));
+    expect(l.turn * side).toBeGreaterThan(0.2);
+    expect(l.turn * side).toBeLessThan(0.7);
+  });
+
+  it('keeps a metre and a half beside what stands behind the wheel', () => {
+    const l = leaveRamp(ramp(falls, { room: (x, z) => Math.min(3, Math.hypot(x, z + 12) - 1.45) }));
+    expect(l.room).toBeGreaterThanOrEqual(FREE);
   });
 
   it('turns away from ground that falls off', () => {
     // Level for eight metres to the right, a steep slope ahead.
-    const l = leaveRamp(ramp((_x, z) => (z < -4 ? (z + 4) * 0.3 : 0)));
-    expect(l.rests).toBe(true);
-    expect(l.z).toBeGreaterThan(-5);
+    const l = leaveRamp(ramp((_x, z) => (z < -4 ? (z + 4) * 0.3 : 0), { strip: () => false }));
+    expect(l.z).toBeGreaterThan(-6);
+    expect(l.high * 3.6).toBeLessThan(15);
   });
 
   it('leads a skier who is helped off out of the way by the shortest way', () => {
-    const l = leaveRamp(ramp(() => 0), true);
-    expect(l.rests).toBe(true);
+    const l = leaveRamp(ramp(() => 0, { strip: (x, _z, wide = 0.45) => Math.abs(x) < 1.2 + wide }), true);
     expect(Math.abs(l.x)).toBeGreaterThan(2);
     expect(l.run).toBeLessThan(6);
   });

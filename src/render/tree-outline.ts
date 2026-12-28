@@ -1,9 +1,8 @@
 import { buildTree, TREES } from './tree-mesh';
 
 const LARCH = TREES.length - 1;
-/** Bands of the outline: from the snow to half of the height. */
-const BANDS = 48;
-const REACH = 0.5;
+/** Bands of the outline, from the snow to the top. */
+const BANDS = 96;
 
 function hash(i: number): number {
   let h = Math.imul(i ^ 0x5bd1e995, 0x27d4eb2d);
@@ -42,7 +41,7 @@ function outline(v: number): Float32Array {
   const kind = g.getAttribute('aKind');
   const found: number[][] = Array.from({ length: BANDS }, () => []);
   for (let i = 0; i < p.count; i++) {
-    const b = Math.floor((p.getY(i) / s.size / REACH) * BANDS);
+    const b = Math.floor((p.getY(i) / s.size) * BANDS);
     if (kind.getY(i) > 0.1 && b >= 0 && b < BANDS) found[b].push(Math.hypot(p.getX(i), p.getZ(i)));
   }
   const out = new Float32Array(BANDS);
@@ -59,8 +58,8 @@ export function boughs(v: number, h: number, width: number, from: number, to: nu
   const s = h / TREES[v].size;
   const o = outline(v);
   let r = 0;
-  const a = Math.max(0, Math.floor((from / h / REACH) * BANDS));
-  const b = Math.min(BANDS - 1, Math.floor((to / h / REACH) * BANDS));
+  const a = Math.max(0, Math.floor((from / h) * BANDS));
+  const b = Math.min(BANDS - 1, Math.floor((to / h) * BANDS));
   for (let k = a; k <= b; k++) r = Math.max(r, o[k]);
   return r * s * width;
 }

@@ -14,9 +14,13 @@
     "check:race": "vitest run --config tools/check/vitest.config.ts race",
     "check:spawns": "vitest run --config tools/check/vitest.config.ts spawns",
     "check:walk": "vitest run --config tools/check/vitest.config.ts walk",
+    "check:exits": "vitest run --config tools/check/vitest.config.ts exits",
     "data:pack": "node tools/terrain/pack.ts",
     "data:freeride": "node tools/physics/run.mjs ../terrain/freeride",
-    "check:bodies": "vitest run --config tools/check/vitest.config.ts bodies"
+    "check:bodies": "vitest run --config tools/check/vitest.config.ts bodies",
+    "check:getoff": "vitest run --config tools/check/vitest.config.ts getoff",
+    "check:guard": "vitest run --config tools/check/vitest.config.ts guard",
+    "check:clearance": "vitest run --config tools/check/vitest.config.ts clearance"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",

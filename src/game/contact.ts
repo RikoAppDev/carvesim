@@ -109,6 +109,8 @@ export class Contact {
     this.fromX = s.com.x;
     this.fromZ = s.com.z;
     this.metLeft -= dt;
+    this.pressed = this.touched;
+    this.touched = false;
     if (s.mode === 'lift' || (s.mode as string) === 'walk') {
       sim.step(dt, input);
       return;
@@ -410,7 +412,7 @@ export class Contact {
         this.witness.struck?.(this, hit.kind, into, true, hit);
         this.bumped = 0.8;
       }
-    } else if (obstacles.room(com.x, com.z, LIMBS + 0.4) > LIMBS + 0.3) sim.ragdoll.clear();
+    } else if (!this.pressed && obstacles.room(com.x, com.z, LIMBS + 0.4) > LIMBS + 0.3) sim.ragdoll.clear();
 
     const v = Math.hypot(vel.x, vel.z);
     const up = com.y - site.height(com.x, com.z);
@@ -462,10 +464,29 @@ export class Contact {
   }
 
   private free(): void {
-    this.sim.ragdoll.clear();
+    if (!this.pressed) this.sim.ragdoll.clear();
     if (this.run) this.sim.ragdoll.mesh = null;
     this.run = null;
   }
+
+  /** The flat front of something that moves meets the lying body and pushes it ahead; to be called in every step. */
+  press(hit: Impact): void {
+    const i = this.impact;
+    Object.assign(i, hit);
+    i.depth = hit.depth + 0.06;
+    i.x = i.z = undefined;
+    i.r = FLAT;
+    const v = Math.hypot(hit.vx ?? 0, hit.vz ?? 0);
+    // The body keeps the speed of the first touch.
+    if (Math.abs(v - this.pressing) > 0.15) this.sim.ragdoll.clear();
+    this.pressing = v;
+    this.touched = true;
+    this.sim.ragdoll.meet(this.sim.state, 'building', i);
+  }
+  /** Something pushed the lying body in the last step, and at which speed. */
+  private pressed = false;
+  private touched = false;
+  private pressing = 0;
 
   /** Another person is hit: `n` points from them to this skier, their velocity is (vx, vz). */
   collide(nx: number, nz: number, vx: number, vz: number): void {

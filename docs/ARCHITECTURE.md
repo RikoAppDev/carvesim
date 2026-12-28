@@ -197,9 +197,15 @@ Lifts: one clock per lift moves all its carriers, so slowing down can never make
 |---|---|
 | `src/lifts/loop.ts`, `drive.ts` | table of positions on the loop; stopping (1 m/s² at the rope) and starting again |
 | `src/lifts/corral.ts`, `gates.ts` | lanes, gates and loading line from type, seats and capacity; what is drawn and what is solid |
-| `src/lifts/queue.ts`, `people.ts` | who stands where, who goes to which carrier; reused figures for the crowd renderer |
+| `src/lifts/queue.ts`, `people.ts` | who stands where, who goes to which carrier, side steps into a gap of the lane beside; reused figures for the crowd renderer |
 | `src/lifts/ride.ts` | the player from the queue to the snow at the top: board, ride, get off in the window of ±0.9 s, or miss it |
-| `src/lifts/unload.ts` | way off the ramp that ends at rest on nearly level snow |
+| `src/lifts/unload.ts` | way off the ramp: past the turning carriers, 1.5 m clear on either side, at 4 to 15 km/h without a key |
+| `src/lifts/exit.ts` | planned way from the place of getting off to the piste, by either side of the wheel |
+| `src/lifts/envelope.ts` | clearance envelope of all carriers after the Austrian and Bavarian rules named there; whatever is placed asks it first |
+| `src/lifts/attendant.ts` | slows or stops a lift for somebody in the way; the carrier that still arrives pushes and does not pass through |
+| `src/game/escort.ts` | leads a skier who got up in a station out of it by holding the keys |
+
+`check:clearance` moves every carrier along all lifts, `check:getoff` rides them with every way of getting off, `check:guard` puts somebody in the way of the carriers.
 
 In mode `lift` `state.lift` tells the pose solver the phase, the seat and how far sitting down and the bar have moved (0 to 1); limbs are not animated in `src/lifts`.
 

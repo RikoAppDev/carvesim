@@ -1,3 +1,5 @@
+import type { Building } from '../core/types';
+
 /** Helpers for footprints: points as [x, w] in a plan with w pointing away from the viewer, so that positive area means counter-clockwise from above. */
 export type P2 = [number, number];
 
@@ -136,6 +138,23 @@ export function splitAtAxis(p: readonly P2[]): P2[] {
 /** Part of an outline on one side of the axis y = 0. */
 export function half(p: readonly P2[], side: 1 | -1): P2[] {
   return splitAtAxis(p).filter((q) => q[1] * side >= -1e-3);
+}
+
+/** Roof with its snow above the eaves, m. */
+const ROOF = 5;
+
+/** Upper limit of the height of a building in the world as it is drawn, m. */
+export function roofTop(b: Building, ground: (x: number, z: number) => number): number {
+  let high = -Infinity;
+  let sum = 0;
+  const n = b.poly.length / 2;
+  for (let i = 0; i < n; i++) {
+    const h = ground(b.poly[i * 2], b.poly[i * 2 + 1]);
+    high = Math.max(high, h);
+    sum += h / n;
+  }
+  // Without a measured height the houses get up to three storeys.
+  return Math.max(sum + Math.max(3.4, b.height === 5 || b.height === 6 ? 9.2 : b.height), high + 2.75) + ROOF;
 }
 
 export function inside(p: ArrayLike<number>, x: number, z: number): boolean {

@@ -8,24 +8,26 @@ import { Lods, Pool, View } from '../props/kit/pool';
 import { fitText, SignSheet } from '../props/kit/signs';
 import { hypot2 } from './hypot';
 import {
-  BAR_PIVOT, bubbleHood, cabinFar, cabinGlass, cabinMid, cabinNear, chairBar, chairFar, chairMid, chairNear, chairWidth, dragBox, dragFar,
-  gondolaNear, GONDOLA, platter, tBar, TRAIN, TRAM, tramNear,
+  BAR_PIVOT, bubbleHood, cabinDoors, cabinFar, cabinGlass, cabinMid, cabinNear, chairBar, chairFar, chairMid, chairNear, chairWidth, doorGlass, dragBox, dragFar,
+  gondolaNear, GONDOLA, platter, tBar, TRAIN, TRAM, tramNear, type CabinShape,
 } from './carriers';
+import { Attendant, strip } from './attendant';
 import { corralDepth, corralFences, corralSpan, makeCorral, type Corral, type Spot } from './corral';
 import { BRAKE, Drive, Pendulum } from './drive';
 import { BEAM, beamSpan, corralKey, corralModel, gateArm, gateMiddle, rampPost } from './gates';
-import { inZone, replaced, stationZones, type StationZone } from './layout';
+import { CHAIR_SWING, Envelope, RAMP_FREE } from './envelope';
+import { inZone, replaced, setApart, stationZones, type StationZone } from './layout';
 import { buildRail, Loop, newPose, railAt, Shuttle, type CarrierPose, type Rail } from './loop';
 import { People, type Person } from './people';
-import { boardAt, platformHeight, solveProfile, unloadAt, type Profile, type SiteCost } from './profile';
+import { boardAt, exitRamp, platformHeight, solveProfile, unloadAt, type Floor, type Overhead, type Profile, type Ramped, type SiteCost } from './profile';
 import { StationQueue, type Service } from './queue';
 import { siteCost } from './site';
 import { ExitPlanner, type ExitPath, type Unloading } from './exit';
 import { abreast, BELT_LATE, Ride, scoop, settleTime, smooth01, touch, type Carriage, type LiftRide, type LiftSay } from './ride';
-import type { Ramp } from './unload';
+import { pushOff, STEP_OFF, type Ramp } from './unload';
 import {
-  addTower, ARM_DROP, armNear, chairTerminal, dragTerminal, fixedTerminal, gondolaTerminal, ladder, REF_GAUGE, sheaves,
-  stationSolids, towerRadius, towerSolids, trainStation, tramTerminal, yawOf,
+  addTower, ARM_DROP, armNear, chairTerminal, dragTerminal, exitBoard, fixedTerminal, floorArrow, GONDOLA_HALL, gondolaTerminal, HEAD_DOOR_H, hutAt, ladder, MAT, matAt, REF_GAUGE, sheaves,
+  stationHut, stationMat, stationSolids, towerRadius, towerSolids, trainStation, TRAM_HALL, tramTerminal, yawOf,
 } from './structures';
 
 export type { LiftCue, LiftRide, LiftSay } from './ride';
@@ -36,7 +38,7 @@ const PAINTS = [0xb3261e, 0x1f5fa8, 0xe0a100, 0x2f3437, 0xd9dcdd, 0x1f7a4d, 0xc9
 
 const lin = (c: number) => Math.pow(c / 255, 2.2);
 
-interface Moving extends Carriage {
+export interface Moving extends Carriage {
   lift: Lift;
   index: number;
   profile: Profile | null;
@@ -70,6 +72,12 @@ interface Moving extends Carriage {
   /** Table times of boarding and getting off, and the speed of a carrier at the loading line. */
   service: { start: number; end: number; slow: number };
   gateY: number;
+  /** A railway whose platform at the top is on the left of the train. */
+  leftTop: boolean;
+  /** Way out of the station at the top on foot, metres; NaN until the way is planned. */
+  walk: number;
+  /** Arrows on the floor and the board over the door on that way, 4 x 4 matrices, the board last. */
+  marks: Float32Array | null;
   /** Carrier that the player has just left, and for how long it does not count as an obstacle. */
   left: number;
   leftFor: number;
@@ -107,6 +115,10 @@ interface Shape {
   farScale: number;
   bar: Lods | null;
   glass: Lods | null;
+  /** Sliding doors and their panes; half the width of a door. */
+  doors?: Lods;
+  panes?: Lods;
+  slide?: number;
 }
 
 /** Levelled snow of a station: platform height and how far the banks run out on each side, metres. */
@@ -122,6 +134,8 @@ interface Fill {
   depth: number;
   /** Highest snow under the carriers for each metre in front of the platform. */
   cap: Float32Array;
+  /** Ramp by which the platform falls behind the place of getting off. */
+  ramp: Ramped | null;
 }
 
 export class LiftSystem {
@@ -135,6 +149,8 @@ export class LiftSystem {
   readonly raising: Work;
   /** Way from the top of every lift to a piste; filled in the first seconds, nearest lifts first, or when boarding. */
   readonly exits: ExitPath[] = [];
+  /** The space of all carriers, which everything else keeps out of. */
+  readonly envelope = new Envelope();
   private planner: ExitPlanner | null = null;
   private plan: { index: number; work: Generator<void, ExitPath> } | null = null;
   private readonly circles: number[] = [];
@@ -154,12 +170,15 @@ export class LiftSystem {
   readonly people = new People(CROWD);
   /** The attendant speaks, or somebody in the queue. */
   say: (key: LiftSay) => void = () => {};
+  private readonly attendant = new Attendant((key) => this.say(key));
   /** The player while he stands on his own feet, otherwise null. */
   player: SkierState | null = null;
   private me!: Person;
   private readonly eye = { x: 0, z: 0, fx: 0, fz: -1, on: false };
   private demand = 0;
   private arms: Lods | null = null;
+  private arrows: Lods | null = null;
+  private exitSign: Lods | null = null;
   private more: ArrayLike<number>[] = [];
   private readonly spot: Spot = { a: 0, b: 0, ha: 0, hb: -1 };
   private readonly at = { x: 0, z: 0, hx: 0, hz: -1 };
@@ -189,6 +208,7 @@ export class LiftSystem {
     parent.add(this.root);
     this.solid = solidMaterial(opts.patch);
     this.glass = glassMaterial(opts.patch);
+    setApart(resort);
     this.zones = stationZones(resort);
     this.raising = this.raise();
     if (!opts.later) finish(this.raising);
@@ -205,6 +225,22 @@ export class LiftSystem {
     const train = this.pool('sheaves', [{ g: sheaves(), to: 170, cap: 220 }]);
     const steps = this.pool('ladder', [{ g: ladder(), to: 75, cap: 160 }]);
     const ropes: number[][] = [];
+    for (const { line } of resort.meta.courses)
+      for (let i = 0; i + 3 < line.length; i += 2) {
+        const n = Math.ceil(hypot2(line[i + 2] - line[i], line[i + 3] - line[i + 1]) / 6);
+        for (let k = 0; k <= n; k++)
+          for (const a of [-14, 0, 14]) for (const b of [-14, 0, 14]) this.raced.add(field(line[i] + ((line[i + 2] - line[i]) * k) / n + a, line[i + 1] + ((line[i + 3] - line[i + 1]) * k) / n + b));
+      }
+    for (const type of ['drag_lift', 'chair_lift', 'gondola', 'cable_car'] as const) {
+      const found: [Lift, Profile][] = [];
+      for (const [i, l] of resort.meta.lifts.entries()) {
+        if (l.type !== type) continue;
+        yield;
+        const [bottom, top] = this.zones.filter((z) => z.lift === i);
+        found.push([l, solveProfile(l, terrain, resort.meta.buildings, this.site, [hallFloor(bottom), hallFloor(top)], this.overTows)]);
+      }
+      for (const [l, p] of found) this.tows.set(l, p);
+    }
     for (const [i, l] of resort.meta.lifts.entries()) {
       yield;
       this.addLift(l, i, infra, ropes);
@@ -213,11 +249,16 @@ export class LiftSystem {
     for (const l of this.lifts) this.addQueue(l);
     yield;
     this.level();
+    for (const l of this.lifts) {
+      yield;
+      this.envelope.add(l, l.index, (x, z) => this.snowAt(x, z));
+    }
     for (const l of this.lifts) if (l.lift.type === 'magic_carpet') this.addCarpet(infra, l.lift);
     for (const l of this.lifts) {
       yield;
       this.addTowers(l, infra, signs, arm, train, steps);
     }
+    for (const l of this.lifts) if (l.rail) yield* this.chooseSide(l);
     yield;
     this.addStations(infra, signs);
     for (const f of this.fills) {
@@ -263,6 +304,23 @@ export class LiftSystem {
 
   /* ----------------------------------------------------------------- build */
 
+  /** Rope lines that are found already: first the drag lifts, over which chairs pass, then chairs, cabins and cable cars. */
+  private readonly tows = new Map<Lift, Profile>();
+  /** Fields of 16 m along the race courses. */
+  private readonly raced = new Set<number>();
+  private readonly overTows: Overhead = (x, z, r) => {
+    // Gates are 1.8 m high, the poles of the low nets 2.1 m.
+    let high = this.raced.has(field(x, z)) ? this.terrain.height(x, z) + 3.4 : -Infinity;
+    for (const p of this.tows.values()) {
+      const a = (x - p.px[0]) * p.dx[0] + (z - p.pz[0]) * p.dz[0];
+      if (a < -8 || a > p.length + 8) continue;
+      const i = Math.max(0, Math.min(p.y.length - 1, Math.round(a / p.step)));
+      // Rope with the cross arms and heads of the towers.
+      if (hypot2(p.px[i] - x, p.pz[i] - z) < r + p.spec.gauge / 2 + 0.5) high = Math.max(high, p.y[i] + 1.9);
+    }
+    return high;
+  };
+
   private addLift(l: Lift, index: number, infra: Geo, ropes: number[][]) {
     const zones = this.zones.filter((z) => z.lift === index);
     const [bottom, top] = zones;
@@ -273,7 +331,7 @@ export class LiftSystem {
       cx: (bottom.x + top.x) / 2, cy: 0, cz: (bottom.z + top.z) / 2, r: 0, bottom, top, seatScale: 1,
       drive: new Drive(l.speed), rock: new Pendulum(l.type === 'cable_car' ? 6.5 : l.type === 'gondola' ? 3.1 : 2.4),
       queue: null as unknown as StationQueue, level: null, riders: [], taken: new Uint8Array(0), awake: false, fed: false, guard: -1, main: 0, towers: null,
-      service: { start: 0, end: 0, slow: 0 }, gateY: 0, left: -1, leftFor: 0,
+      service: { start: 0, end: 0, slow: 0 }, gateY: 0, leftTop: false, walk: NaN, marks: null, left: -1, leftFor: 0,
     };
     let r = 0;
     for (let i = 0; i < l.line.length; i += 2) r = Math.max(r, hypot2(l.line[i] - mv.cx, l.line[i + 1] - mv.cz));
@@ -291,7 +349,7 @@ export class LiftSystem {
       this.addRailway(mv, infra);
       return;
     }
-    const p = solveProfile(l, t, this.resort.meta.buildings, this.site);
+    const p = this.tows.get(l)!;
     mv.profile = p;
     if (l.type === 'cable_car') {
       const g = p.spec.gauge / 2;
@@ -461,12 +519,14 @@ export class LiftSystem {
         near: this.shape(key, [{ g: gondolaNear(), to: 70, cap: 30 }, { g: cabinMid(GONDOLA), to: 320, cap: 120 }]),
         far: this.cabinFarLods, farScale: 1, bar: null,
         glass: this.shape('cabin-glass', [{ g: cabinGlass(GONDOLA), to: 70, cap: 30, cast: false }], this.glass),
+        ...this.doorsOf('cabin', GONDOLA, 70, 120),
       };
     } else if (type === 'cable_car') {
       s = {
         near: this.shape(key, [{ g: tramNear(), to: 90, cap: 4 }, { g: cabinMid(TRAM, 3), to: 5000, cap: 8 }]),
         far: this.lods[this.lods.length - 1], farScale: 1, bar: null,
         glass: this.shape('tram-glass', [{ g: cabinGlass(TRAM), to: 90, cap: 4, cast: false }], this.glass),
+        ...this.doorsOf('tram', TRAM, 90, 16),
       };
       s.far = s.near;
     } else {
@@ -479,6 +539,14 @@ export class LiftSystem {
     }
     this.shapes.set(key, s);
     return s;
+  }
+
+  private doorsOf(name: string, c: CabinShape, to: number, cap: number) {
+    return {
+      doors: this.shape(`${name}-doors`, [{ g: cabinDoors(c), to, cap, cast: false }]),
+      panes: this.shape(`${name}-panes`, [{ g: doorGlass(c), to, cap, cast: false }], this.glass),
+      slide: c.door,
+    };
   }
 
   /** Rope polylines: radius, then x, y, z. Dense at the sheaves, sparse on the spans. */
@@ -702,7 +770,7 @@ export class LiftSystem {
       const mid = cabinMid(TRAIN, 2);
       mid.use(MATS.machine).box(0, -0.5, 0, 2.2, 0.75, 13);
       const lods = this.shape(key, [{ g: near, to: 110, cap: 6 }, { g: mid, to: 5000, cap: 12 }]);
-      s = { near: lods, far: lods, farScale: 1, bar: null, glass: this.shape('train-glass', [{ g: cabinGlass(TRAIN), to: 110, cap: 6, cast: false }], this.glass) };
+      s = { near: lods, far: lods, farScale: 1, bar: null, glass: this.shape('train-glass', [{ g: cabinGlass(TRAIN), to: 110, cap: 6, cast: false }], this.glass), ...this.doorsOf('train', TRAIN, 110, 24) };
       this.shapes.set(key, s);
     }
     mv.shape = s;
@@ -714,7 +782,7 @@ export class LiftSystem {
     for (const z of this.zones) {
       const { profile, lift } = this.lifts[z.lift];
       if (lift.type === 'magic_carpet') {
-        if (z.top) this.fills.push(this.fill(z, this.terrain.height(z.x, z.z) + 0.1));
+        if (z.top) this.fills.push(this.fill(z, this.terrain.height(z.x, z.z) + 0.1 + exitRamp(z.spec)!.drop));
         else {
           const n = lift.line.length;
           const [x, q] = lift.line;
@@ -724,6 +792,30 @@ export class LiftSystem {
       }
       if (profile && lift.type !== 'funicular' && lift.type !== 'magic_carpet') this.fills.push(this.fill(z, z.top ? profile.y1 : profile.y0));
     }
+  }
+
+  /** Puts the platform at the top of a railway on the side from which the way to the runs is better. */
+  private *chooseSide(l: Moving): Work {
+    const planner = new ExitPlanner({
+      resort: this.resort, terrain: this.terrain, ground: (x, z) => this.groundAt(x, z), zones: this.zones, profiles: this.lifts.map((q) => q.profile), solids: [new Float32Array(this.circles)],
+    });
+    let best = Infinity;
+    let left = false;
+    for (const other of [false, true]) {
+      l.leftTop = other;
+      const work = planner.plan(l.top, this.unloading(l));
+      let r = work.next();
+      while (!r.done) {
+        yield;
+        r = work.next();
+      }
+      const price = r.value.price + (r.value.piste ? 0 : 1e4);
+      if (price < best - 3) {
+        best = price;
+        left = other;
+      }
+    }
+    l.leftTop = left;
   }
 
   private addStations(infra: Geo, signs: SignSheet) {
@@ -738,7 +830,10 @@ export class LiftSystem {
     };
     const m = new Matrix4();
     const s = new Matrix4();
+    this.mats = this.pool('station-mat', [{ g: stationMat(), to: 130, cap: 6, cast: false }]);
     this.arms = this.shape('gate-arm', [{ g: gateArm(), to: 70, cap: 48, cast: false }]);
+    this.arrows = this.shape('floor-arrow', [{ g: floorArrow(), to: 60, cap: 40, cast: false }]);
+    this.exitSign = this.shape('exit-board', [{ g: exitBoard(), to: 110, cap: 6, cast: false }]);
     const lang = this.resort.meta.id === 'jasna' ? 'sk' : this.resort.meta.id === 'verbier' ? 'fr' : 'de';
     for (const z of this.zones) {
       const mv = this.lifts[z.lift];
@@ -758,9 +853,12 @@ export class LiftSystem {
         const dx = (n.x - p.x) / k;
         const dz = (n.z - p.z) / k;
         m.makeRotationY(yawOf(dx, dz)).setPosition(p.x, p.y + 0.95, p.z);
-        // The platform is on the outer side of both ends of the train.
-        if (z.top) m.multiply(s.makeRotationY(Math.PI));
-        get('station-rail', trainStation).add(m, r, g, b);
+        // The model has its platform on the right, and the waiting room away from the door of the first car.
+        if (z.top && mv.leftTop) get('station-rail-left', (d) => trainStation(d, -6)).add(m, r, g, b);
+        else {
+          if (z.top) m.multiply(s.makeRotationY(Math.PI));
+          get('station-rail', (d) => trainStation(d)).add(m, r, g, b);
+        }
       } else if (l.type !== 'magic_carpet') {
         const W = spec.gauge / REF_GAUGE;
         m.makeRotationY(yaw).setPosition(z.x, y, z.z);
@@ -774,6 +872,26 @@ export class LiftSystem {
         } else if (l.type === 'cable_car') get('station-tram', (d) => tramTerminal(spec.railUp, d)).add(m, r, g, b);
         else get('station-drag', (d) => dragTerminal(spec.railUp, d)).add(m, r, g, b);
         this.addSolids(stationSolids(spec, z.enclosed), z.x, z.z, yaw, l.type === 'chair_lift' ? W : 1);
+        if (!z.enclosed) {
+          const [hx, hz] = hutAt(spec, z.top);
+          // Where the next lift passes too near, it stands behind the wheel or further down the line, or there is none.
+          for (const back of z.top ? [hz, hz + 8, hz - 8] : [hz]) {
+            const h = right(-back, hx);
+            const hy = z.top && !mv.shuttle ? this.groundAt(h.x, h.z) : y;
+            if (z.top && this.envelope.blocked(h.x, h.z, h.x, h.z, 1.5, hy, hy + 3.2, z.lift)) continue;
+            m.makeRotationY(yaw).setPosition(h.x, hy, h.z);
+            get('station-hut', stationHut).add(m, r, g, b);
+            this.circles.push(h.x, h.z, 1.45);
+            break;
+          }
+        }
+        if (l.type === 'chair_lift') {
+          const [a0, a1, wide] = matAt(spec, z.top);
+          // Nobody gets on or off on the other side.
+          const q = right((a0 + a1) / 2, z.top ? -spec.gauge / 2 : spec.gauge / 2);
+          m.makeRotationY(yaw).setPosition(q.x, y, q.z).multiply(s.makeScale(wide, 1, (a1 - a0) / MAT));
+          this.mats!.add(m, 1, 1, 1);
+        }
         this.stationName(signs, z, l, y, yaw);
       }
       if (!z.top) this.addCorral(mv, signs);
@@ -791,9 +909,11 @@ export class LiftSystem {
       const q = right(off, -g2);
       infra.use({ ...MATS.red, snow: 0 }).push().move(q.x, this.groundAt(q.x, q.z) + 0.03, q.z).ry(yaw).box(0, 0.013, 0, wide, 0.01, 0.16).pop();
       const v = chair && spec.detachable ? 2.4 : 1;
-      const rows: [number, number][] = chair ? [[0, off + 8 * v * (spec.detachable ? 0.75 : 1.6)], [1, off + 3.2 * v], [2, off - 0.4]] : [[3, off - 0.4]];
+      // They stand before the line, and as far beside the way of the carriers as the rules ask for at a ramp.
+      const rows: [number, number][] = chair ? [[0, off + 8 * v * (spec.detachable ? 0.75 : 1.6)], [1, off + 3.2 * v], [2, off + 0.9]] : [[3, off + 0.9]];
+      const beside = chair ? chairWidth(spec.seats) / 2 + CHAIR_SWING * spec.seat + RAMP_FREE : 1.75;
       for (const [k, a] of rows) {
-        const w = right(a, -g2 - wide / 2 - (k === 2 || k === 3 ? 1.9 : 1.1));
+        const w = right(a, -g2 - beside - 0.87);
         const low = this.groundAt(w.x, w.z);
         const label = signs.label(`ramp-${k}`, 250, 78, (cx, W, H) => {
           cx.fillStyle = k >= 2 ? '#0d5c38' : '#164a86';
@@ -808,11 +928,14 @@ export class LiftSystem {
         const h = Math.max(y, low) + 1.75;
         rampPost(infra, w.x, low, h, w.z, z.dx, z.dz, 1.7);
         this.boards.push({ x: w.x, z: w.z, hx: z.dx, hz: z.dz });
+        for (const e of [-0.77, 0.77]) this.circles.push(w.x - z.dz * e, w.z + z.dx * e, 0.05);
         infra.use(MATS.anthracite).push().move(w.x, h, w.z).ry(yaw).box(0, 0, 0.03, 1.74, 0.58, 0.04, 0.01).pop();
         signs.board(label, w.x + z.dx * 0.02, h, w.z + z.dz * 0.02, 1.7, 0.54, yaw + Math.PI);
       }
     }
   }
+
+  private mats: Pool | null = null;
 
   /** Fences, gates and signs of a queue. */
   private addCorral(mv: Moving, signs: SignSheet) {
@@ -928,13 +1051,14 @@ export class LiftSystem {
   private snowAt(x: number, z: number): number {
     let y = this.terrain.height(x, z);
     for (const f of this.fills) {
+      if (onFloor(f.z, x, z)) return Math.max(y, f.y);
       const dx = x - f.z.x;
       const dz = z - f.z.z;
       if (dx * dx + dz * dz < f.reach * f.reach) {
         const h = this.moundHeight(f, x, z);
         // Rounded where the bank meets the slope: skis bridge what the groomer leaves there. Zero at the end of the bank, 0.12 m under the snow.
         const edge = Math.max(0, 1 - Math.abs(y - h) / 0.2);
-        y = Math.max(y, h + 0.04 * Math.max(0, 1 - Math.abs(f.y - 0.03 - h) / 0.3)) + 0.05 * Math.max(0, edge * edge - 0.16) * Math.min(1, coreDistance(f.z, x, z) / 1.5);
+        y = Math.max(y, h + 0.04 * Math.max(0, 1 - Math.abs(deck(f, dx * f.z.dx + dz * f.z.dz) - 0.03 - h) / 0.3)) + 0.05 * Math.max(0, edge * edge - 0.16) * Math.min(1, coreDistance(f.z, x, z) / 1.5);
       }
     }
     return y;
@@ -965,7 +1089,7 @@ export class LiftSystem {
     // Cabins of cable cars and the track of a drag lift need the hill as it is.
     const l = this.lifts[z.lift];
     const front = run(l.loop && l.lift.type !== 'drag_lift' ? LONGEST : 14, (k, d) => over(z.front + d, w * (2 * k - 1)));
-    const f = { z, y, side, back, front, reach: 0, span: null as [number, number] | null, depth: 0, cap: this.carrierCap(z) };
+    const f = { z, y, side, back, front, reach: 0, span: null as [number, number] | null, depth: 0, cap: this.carrierCap(z), ramp: z.top ? exitRamp(z.spec) : null };
     if (this.hasQueue(z)) {
       const { c } = this.lifts[z.lift].queue;
       f.span = corralSpan(c);
@@ -980,11 +1104,14 @@ export class LiftSystem {
   private carrierCap(z: StationZone): Float32Array {
     const cap = new Float32Array(LONGEST + 3).fill(1e6);
     const l = this.lifts[z.lift];
-    if (!l.loop || l.lift.type === 'drag_lift') return cap;
-    const drop = l.lift.type === 'gondola' ? 4.05 : 3.45;
+    const way = l.loop ?? (l.lift.type === 'cable_car' ? l.shuttle : null);
+    if (!way || l.lift.type === 'drag_lift') return cap;
+    const drop = l.lift.type === 'gondola' ? 4.05 : l.lift.type === 'cable_car' ? 8.35 : 3.45;
     const o = newPose();
-    for (let t = 0; t < l.loop.total; t += 0.2) {
-      l.loop.at(t, o);
+    const total = l.loop ? l.loop.total : l.shuttle!.cycle;
+    for (let t = 0; t < total; t += 0.2) {
+      if (l.loop) l.loop.at(t, o);
+      else l.shuttle!.at(t, 0, o);
       const a = (o.x - z.x) * z.dx + (o.z - z.z) * z.dz - z.front;
       if (a < -1 || a >= cap.length) continue;
       const y = o.y - drop - Math.min(3, 0.3 + Math.max(0, a) * 0.25);
@@ -994,8 +1121,9 @@ export class LiftSystem {
   }
 
   private moundHeight(f: Fill, px: number, pz: number): number {
-    const { z, y } = f;
+    const { z } = f;
     const a = (px - z.x) * z.dx + (pz - z.z) * z.dz;
+    const y = deck(f, a);
     const b = (px - z.x) * -z.dz + (pz - z.z) * z.dx;
     // Metres beyond the platform, or beyond the queue if that is nearer.
     let ea = a > z.front ? a - z.front : Math.min(0, a - z.back);
@@ -1019,28 +1147,40 @@ export class LiftSystem {
       const ka = a - ea + ea / out;
       const kb = b - eb + eb / out;
       h += (this.terrain.height(z.x + z.dx * ka - z.dz * kb, z.z + z.dz * ka + z.dx * kb) - 0.12 - h) * ramp01(out);
+      // Where the hill at its end is higher than the platform, the bank does not climb over the snow in between.
+      h = Math.min(h, Math.max(y - 0.03, g - 0.12));
     }
     const core = coreDistance(z, px, pz);
     // Where the hill rises over the platform by less than a hand's breadth or two, it lies under the prepared snow as well.
     const over = g - h;
-    if (over > -COVER && over < 0.4 && core < 4) h += (over + COVER) * (1 - smooth01((over - 0.15) / 0.25)) * (1 - core / 4);
+    if (over > -COVER && over < 0.4 && core < 4 && !onFloor(z, px, pz)) h += (over + COVER) * (1 - smooth01((over - 0.15) / 0.25)) * (1 - core / 4);
     // Between two stations the bank of the higher one ends at the platform of the lower one.
     for (const o of this.fills) {
-      if (o === f || h < o.y - 0.06) continue;
+      const oy = o === f ? 0 : deck(o, (px - o.z.x) * o.z.dx + (pz - o.z.z) * o.z.dz);
+      if (o === f || h < oy - 0.06) continue;
       const other = coreDistance(o.z, px, pz);
       if (other > 10) continue;
       // Platforms of nearly the same height pass into each other gently: people stand in line on both.
-      const soft = 2.6 * Math.max(0, 1 - (y - o.y));
+      const soft = 2.6 * Math.max(0, 1 - (y - oy));
       const k = smooth01(core / (core + other + 1e-6 + soft)) * (1 - smooth01(other / 10));
-      h += (o.y - 0.06 - h) * k;
+      h += (oy - 0.06 - h) * k;
     }
-    const d = a - z.front;
-    if (d <= 0) return h;
-    const i = Math.min(f.cap.length - 2, Math.floor(d));
+    // The bank of one station may lie where the carriers of another come out.
+    if (core > 0) for (const o of this.fills) if (o !== f) h += (this.under(o, px, pz, h) - h) * smooth01(core / 2);
+    return this.under(f, px, pz, h);
+  }
+
+  /** The height `h` of made snow, lowered where the carriers of a station come out over it. */
+  private under(f: Fill, px: number, pz: number, h: number): number {
+    const { z, cap: caps } = f;
+    const d = (px - z.x) * z.dx + (pz - z.z) * z.dz - z.front;
+    if (d <= 0 || d > caps.length + 4) return h;
+    const b = (px - z.x) * -z.dz + (pz - z.z) * z.dx;
+    const i = Math.min(caps.length - 2, Math.floor(d));
     const k = Math.min(1, d - i);
-    const cap = Math.min(h, f.cap[i] + (f.cap[i + 1] - f.cap[i]) * k);
+    const cap = Math.min(h, caps[i] + (caps[i + 1] - caps[i]) * k);
     // Only the strip under the carriers is cut out, with banks that skis can cross and without a step at the platform.
-    return cap + (h - cap) * Math.max(1 - smooth01(d / 1.5), smooth01((Math.abs(b) - z.spec.gauge / 2 - 1.6) / 5));
+    return cap + (h - cap) * Math.max(1 - smooth01(d / 1.5), smooth01((Math.abs(b) - z.spec.gauge / 2 - (z.spec.type === 'cable_car' ? 3.4 : 1.6)) / 5));
   }
 
   private hasQueue(z: StationZone) {
@@ -1137,7 +1277,7 @@ export class LiftSystem {
     eye.fz = v.p[18];
     eye.on = true;
     this.people.states.length = 0;
-    this.lookOut(dt);
+    this.attendant.update(this.lifts, this.player, dt);
     for (const l of this.lifts) {
       this.watch(l);
       if (l.fed) l.fed = false;
@@ -1154,6 +1294,7 @@ export class LiftSystem {
     for (const l of this.lifts) {
       if (l.shape) this.drawCarriers(l, v);
       if (l.awake) this.drawArms(l);
+      this.drawMarks(l, v);
     }
     for (const l of this.lods) l.end();
     void focus;
@@ -1256,9 +1397,21 @@ export class LiftSystem {
     queue.spur.len = Math.max(0.01, best);
   }
 
-  /** Circles of everything solid within `r` metres. */
-  private around(x: number, z: number, r: number): Float32Array {
+  /** Circles of everything solid within `r` metres; `walls`: of the houses within that distance as well, in points a metre apart. */
+  private around(x: number, z: number, r: number, walls = 0): Float32Array {
     const out: number[] = [];
+    if (walls)
+      for (const { poly } of this.resort.meta.buildings) {
+        if (hypot2(poly[0] - x, poly[1] - z) > 120 || replaced(poly, this.zones)) continue;
+        for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) {
+          const n = Math.max(1, Math.ceil(hypot2(poly[i] - poly[j], poly[i + 1] - poly[j + 1])));
+          for (let k = 0; k < n; k++) {
+            const px = poly[j] + ((poly[i] - poly[j]) * k) / n;
+            const pz = poly[j + 1] + ((poly[i + 1] - poly[j + 1]) * k) / n;
+            if (hypot2(px - x, pz - z) < walls) out.push(px, pz, 0.1);
+          }
+        }
+      }
     for (const s of [this.solids, ...this.more])
       for (let i = 0; i < s.length; i += 3) if (Math.abs(s[i] - x) < r && Math.abs(s[i + 1] - z) < r) out.push(s[i], s[i + 1], s[i + 2]);
     const t = this.resort.rasters.trees;
@@ -1269,7 +1422,6 @@ export class LiftSystem {
   /** Clock of one lift, its queue and the boarding. Slowing the clock slows everything on the rope at once. */
   private advance(l: Moving, dt: number): void {
     const { queue, drive } = l;
-    if (l.guard >= 0) this.keepClear(l, dt);
     if (queue.late > 0) {
       if (drive.rate > 0.98 && queue.player?.stage === 'go') this.say('late');
       drive.slow(1 - queue.late);
@@ -1388,7 +1540,7 @@ export class LiftSystem {
     const n = pts.length / 2;
     const end = n - 1;
     const foot = l.queue.c.foot;
-    const walks = foot && p.off < 14;
+    const walks = foot && p.off < l.walk;
     const top = walks ? 1.35 : p.off > end ? 5 : 3;
     p.v += Math.max(-1.5 * dt, Math.min(1.1 * dt, top - p.v));
     p.off += p.v * dt;
@@ -1447,7 +1599,7 @@ export class LiftSystem {
   private floorOff(l: Moving, x: number, z: number, along: number): number {
     const g = this.groundAt(x, z);
     const y1 = l.profile ? l.profile.y1 : l.rail ? l.rail.y[l.rail.y.length - 5] + 0.95 : g;
-    return Math.max(g, y1 + (g - y1) * smooth01((along - (l.rail ? 6.6 : 0)) / 7));
+    return Math.max(g, y1 + (g - y1) * smooth01((along - deckOf(l)) / 7));
   }
 
   private world(c: Corral, s: Spot, out: { x: number; z: number; hx: number; hz: number }): void {
@@ -1540,43 +1692,6 @@ export class LiftSystem {
     }
   }
 
-  /** The attendant slows the lift for somebody who stands where the carriers pass, before the next one is there. */
-  private lookOut(dt: number): void {
-    const o = this.player;
-    let way = false;
-    if (o && o.speed < 0.4 && (o.mode === 'ski' || o.mode === 'idle'))
-      for (const l of this.lifts) {
-        if (l.guard >= 0 || !l.loop) continue;
-        const { x, z } = o.com;
-        const top = hypot2(x - l.top.x, z - l.top.z) < 16;
-        if ((!top && hypot2(x - l.bottom.x, z - l.bottom.z) > 20) || !this.strip(l, top ? l.top : l.bottom, x, z, 0.35)) continue;
-        way = true;
-        if (this.standing <= 0.7) continue;
-        if (this.standing - dt <= 0.7) this.say('clear');
-        // The chair still arrives with the pace of a slow walk.
-        l.drive.slow(Math.max(0.25, 0.4 / l.service.slow));
-      }
-    this.standing = way ? this.standing + dt : 0;
-  }
-  private standing = 0;
-
-  /** Keeps the lift standing while the player is where the carriers pass. */
-  private keepClear(l: Moving, dt: number): void {
-    const o = this.player;
-    if (!o) return;
-    const was = l.guard;
-    l.guard += dt;
-    const near = Math.min(hypot2(o.com.x - l.top.x, o.com.z - l.top.z), hypot2(o.com.x - l.bottom.x, o.com.z - l.bottom.z)) < 40;
-    if (near && (o.mode === 'crash' || this.strip(l, l.top, o.com.x, o.com.z, 0.7) || this.strip(l, l.bottom, o.com.x, o.com.z, 0.7))) {
-      l.drive.stop(1.4);
-      if (o.mode === 'crash') l.guard = 0;
-      else if (Math.floor((was + 9) / 12) !== Math.floor((l.guard + 9) / 12)) this.say('clear');
-      return;
-    }
-    l.guard = -1;
-    if (near) this.say('thanks');
-  }
-
   /** True between the two sides of the loop in a station. */
   private inside(z: StationZone, x: number, y: number): boolean {
     const a = (x - z.x) * z.dx + (y - z.z) * z.dz;
@@ -1584,15 +1699,28 @@ export class LiftSystem {
     return a < z.front + 4 && (a >= 0 ? Math.abs(b) : hypot2(a, b)) < z.spec.gauge / 2;
   }
 
-  /** True where the carriers of a lift pass low through a station. */
-  private strip(l: Moving, z: StationZone, x: number, y: number, more = 0.45): boolean {
-    const { type, gauge, seats } = z.spec;
-    if (!l.loop) return false;
-    const a = (x - z.x) * z.dx + (y - z.z) * z.dz;
-    const b = (x - z.x) * -z.dz + (y - z.z) * z.dx;
-    if (a > z.front + 4 || a < -gauge) return false;
-    const half = (type === 'chair_lift' ? 0.25 * seats + 0.22 : type === 'gondola' ? 1.1 : 0.5) + more;
-    return Math.abs((a >= 0 ? Math.abs(b) : hypot2(a, b)) - gauge / 2) < half;
+  /** True where one of the carriers around the one with the table time `tau` is then, with a little room about it; `own`: also that one. */
+  private taken(l: Moving, tau: number, x: number, z: number, own: boolean): boolean {
+    const loop = l.loop!;
+    const p = this.pose;
+    for (let k = -1; k * loop.headway < 24; k++) {
+      if (!k && !own) continue;
+      loop.at(tau + k * loop.headway, p);
+      const dx = x - p.x;
+      const dz = z - p.z;
+      if (Math.abs(dx * p.hx + dz * p.hz) < 1.3 && Math.abs(dz * p.hx - dx * p.hz) < 0.25 * l.lift.seats + 0.8) return true;
+    }
+    return false;
+  }
+
+  /** 1 where the snow behind the top of a lift is groomed for the people who leave, 0 further away. */
+  packed(x: number, z: number): number {
+    let k = 0;
+    for (const f of this.fills) {
+      if (!f.ramp || Math.abs(x - f.z.x) > 30 || Math.abs(z - f.z.z) > 30) continue;
+      k = Math.max(k, 1 - smooth01((coreDistance(f.z, x, z) - 10) / 6));
+    }
+    return k;
   }
 
   /** Boards beside the ramps, for the free view. */
@@ -1617,45 +1745,15 @@ export class LiftSystem {
     return n;
   }
 
-  /** What touches the player on the snow: a carrier in a station or somebody in the queue. */
+  /** What touches the player on the snow: a carrier or somebody in the queue. */
   contact(s: SkierState): LiftTouch | null {
-    const { x, y, z } = s.com;
+    const { x, z } = s.com;
     const t = this.hit;
     for (const l of this.lifts) {
+      const push = this.attendant.contact(l, s);
+      if (push) return push;
+      if (s.mode === 'crash' || hypot2(x - l.bottom.x, z - l.bottom.z) > 34) continue;
       t.lift = l.index;
-      const top = hypot2(x - l.top.x, z - l.top.z) < 16;
-      if (!top && hypot2(x - l.bottom.x, z - l.bottom.z) > 34) continue;
-      const { loop } = l;
-      if (loop && l.lift.type !== 'drag_lift' && this.strip(l, top ? l.top : l.bottom, x, z, 0.5)) {
-        const drop = l.lift.type === 'gondola' ? 3.9 : 3;
-        const half = (l.lift.type === 'gondola' ? 1.05 : 0.25 * l.lift.seats + 0.22) + 0.2;
-        const deep = (l.lift.type === 'gondola' ? 1.2 : 0.35) + 0.22;
-        const p = this.pose;
-        for (let k = 0; k < loop.count; k++) {
-          if (k === l.rider || (k === l.left && l.leftFor > 0)) continue;
-          loop.at(l.clock + k * loop.headway, p);
-          const dx = x - p.x;
-          const dz = z - p.z;
-          if (dx * dx + dz * dz > 25 || Math.abs(p.y - drop + 0.3 - y) > 1.1) continue;
-          const along = dx * p.hx + dz * p.hz;
-          const over = dx * -p.hz + dz * p.hx;
-          if (Math.abs(along) > deep || Math.abs(over) > half) continue;
-          // Pushed on by the front edge, or aside at the end of the row.
-          const v = Math.abs(p.speed) * l.drive.rate;
-          t.kind = 'carrier';
-          t.nx = p.hx * (along >= -0.1 ? 1 : -1);
-          t.nz = p.hz * (along >= -0.1 ? 1 : -1);
-          t.depth = deep - Math.abs(along);
-          // The front edge meets the thighs: the push throws him ahead of the chair.
-          const push = v > 0.2 ? Math.max(v, 1.4) : v;
-          t.vx = p.hx * push;
-          t.vz = p.hz * push;
-          if (l.guard < 0) this.say('way');
-          l.guard = 0;
-          l.drive.stop(3);
-          return t;
-        }
-      }
       if (!l.awake) continue;
       const { lanes, going } = l.queue;
       for (let k = 0; k <= lanes.length; k++)
@@ -1674,6 +1772,32 @@ export class LiftSystem {
         }
     }
     return null;
+  }
+
+  /** True where nobody may stay: carriers pass there, or people wait in line for them. */
+  busy(x: number, z: number): boolean {
+    for (const l of this.lifts) {
+      if (hypot2(x - l.cx, z - l.cz) > l.r) continue;
+      if (this.attendant.passes(l, x, z, 1.1) || (l.loop && (this.inside(l.top, x, z) || this.inside(l.bottom, x, z)))) return true;
+      const f = this.fills.find((q) => q.z === l.bottom);
+      if (!f?.span) continue;
+      const a = (x - f.z.x) * f.z.dx + (z - f.z.z) * f.z.dz;
+      const b = (x - f.z.x) * -f.z.dz + (z - f.z.z) * f.z.dx;
+      if (a > f.span[0] - 0.5 && a < f.span[1] + 0.5 && b > 0 && b < f.depth) return true;
+    }
+    return false;
+  }
+
+  /** True where a carrier or somebody in a queue leaves no room of `r` metres for a skier. */
+  occupied(x: number, z: number, r: number): boolean {
+    const y = this.groundAt(x, z) + 0.9;
+    for (const l of this.lifts) {
+      if (this.attendant.occupied(l, x, y, z, r)) return true;
+      if (!l.awake || hypot2(x - l.bottom.x, z - l.bottom.z) > 34) continue;
+      const { lanes, going } = l.queue;
+      for (let k = 0; k <= lanes.length; k++) for (const p of k < lanes.length ? lanes[k] : going) if (!p.player && hypot2(x - p.x, z - p.z) < r + 0.3) return true;
+    }
+    return false;
   }
   private readonly hit: LiftTouch = { nx: 0, nz: 1, depth: 0, vx: 0, vz: 0, kind: 'person', lift: 0 };
 
@@ -1775,6 +1899,8 @@ export class LiftSystem {
         continue;
       }
       near.put(level, this.m, 0, r, g, b, k);
+      // Outside is the right of the way in, for the second cabin of a cable car the left.
+      if (shape.doors && level === 0) this.drawDoors(shape, loop ? this.doorOpen(l, l.clock + k * loop.headway) : this.dwellOpen(l), loop || k === 0 ? 1 : -1, 0, r, g, b);
       if (shape.glass && !shape.bar && shape.glass.level(d, v.zoom) >= 0) shape.glass.put(0, this.m, 0, 0.012, 0.02, 0.024, 1);
       if (shape.bar && loop) {
         // Bars go up before the stations and come down once the chair has left.
@@ -1794,6 +1920,45 @@ export class LiftSystem {
     }
   }
 
+  /** How far the doors of a circulating cabin are open: from where people get off around the wheel to where they have got in. */
+  private doorOpen(l: Moving, t: number): number {
+    const loop = l.loop!;
+    const { spec } = l.profile!;
+    const q = mod(t, loop.total);
+    const wheel = (Math.PI * spec.gauge) / 2 / spec.slow;
+    const top = smooth01((q - loop.tUnload + 2.4) / 1.4) * smooth01((loop.tTop * 2 + wheel - loop.tUnload - q) / 1.4);
+    if (top > 0) return top;
+    return Math.max(smooth01((q - loop.total + wheel + loop.tBoard) / 1.4), q < loop.total / 4 ? smooth01((loop.tBoard + 3.4 - q) / 1.4) : 0);
+  }
+
+  private dwellOpen(l: Moving): number {
+    const { cycle, run, dwell } = l.shuttle!;
+    const q = mod(l.clock, cycle / 2) - run;
+    return smooth01((q - 0.2) / 1.5) * smooth01((dwell - 0.3 - q) / 1.5);
+  }
+
+  /** The leaves of all doors of a cabin whose middle is `z` behind `this.m`: `open` 0..1 on one side (1 right, -1 left), closed on the other. */
+  private drawDoors(shape: Shape, open: number, side: 1 | -1, z: number, r: number, g: number, b: number): void {
+    const { m, m2: o } = this;
+    const w = shape.slide!;
+    for (let s = -1; s <= 1; s += 2)
+      for (let e = 0; e < 2; e++) {
+        // The model has the leaves on the right, behind the middle of the doors; half a turn makes those on the left.
+        const q = s === side ? open : 0;
+        const back = e ? -w - q * w * 0.94 : q * w * 0.94;
+        const x = 0.03 * Math.min(1, q * 5);
+        for (let i = 0; i < 3; i++) {
+          o[i] = m[i] * s;
+          o[4 + i] = m[4 + i];
+          o[8 + i] = m[8 + i] * s;
+          o[12 + i] = m[12 + i] + m[i] * s * x + m[8 + i] * (z + s * back);
+        }
+        o[15] = 1;
+        shape.doors!.put(0, o, 0, r, g, b);
+        shape.panes!.put(0, o, 0, 0.012, 0.02, 0.024, 1);
+      }
+  }
+
   private drawTrain(l: Moving, p: CarrierPose, d: number, v: View, k: 0 | 1) {
     // Two cars; the second train follows the same track, so only one is on the way.
     if (k === 1) return;
@@ -1806,7 +1971,9 @@ export class LiftSystem {
     for (const o of [-7.9, 7.9]) {
       this.child(0, 0, o, 0);
       shape.near.put(level, this.m2, 0, r, g, b, k);
-      if (level === 0) shape.glass!.put(0, this.m2, 0, 0.012, 0.02, 0.024, 1);
+      if (level !== 0) continue;
+      shape.glass!.put(0, this.m2, 0, 0.012, 0.02, 0.024, 1);
+      this.drawDoors(shape, this.dwellOpen(l), l.leftTop && mod(l.clock, l.shuttle!.cycle) < l.shuttle!.cycle / 2 ? -1 : 1, o, r, g, b);
     }
   }
 
@@ -1900,7 +2067,10 @@ export class LiftSystem {
     do {
       const r = this.plan.work.next();
       if (r.done) {
+        const l = this.lifts[index];
         this.exits[index] = r.value;
+        l.walk = this.walkEnd(l, r.value);
+        l.marks = this.markWay(l, r.value);
         this.plan = null;
         return;
       }
@@ -1941,10 +2111,8 @@ export class LiftSystem {
     const door = lift.type === 'gondola' ? 4 : lift.type === 'cable_car' ? 3 : lift.type === 'funicular' ? 1.6 : 0;
     const on = { x, z, hx: -top.dx, hz: -top.dz, door: 0 };
     if (!door) return [on];
-    const side = Math.sign((x - top.x) * -top.dz + (z - top.z) * top.dx) || 1;
-    const out = { x, z, hx: -top.dz * side, hz: top.dx * side, door };
-    // An open terminal also lets people walk on along the platform.
-    return lift.type === 'gondola' && !top.enclosed ? [out, on] : [out];
+    const side = (Math.sign((x - top.x) * -top.dz + (z - top.z) * top.dx) || 1) * (l.leftTop ? -1 : 1);
+    return [{ x, z, hx: -top.dz * side, hz: top.dx * side, door }];
   }
 
   /**
@@ -1978,17 +2146,17 @@ export class LiftSystem {
     }
     const wait = this.wait[index];
     const near = from && hypot2(from.x - wait.x, from.z - wait.z) < 16 ? { x: from.x, z: from.z, heading: from.heading ?? 0, speed: from.speed ?? 0 } : null;
-    const solid = this.around(top.x, top.z, 34);
+    const solid = this.around(top.x, top.z, 34, 26);
     const n = lift.line.length;
-    const walkEnd = this.walkEnd(l, exit);
     const unloading = (late: number): Ramp => {
       this.frameAt(l, l.service.end + late, Math.max(0, this.me.place), 0, this.seat2, this.ridden2);
       const m = this.seat2;
       return {
-        x: m[12], z: m[14], heading: Math.atan2(-m[8], m[10]), out: 1, both: kind === 'belt', speed: Math.abs(this.ridden2.speed),
+        x: m[12], z: m[14], heading: Math.atan2(-m[8], m[10]), speed: Math.abs(this.ridden2.speed), end: kind === 'belt' ? STEP_OFF : pushOff(Math.abs(this.ridden2.speed)), way: exit.pts,
         ground: (x, z) => this.groundAt(x, z),
         room: (x, z) => room(solid, x, z),
-        strip: (x, z, more) => (kind === 'belt' ? hypot2(x - lift.line[n - 2], z - lift.line[n - 1]) < 1 : this.strip(l, top, x, z, more) || (more !== undefined && this.inside(top, x, z))),
+        meets: type === 'chair_lift' ? (x, z, t) => this.taken(l, l.service.end + late + t, x, z, t > 2.5) : undefined,
+        strip: (x, z, more) => (kind === 'belt' ? hypot2(x - lift.line[n - 2], z - lift.line[n - 1]) < 1 : strip(l, top, x, z, more) || this.inside(top, x, z)),
       };
     };
     this.active = new Ride(
@@ -2002,7 +2170,7 @@ export class LiftSystem {
         floor: (x, z) => l.level ?? this.groundAt(x, z),
         world: (s, out) => this.world(queue.c, s, out),
         seatAt: (tau, place, sway, out, pose) => this.frameAt(l, tau, queue.c.foot ? -1 : place, sway, out, pose),
-        exit, ramp: queue.c.foot ? null : unloading, deck: l.rail ? 6.6 : 0, walk: walkEnd,
+        exit, ramp: queue.c.foot ? null : unloading, deck: deckOf(l), walk: l.walk,
         seatDrop: type === 'gondola' ? 3.9 : type === 'cable_car' ? 8.2 : type === 'chair_lift' ? 3 : 0, stand: standHeight(type),
         platform1: p ? p.y1 : l.rail ? l.rail.y[l.rail.y.length - 5] + 0.95 : platformHeight(this.terrain, top.x, top.z, top.dx, top.dz, 2),
         towers: this.towerTimes(l), kind, tStart: l.service.start, tEnd: l.service.end, slow: l.service.slow,
@@ -2049,6 +2217,53 @@ export class LiftSystem {
     this.active = null;
   }
 
+  /** Arrows on the floor along the way out and a board over the door through which it leads. */
+  private markWay(l: Moving, e: ExitPath): Float32Array | null {
+    const { top: z } = l;
+    if (!z.enclosed && !l.rail) return null;
+    const { pts } = e;
+    const out: number[] = [];
+    const put = (x: number, y: number, q: number, hx: number, hz: number) => out.push(-hz, 0, hx, 0, 0, 1, 0, 0, -hx, 0, -hz, 0, x, y, q, 1);
+    const y = l.profile ? l.profile.y1 : l.rail!.y[l.rail!.y.length - 5] + 0.95;
+    const hall = l.lift.type === 'gondola' ? GONDOLA_HALL : TRAM_HALL;
+    let run = 0;
+    let next = l.rail ? 2.6 : 1.8;
+    for (let i = 1; i * 2 < pts.length; i++) {
+      const x = pts[i * 2];
+      const q = pts[i * 2 + 1];
+      const len = hypot2(x - pts[i * 2 - 2], q - pts[i * 2 - 1]) || 1;
+      const hx = (x - pts[i * 2 - 2]) / len;
+      const hz = (q - pts[i * 2 - 1]) / len;
+      const a = (x - z.x) * z.dx + (q - z.z) * z.dz;
+      const b = (x - z.x) * -z.dz + (q - z.z) * z.dx;
+      run += len;
+      if (l.rail ? run < deckOf(l) - 0.6 : a > -hall.z1 + 0.3 && Math.abs(b) < hall.w - 0.3) {
+        if (run < next) continue;
+        next += 2.4;
+        put(x, y, q, hx, hz);
+        continue;
+      }
+      // The board hangs square over the door, not across the way.
+      const s = l.rail ? Math.sign(hx * -z.dz + hz * z.dx) : Math.sign(b) || 1;
+      const aside = l.rail || Math.abs(b) > hall.w - 0.35;
+      const ox = aside ? -z.dz * s : -z.dx;
+      const oz = aside ? z.dx * s : -z.dz;
+      const by = l.rail ? 0 : aside ? hall.w - 0.42 - Math.abs(b) : a + hall.z1 - 0.62;
+      put(x + ox * by, y + (l.rail ? 3.06 : aside ? hall.openH + 0.4 : HEAD_DOOR_H + 0.24), q + oz * by, ox, oz);
+      return new Float32Array(out);
+    }
+    return null;
+  }
+
+  private drawMarks(l: Moving, v: View): void {
+    const { marks, top } = l;
+    if (!marks) return;
+    const d = v.dist(top.x, marks[marks.length - 3], top.z);
+    const n = marks.length / 16;
+    if (this.arrows!.level(d, v.zoom) >= 0) for (let i = 0; i < n - 1; i++) this.arrows!.put(0, marks, i * 16);
+    if (this.exitSign!.level(d, v.zoom) >= 0) this.exitSign!.put(0, marks, (n - 1) * 16);
+  }
+
   /** Metres on foot from a cabin to snow outside the station. */
   private walkEnd(l: Moving, e: ExitPath): number {
     const { pts } = e;
@@ -2058,7 +2273,7 @@ export class LiftSystem {
       run += hypot2(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
       const x = pts[i * 2];
       const z = pts[i * 2 + 1];
-      if (run < (l.rail ? 14 : 5) || inZone(l.top, x, z, 0.9) || this.strip(l, l.top, x, z, 1)) continue;
+      if (run < (l.rail ? deckOf(l) + 7.4 : 5) || inZone(l.top, x, z, 0.9) || strip(l, l.top, x, z, 1)) continue;
       return run + 0.5;
     }
     return run;
@@ -2161,6 +2376,23 @@ function riderOffset(l: Lift): { x: number; z: number } {
   return { x: 0, z: 0 };
 }
 
+/** Metres of raised platform that somebody crosses who leaves a train. */
+const deckOf = (l: Moving) => (l.rail ? (l.leftTop ? 7.8 : 6.6) : 0);
+
+/** Floor of the hall of a station, seen from the turning wheel. */
+function hallFloor(z: StationZone): Floor | null {
+  if (!z.enclosed) return null;
+  const H = z.spec.type === 'gondola' ? GONDOLA_HALL : TRAM_HALL;
+  return { back: -H.z1, front: -H.z0, half: H.w };
+}
+
+/** True on the concrete inside a hall. */
+function onFloor(z: StationZone, x: number, y: number): boolean {
+  if (!z.enclosed) return false;
+  const a = (x - z.x) * z.dx + (y - z.z) * z.dz;
+  return a > z.back + 1.2 && a < z.front - 1.2 && Math.abs((x - z.x) * -z.dz + (y - z.z) * z.dx) < z.halfW - 1.1;
+}
+
 /** True inside an outline. */
 function inside(p: number[], x: number, z: number): boolean {
   let hit = false;
@@ -2174,6 +2406,8 @@ function hash(s: string): number {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
 }
+
+const field = (x: number, z: number) => (Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096;
 
 const mod = (a: number, n: number) => ((a % n) + n) % n;
 
@@ -2228,6 +2462,9 @@ function ramp01(t: number): number {
   const u = 1 - t;
   return t < ROUND ? (RAMP * t * t) / (2 * ROUND) : u < ROUND ? 1 - (RAMP * u * u) / (2 * ROUND) : RAMP * (t - ROUND / 2);
 }
+
+/** Height of a platform `a` metres before the turning wheel. */
+const deck = (f: Fill, a: number) => (f.ramp ? f.y - f.ramp.drop * ramp01(Math.max(0, Math.min(1, (f.ramp.from - a) / f.ramp.run))) : f.y);
 
 /** Metres from the part of a platform where people stand and carriers pass. */
 function coreDistance(z: StationZone, x: number, y: number): number {

@@ -1,6 +1,6 @@
 import { hypot2 } from './hypot';
-import { divider, fileOf, LAG, PACE, placeOf, SLOW_DOWN, SPEED_UP, timeLeft, walkTime, wayAt, wayLength, type Corral, type Spot } from './corral';
-import type { People, Person } from './people';
+import { fileOf, LAG, PACE, placeOf, openFrom, SLOW_DOWN, SPEED_UP, timeLeft, walkTime, wayAt, wayLength, type Corral, type Spot } from './corral';
+import { SKI_BACK, SKI_FRONT, type People, type Person } from './people';
 
 /** What the player wants while he stands in line. */
 export interface LiftControl {
@@ -27,13 +27,22 @@ export interface Service {
   dwell: number;
 }
 
-/** What the attendant and the people say, as keys of the interface texts. */
-export type Say = (key: 'push' | 'skis' | 'closed') => void;
+/** What the player hears while he waits, as keys of the interface texts. */
+export type Say = (key: 'full' | 'rail' | 'closed') => void;
 
 const WALK = 1.15;
 const HURRY = 2.6;
 /** Seconds without a key after which the player moves on with the others. */
 const PATIENCE = 3;
+/** Seconds for which the player looks for a gap in the lane beside him. */
+const WISH = 3.2;
+/** Farthest that he moves along the lane while he changes it, metres. */
+const ALONG = 0.28;
+/** Two people in a lane are at least this far from each other on skis and on foot, metres: while somebody steps in, and after it. */
+const CLOSE = [SKI_FRONT + SKI_BACK + 0.04, 0.6];
+const EASY = [SKI_FRONT + SKI_BACK + 0.1, 0.64];
+/** Farthest that people move back to let somebody in, metres. */
+const YIELD = 1;
 
 const near = (v: number, to: number, step: number) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
 
@@ -74,10 +83,18 @@ export class StationQueue {
   private readonly doorFree = [0, 0];
   private now = 0;
   private arrive = 0;
+  /** People further back in the line look up later; where carriers come seldom they have the time. */
+  private readonly slack: number;
   private seed = 1;
   private quiet = 0;
-  private back = -1;
   private hush = 0;
+  /** Direction in which the player wants to change the lane, for how many seconds still, and where he stood when he asked. */
+  private wish = 0;
+  private wait = 0;
+  private asked = 0;
+  /** Where a player is who still glides in: distance to the gates, and place along the line. */
+  height = Infinity;
+  column = 0;
   private readonly spot: Spot = { a: 0, b: 0, ha: 0, hb: -1 };
 
   constructor(
@@ -95,6 +112,7 @@ export class StationQueue {
     this.spur.a = -c.ua;
     this.spur.b = -c.ub;
     this.seed = seed;
+    this.slack = c.foot ? 1 : Math.max(1, Math.min(3.2, (c.period - 2.4) * 0.65));
   }
 
   get count(): number {
@@ -153,12 +171,12 @@ export class StationQueue {
     return i ? this.lanes[lane][i - 1].u + this.c.pitch : 0;
   }
 
-  /** His index in the lane. Whoever still glides in from farther away comes after him, if there is room to stop. */
+  /** His index in the lane. Whoever still glides in from farther away comes after him, and nobody who stands has to make room. */
   private slot(lane: number, from: number): number {
     const l = this.lanes[lane];
     const { pitch } = this.c;
     let i = 0;
-    while (i < l.length && l[i].u <= Math.max(from + 1, (i ? l[i - 1].u : -pitch) + 3 * pitch + 1.5)) i++;
+    while (i < l.length && (l[i].u <= from + 0.3 || (l[i].v < 0.5 && l[i].u < (i ? l[i - 1].u : -pitch) + 2 * pitch))) i++;
     return i;
   }
 
@@ -177,12 +195,9 @@ export class StationQueue {
     this.player = p;
     this.gate = false;
     this.quiet = 0;
-    this.back = -1;
-    // Whoever slides into the line too fast, stands on somebody's skis.
-    if (p.u > u + 0.4 && speed > 2.2) {
-      this.say('skis');
-      this.back = p.u + this.c.pitch;
-    }
+    this.wish = this.wait = 0;
+    this.height = Infinity;
+    p.sidling = p.old = -1;
   }
 
   /** Takes the player straight to the loading place, for the arrival after the next few seconds. */
@@ -206,6 +221,8 @@ export class StationQueue {
     p.place = place;
     p.door = c.foot && !this.service.dwell ? Math.max(0, -this.tau(n)) * this.service.slow : 0;
     p.side = 0;
+    p.sidling = p.old = -1;
+    p.s.gait.kind = 'none';
     p.len = wayLength(c, p.lane, place, p.door);
     p.along = p.len;
     p.v = 0;
@@ -377,19 +394,52 @@ export class StationQueue {
 
   private lane(k: number, dt: number): void {
     const l = this.lanes[k];
-    const { c } = this;
+    const { c, player } = this;
+    const close = CLOSE[c.foot ? 1 : 0];
+    // Whoever stands behind the place that the player looks at lets him in.
+    const guest = player && this.wait > 0 && k === player.lane + this.wish ? player : null;
+    let last = guest ? guest.u + EASY[c.foot ? 1 : 0] - close : -Infinity;
     for (let i = 0; i < l.length; i++) {
       const p = l[i];
       const front = i ? l[i - 1] : null;
-      if (p.player) continue;
-      // Behind the player there is always room for one more row.
-      let to = front ? front.u + c.pitch * (front.player ? 2 : 1) : 0;
+      if (p.player) {
+        // Who still glides in goes along with the people ahead.
+        if (!p.hold) continue;
+        if (front && front.u > this.height + 0.1 && Math.abs(c.gates[k].a - this.column) < 0.5) {
+          // He was the first one in the lane.
+          l[i - 1] = p;
+          l[i] = front;
+          p.u = Math.min(p.u, Math.max(this.height, i > 1 ? l[i - 2].u + close : 0));
+        } else if (l[i + 1]?.u < this.height - 0.1 && Math.abs(c.gates[k].a - this.column) > 0.5) {
+          // Somebody has got ahead of him before he was in the lane.
+          l[i] = l[i + 1];
+          l[i + 1] = p;
+          p.u = l[i].u + c.pitch;
+          i--;
+        } else p.u = Math.max(Math.min(p.u, front ? front.u + c.pitch : 0), p.u - WALK * dt);
+        continue;
+      }
+      let to = front ? front.u + c.pitch : 0;
       // Not everybody closes up, but the line stays inside its lane.
       to = Math.max(to, Math.min(to + p.space * (front ? 1 : 0.06), i * c.pitch + 0.5));
+      // The skis of the player are still in the lane that he leaves.
+      if (player?.old === k && p.u > player.u) to = Math.max(to, player.u + c.pitch);
+      if (guest && p.u > guest.u + close - YIELD) {
+        to = Math.max(to, last + close);
+        last = Math.max(last + close, p.u);
+        if (p.u < to - 0.02) {
+          p.v = 0;
+          p.u = Math.min(to, p.u + 0.5 * dt);
+          last = p.u;
+          continue;
+        }
+      }
+      // Nobody runs into somebody who comes in across the lanes.
+      if (player?.hold && p.u > this.height && Math.abs(c.gates[k].a - this.column) < (k === player.lane ? 1.35 : 0.75)) to = Math.max(to, this.height + c.pitch);
       const gap = p.u - to;
       if (gap > 0.06 && p.v === 0) {
         p.react += dt;
-        if (p.react < p.delay) continue;
+        if (p.react < p.delay * (i ? this.slack : 1)) continue;
       }
       this.run(p, gap, p.u > this.rear + 1 ? HURRY : WALK, dt);
       if (p.v === 0) p.react = 0;
@@ -413,49 +463,148 @@ export class StationQueue {
     const front = i > 0 ? l[i - 1] : null;
     this.ahead = i;
     this.quiet = control.go || control.left || control.right ? 0 : this.quiet + dt;
-    p.side = near(p.side, 0, 0.9 * dt);
-    if (this.back >= 0) {
-      // Sent back by one row.
-      p.v = near(p.v, -0.8, 2 * dt);
-      p.u = Math.min(this.back, p.u - p.v * dt);
-      if (p.u >= this.back - 1e-3) {
-        this.back = -1;
-        p.v = 0;
-      }
+    if (p.sidling >= 0) {
+      p.sidestep(dt);
+      return;
+    }
+    p.side = near(p.side, 0, 0.25 * dt);
+    const step = control.right ? -1 : control.left ? 1 : 0;
+    if (step && !(this.wait > 0 && this.wish === step)) this.ask(p, step);
+    if (this.wait > 0) {
+      // He stands still and goes as soon as there is a gap beside him.
+      p.v = near(p.v, 0, 4.5 * dt);
+      p.u = Math.min(p.u, Math.max(front ? front.u + c.pitch : 0, p.u - p.v * dt));
+      this.wait -= dt;
+      if (p.v > 0.6) return;
+      if (this.change(p, p.lane + this.wish)) this.wait = 0;
+      else if (!this.told) this.tell('full');
+      this.told = true;
       return;
     }
     const to = front ? front.u + c.pitch : 0;
     const want = control.go || control.auto || this.quiet > PATIENCE;
-    this.run(p, p.u - to, want ? (p.u > this.rear + 1 ? HURRY : WALK) * (Math.abs(p.side) > 0.3 ? 0.5 : 1) : 0, dt);
-    const step = control.right ? -1 : control.left ? 1 : 0;
-    if (!step || p.side) return;
-    this.change(p, p.lane + step);
+    this.run(p, p.u - to, want ? (p.u > this.rear + 1 ? HURRY : WALK) : 0, dt);
+  }
+  private told = false;
+
+  tell(key: Parameters<Say>[0]): void {
+    if (this.hush <= 0) this.say(key);
+    this.hush = 3;
   }
 
-  /** The player is still on his way to the line and heads for another lane. True if it is another one now. */
-  choose(p: Person, lane: number, from = Infinity): boolean {
-    if (lane < 0 || lane >= this.lanes.length || lane === p.lane) return false;
-    if (lane === this.c.fast && !this.open) {
-      if (this.hush <= 0) this.say('closed');
-      this.hush = 3;
-      return false;
+  /** The player wants to go over to the lane beside him. */
+  private ask(p: Person, step: number): void {
+    const { c } = this;
+    const lane = p.lane + step;
+    this.wait = 0;
+    if (c.ua) return;
+    if (lane < 0 || lane >= this.lanes.length || p.u < openFrom(c, p.lane, lane)) {
+      if (c.fence) this.tell('rail');
+    } else if (lane === c.fast && !this.open) this.tell('closed');
+    else {
+      this.wish = step;
+      this.wait = WISH;
+      this.asked = p.u;
+      this.told = false;
     }
-    const own = this.lanes[p.lane];
-    own.splice(own.indexOf(p), 1);
-    p.u = this.tail(lane, from);
-    p.lane = lane;
-    this.lanes[lane].splice(this.slot(lane, from), 0, p);
+  }
+
+  /** The player lets the one behind him go first. */
+  after(p: Person): void {
+    const l = this.lanes[p.lane];
+    const i = l.indexOf(p);
+    const next = l[i + 1];
+    if (!next || next.u > this.height + this.c.pitch) return;
+    l[i] = next;
+    l[i + 1] = p;
+    p.u = next.u + this.c.pitch;
+  }
+
+  /** The player has come to his lane, `u` metres from the gate and `side` beside its middle, and goes on in the line. */
+  arrived(p: Person, u: number, side: number, speed: number): void {
+    const l = this.lanes[p.lane];
+    const i = l.indexOf(p);
+    p.u = Math.max(u, i ? l[i - 1].u + CLOSE[this.c.foot ? 1 : 0] : 0);
+    p.side = side;
+    p.v = speed;
+    p.hold = false;
+    this.quiet = PATIENCE + 1;
+  }
+
+  /** Nobody of a lane is nearer than `air` metres to `u`. People who walk up to it need some way to stop, those ahead walk on. */
+  private free(lane: number, u: number, air: number, but: Person | null): boolean {
+    for (const q of this.lanes[lane]) {
+      const at = q.u > u ? Math.max(u, q.u - (q.v * q.v) / 4.4) : q.u - Math.min(0.3 * q.v, (q.v * q.v) / 1.8);
+      if (q !== but && Math.abs(at - u) < air) return false;
+    }
     return true;
   }
 
-  /** Lane behind which somebody stands, if there is room in it for him. */
-  laneAt(a: number): number {
+  /** The player is still on his way to the line and heads for the lane beside. True if it is another one now. */
+  choose(p: Person, lane: number, speed: number): boolean {
+    const { c, height } = this;
+    if (lane < 0 || lane >= this.lanes.length || c.ua) return false;
+    if (lane === c.fast && !this.open) {
+      this.tell('closed');
+      return false;
+    }
+    const from = openFrom(c, p.lane, lane);
+    // Between the barriers it is too late.
+    if (height < from) {
+      this.tell('rail');
+      return false;
+    }
+    // A gap where he comes to a stop, else the end of the lane if he does not have to go back for it.
+    const stop = height - (speed * speed) / 6.6;
+    const [close, easy] = [CLOSE[c.foot ? 1 : 0], EASY[c.foot ? 1 : 0]];
+    const l = this.lanes[lane];
+    let u = NaN;
+    if (l.length && l[l.length - 1].u > height)
+      for (let d = 0; d <= 0.9 && !(u >= 0); d += 0.1)
+        for (const s of [stop - d, stop + d]) {
+          if (u >= 0 || s < from || s > stop + 0.2) continue;
+          if (this.free(lane, s, easy, p) && this.free(lane, Math.min(height, s + 0.3), close, p)) u = s;
+        }
+    if (!(u >= 0)) {
+      const end = this.tail(lane, height);
+      const i = this.slot(lane, height);
+      if (end > stop + 0.2 || (i < l.length && l[i].u < end + close)) {
+        this.tell('full');
+        return false;
+      }
+      u = end;
+    }
+    const own = this.lanes[p.lane];
+    own.splice(own.indexOf(p), 1);
+    p.u = u;
+    p.lane = lane;
+    this.insert(p);
+    return true;
+  }
+
+  private insert(p: Person): void {
+    const l = this.lanes[p.lane];
+    let i = l.length;
+    while (i > 0 && l[i - 1].u > p.u) i--;
+    l.splice(i, 0, p);
+  }
+
+  /** Lane for somebody who comes in at `a`, `u` metres from the gates: the one before him, unless another one is clearly shorter. */
+  laneAt(a: number, u = Infinity): number {
     const { c } = this;
-    const best = this.shortest();
-    if (!c.ub) return best;
+    if (!c.ub) return this.shortest();
+    let best = 0;
+    let least = Infinity;
     for (let k = 0; k < c.gates.length; k++) {
-      if (Math.abs(c.gates[k].a - a) > c.between / 2) continue;
-      if (k === c.fast ? this.open : this.lanes[k].length <= this.lanes[best].length + 1 && this.lanes[k].length < c.rows) return k;
+      const off = Math.abs(c.gates[k].a - a) / c.between;
+      if (k === c.fast && (!this.open || off > 0.5)) continue;
+      let ahead = 0;
+      for (const p of this.lanes[k]) if (p.u <= u + 0.3) ahead++;
+      const cost = (k === c.fast ? 0 : ahead) + 0.7 * Math.max(0, off - 0.5) + (ahead < c.rows ? 0 : 9);
+      if (cost < least) {
+        least = cost;
+        best = k;
+      }
     }
     return best;
   }
@@ -465,36 +614,29 @@ export class StationQueue {
     const p = this.player;
     const { c } = this;
     if (!p || !this.open || c.fast < 0 || p.lane === c.fast || p.stage !== 'line') return false;
-    return this.lanes[c.fast].length < this.lanes[p.lane].length && (p.hold || p.u >= divider(c) + 0.9);
+    return this.lanes[c.fast].length < this.lanes[p.lane].length && (p.hold ? this.height : p.u) >= openFrom(c, c.fast - 1, c.fast);
   }
 
-  private change(p: Person, lane: number): void {
+  /** Straight sideways into a gap beside him, if there is one. */
+  private change(p: Person, lane: number): boolean {
     const { c } = this;
-    if (lane < 0 || lane >= this.lanes.length || c.ua) return;
-    const fast = lane === c.fast || p.lane === c.fast;
-    // Fences stand between the lanes near the gates, and all along the fast lane. The ski tips have to be free of them.
-    if (p.u < (fast ? divider(c) : c.inner) + 0.9) return;
-    if (lane === c.fast && !this.open) {
-      if (this.hush <= 0) this.say('closed');
-      this.hush = 3;
-      return;
-    }
-    const to = this.lanes[lane];
-    for (const q of to)
-      if (Math.abs(q.u - p.u) < c.pitch * 0.93) {
-        // Pushing in is answered with a place further back.
-        if (this.hush <= 0) this.say('push');
-        this.hush = 3;
-        this.back = p.u + c.pitch;
-        return;
+    const k = c.foot ? 1 : 0;
+    const from = openFrom(c, p.lane, lane);
+    for (let d = 0; d < 2 * ALONG; d += 0.04)
+      for (let e = -1; e < 2; e += 2) {
+        const u = p.u + e * d;
+        if (u < from || Math.abs(u - this.asked) > ALONG) continue;
+        // On the way he passes the people of both lanes.
+        if (!this.free(lane, u, EASY[k], null) || !this.free(p.lane, u, CLOSE[k], p)) continue;
+        const own = this.lanes[p.lane];
+        own.splice(own.indexOf(p), 1);
+        const old = p.lane;
+        p.lane = lane;
+        p.sidle(old, (c.gates[old].a - c.gates[lane].a) * (c.ub ? 1 : 0), u - p.u);
+        this.insert(p);
+        return true;
       }
-    const own = this.lanes[p.lane];
-    own.splice(own.indexOf(p), 1);
-    p.side = (c.gates[p.lane].a - c.gates[lane].a) * (c.ub ? 1 : 0);
-    p.lane = lane;
-    let i = to.length;
-    while (i > 0 && to[i - 1].u > p.u) i--;
-    to.splice(i, 0, p);
+    return false;
   }
 
   private walk(p: Person, dt: number): void {
@@ -568,7 +710,7 @@ export class StationQueue {
     // Sideways out of the lane, and turned a little; on the way to the carrier everybody straightens up.
     const w = p.stage === 'go' ? Math.max(0, 1 - Math.max(0, p.along) / 1.2) : 1;
     if (p.stage === 'go') wayAt(this.c, p.lane, this.c.foot ? 0 : p.place, p.along, p.door, out);
-    else this.at(p.lane, p.u, out);
+    else this.at(p.lane, p.u - p.behind, out);
     const s = p.side + p.sway * w;
     out.a -= out.hb * s * (this.c.ub ? 1 : 0);
     out.b += out.ha * s;
