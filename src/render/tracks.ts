@@ -145,6 +145,8 @@ void main(){
   // Where the ski swept sideways through loose snow, the walls slide to their angle of repose.
   float swept = soft*smoothstep(0.1,0.6,skid);
   float e = max(uTexel*0.8, mix(mix(0.008,0.035,soft), 0.55*depth+0.02, swept));
+  // Skis that slide sideways: shovel and tail rise from the snow, so the band gets shallower towards its ends.
+  e = max(e, skid*min(0.3*hw, 0.22));
   // Broken, crumbling borders: strong in hard skidded snow, gentle in powder.
   float ragged = (n1(s*(9.0-7.0*soft)+side*17.0)*0.5+n1(s*31.0)*mix(0.5,0.12,soft))*mix(0.26,0.13,soft)*min(hw,0.12)*step(uTexel,0.03);
   ragged += swept*(0.09*n2(vP*1.9)+0.05*n2(vP*5.3)+0.5*e);
