@@ -268,13 +268,13 @@ export class Game {
   }
 
   /** Puts the player into a race suit with a bib or into free-skiing clothes. */
-  private dress(race: boolean): void {
-    if (this.avatar?.race === race) return;
+  private dress(race: boolean, guards = false): void {
+    if (this.avatar?.race === race && this.avatar.guards === guards) return;
     if (this.avatar) {
       this.renderer.scene.remove(this.avatar.object);
       this.avatar.dispose();
     }
-    this.avatar = new SkierAvatar({ outfit: PLAYER_OUTFIT, seed: 1, race });
+    this.avatar = new SkierAvatar({ outfit: PLAYER_OUTFIT, seed: 1, race, guards });
     this.avatar.object.traverse(this.patch);
     castShadows(this.avatar.object);
     this.renderer.scene.add(this.avatar.object);
@@ -369,8 +369,9 @@ export class Game {
     if (!w) return;
     this.clearSession();
     this.mode = req.mode;
-    this.dress(req.mode === 'race');
     const meta = w.resort.meta;
+    const event = req.mode === 'race' ? (meta.courses.find((c) => c.id === req.course) ?? meta.courses[0]) : null;
+    this.dress(!!event, event?.discipline === 'SL');
     this.sim = new SkierSim(w.ground, { params: req.mode === 'race' ? raceParams(req.ski) : { ski: req.ski } });
     let x = 0;
     let z = 0;
@@ -378,7 +379,7 @@ export class Game {
     let start: Start | null = null;
 
     if (req.mode === 'race') {
-      const course = meta.courses.find((c) => c.id === req.course) ?? meta.courses[0];
+      const course = event!;
       this.course = setCourse({ ...course, line: this.belowStations(course.line) }, w.terrain);
       w.props.showCourse(this.course, (a, b, r) => !!w.obstacles.query(a, b, r));
       w.obstacles.setCourse(w.props.courseBodies.list, w.props.nets);

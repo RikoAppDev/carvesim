@@ -1,6 +1,6 @@
 /* Contact sheets of the skier on a plain slope: window.lab(options) steps a scene and draws frames from the wanted side. */
 import * as THREE from 'three';
-import { SkierAvatar } from '../../src/character';
+import { Crowd, SkierAvatar } from '../../src/character';
 import type { GaitOpts } from './gait';
 import { SCENES } from './scenes';
 
@@ -26,8 +26,14 @@ interface Shot extends GaitOpts {
   space?: number;
   bones?: boolean;
   outfit?: number;
-  race?: boolean;
+  guards?: boolean; race?: boolean;
   hz?: number;
+  /** Looks at the boots or at the hips instead of the whole skier. */
+  focus?: 'boots' | 'hips';
+  /** Light of the sky alone. */
+  shade?: boolean;
+  /** Draws the simplified figure of this distance step instead of the player's. */
+  lod?: 1 | 2 | 3;
 }
 
 const VIEWS: Record<string, [number, number]> = {
@@ -43,7 +49,8 @@ document.body.append(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#a9bdd0');
-scene.add(new THREE.HemisphereLight('#dfeaf7', '#b9c3cc', 1.5));
+const sky = new THREE.HemisphereLight('#dfeaf7', '#b9c3cc', 1.5);
+scene.add(sky);
 const sun = new THREE.DirectionalLight('#fff3df', 2.6);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -71,7 +78,7 @@ grid.anisotropy = 8;
 const snow = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ map: grid, roughness: 0.95 }));
 snow.receiveShadow = true;
 scene.add(snow);
-const camera = new THREE.PerspectiveCamera(10, 1, 1, 60);
+const camera = new THREE.PerspectiveCamera(10, 1, 1, 400);
 
 /* Seat, back, safety bar and footrest of a chair in their real places, to judge what the skier touches. */
 const paint = new THREE.MeshStandardMaterial({ color: 0x8a939c, roughness: 0.6 });
@@ -128,16 +135,20 @@ window.lab = async (o) => {
   sun.shadow.camera.updateProjectionMatrix();
   const team = Array.from({ length: n }, (_, i) => {
     const s = SCENES[o.scene](o), seed = (o.seed ?? 1) + i;
-    const avatar = new SkierAvatar({ outfit: n > 1 ? i : (o.outfit ?? 0), seed, race: o.race });
+    const avatar = new SkierAvatar({ outfit: n > 1 ? i : (o.outfit ?? 0), seed, race: o.race, guards: o.guards });
     avatar.object.traverse((m) => { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; });
     scene.add(avatar.object);
     const across = (i - (n - 1) / 2) * (o.space ?? 0.8);
     return { s, avatar, dx: Math.cos(s.heading) * across, dz: Math.sin(s.heading) * across, ...seat() };
   });
+  const crowd = o.lod ? new Crowd(scene, n, { patch: () => {} }) : null;
+  for (const p of team) p.avatar.object.visible = !crowd;
   const { s, avatar } = team[Math.floor((n - 1) / 2)];
   renderer.setPixelRatio(1);
   renderer.setSize(w * 2, h * 2, false);
   camera.aspect = w / h;
+  sun.intensity = o.shade ? 0 : 2.6;
+  sky.intensity = o.shade ? 2.1 : 1.5;
   const el = document.createElement('canvas');
   el.width = cols * w;
   el.height = Math.ceil(frames / cols) * h;
@@ -161,12 +172,19 @@ window.lab = async (o) => {
       }
       eye.y = Math.max(s.ground(eye.x, eye.z) + up, st.lift?.seat ? st.lift.seat[13] + up - (st.lift.kind === 'chair_lift' ? 0.48 : st.lift.kind === 'drag_lift' ? 0.9 : 0) : -1e9);
     }
-    const d = 13, hd = s.heading + (yaw * Math.PI) / 180, q = (pitch * Math.PI) / 180;
+    if (o.focus) {
+      const q = avatar.solver, g = q.legs;
+      if (o.focus === 'boots') for (const k of [0, 1, 2]) eye.setComponent(k, q.origin[k] + (g[0].ankle[k] + g[1].ankle[k]) / 2);
+      else eye.set(q.origin[0] + q.pelvis[0], q.origin[1] + q.pelvis[1], q.origin[2] + q.pelvis[2]);
+      eye.y += o.up ?? 0;
+    }
+    const d = o.lod ? [13, 60, 150][o.lod - 1] : 13, hd = s.heading + (yaw * Math.PI) / 180, q = (pitch * Math.PI) / 180;
     camera.fov = (2 * Math.atan(size / 2 / d) * 180) / Math.PI;
     camera.position.set(eye.x + Math.sin(hd) * Math.cos(q) * d, eye.y + Math.sin(q) * d, eye.z - Math.cos(hd) * Math.cos(q) * d);
     camera.lookAt(eye);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
+    crowd?.update(team.map((p) => p.s.state), 1, camera);
     lay(eye, s.ground);
     for (const p of team) {
       const l = p.s.state.lift;
@@ -208,7 +226,7 @@ window.lab = async (o) => {
       const q0 = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(...u) * Math.hypot(...v));
       return ((Math.acos(Math.max(-1, Math.min(1, q0))) * 180) / Math.PI).toFixed(0);
     });
-    c.fillText(`${(shotTime).toFixed(2)}s ${(st.speed * 3.6).toFixed(0)}km/h p${st.stroke >= 0 ? st.stroke.toFixed(2) : st.gait.kind === 'none' ? '-' : st.gait.phase.toFixed(2)} el ${el0.join('/')} tr ${sol.metrics.torsoPitch.toFixed(0)}`, x + 3, y + 11);
+    c.fillText(`${(shotTime).toFixed(2)}s ${(st.speed * 3.6).toFixed(0)}km/h p${st.stroke >= 0 ? st.stroke.toFixed(2) : st.gait.kind === 'none' ? '-' : st.gait.phase.toFixed(2)} el ${el0.join('/')} tr ${sol.metrics.torsoPitch.toFixed(0)} lean ${((st.lean * 180) / Math.PI).toFixed(0)}`, x + 3, y + 11);
     shot++;
   };
   let shotTime = 0;
@@ -228,6 +246,7 @@ window.lab = async (o) => {
     }
   }
   for (const p of team) scene.remove(p.avatar.object, p.chair);
+  crowd?.dispose();
   window.sheet = el.toDataURL('image/jpeg', 0.88);
   return `${shot} frames`;
 };

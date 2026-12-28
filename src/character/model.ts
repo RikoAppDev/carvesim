@@ -6,6 +6,8 @@ import {
 interface MeshHeader {
   verts: number; tris: number; scale: number; origin: [number, number, number]; ranges: Record<string, [number, number]>;
   position: number; normal: number; uv: number; bones: number; weights: number; zone: number; index: number;
+  /** Offset and vertex count of the skirt data: place along the hip chain, share of the right leg. */
+  drape?: [number, number];
 }
 export type MeshName = 'cloth' | 'gear' | 'lens' | 'face' | 'bib' | 'lod1' | 'lod2' | 'lod3';
 
@@ -136,6 +138,10 @@ function parse(buf: ArrayBuffer): Record<MeshName, PartMesh> {
       }
       aux[i * 4] = zone[i];
       aux[i * 4 + 1] = qn[i * 4 + 3] & 255;
+    }
+    if (m.drape) {
+      const d = new Uint8Array(buf, at + m.drape[0], m.drape[1] * 2);
+      for (let i = 0; i < m.drape[1]; i++) { aux[i * 4 + 2] = d[i * 2]; aux[i * 4 + 3] = d[i * 2 + 1]; }
     }
     out[name] = {
       attributes: {

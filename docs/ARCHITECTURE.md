@@ -21,7 +21,7 @@ Look: realistic alpine winter. Never stylised, cartoon or low-poly toy-like.
 | `src/game` | main loop, modes, input, integration | everything |
 | `tools/terrain` | data pipeline (Python through `uv`) | - |
 | `tools/check`, `tools/physics` | checks of the resort data, measurements of the skiing | - |
-| `tools/character` | movements of the skier as contact sheets, and measures of joints, hands, feet and cost | - |
+| `tools/character` | movements of the skier as contact sheets, and measures of joints, hands, feet, fit of the clothes and cost | - |
 | `tools/textures`, `tools/fonts` | scripts behind the tree and rock textures and the interface font | - |
 
 ## Module entry points
@@ -140,6 +140,9 @@ The falling body is an articulated tree of 16 rigid segments (`articulated.ts`),
 - `lite` halves the rate of the steps for the crowd.
 
 `node tools/physics/run.mjs falls 200` checks 200 random falls against the limits of joints, snow, time and head contact.
+`node tools/physics/run.mjs ../character/garment` measures how deep trousers, boots and jacket go through each other in every movement.
+
+The skirt of the jacket is corrected in the vertex shader (`src/character/drape.ts`): it hangs from the hips, never sinks below the trousers under it, and goes with the thigh when the hip bends. A new shader for the jacket has to include the same rule, otherwise the trousers come through.
 
 ## Budgets (2560 x 1440, quality high)
 

@@ -27,7 +27,7 @@ export interface Outfit {
 export const OUTFITS: readonly Outfit[] = [
   { name: 'rust and navy', jacket: '#a8442a', yoke: '#a8442a', side: '#8e3722', hem: '#7f301e', zip: '#e6d8bd', print: '#efe6d6',
     trousers: '#232c3a', trousersSide: '#1b222d', trousersTrim: '#14181f', glove: '#26231f', gloveAccent: '#a8442a', neck: '#26303c', neckHigh: true,
-    helmet: '#dcd9d1', gloss: false, frame: '#1b1c1f', strap: '#a8442a', lens: '#e0793a', boot: '#dedfde', bootSecond: '#30343a', accent: '#c4502c', pole: '#2b2d31',
+    helmet: '#dcd9d1', gloss: false, frame: '#1b1c1f', strap: '#a8442a', lens: '#e0793a', boot: '#3c424a', bootSecond: '#c4502c', accent: '#c4502c', pole: '#2b2d31',
     ski: ['#1d2a3a', '#c65a32', '#e9e2d3'], graphic: 'peaks' },
   { name: 'pine and sand', jacket: '#2f4a3e', yoke: '#b7a37f', side: '#2f4a3e', hem: '#263c33', zip: '#d98a2b', print: '#efe8d6',
     trousers: '#a08e6d', trousersSide: '#917f60', trousersTrim: '#2a2c2a', glove: '#8a6a43', gloveAccent: '#2a2c2a', neck: '#c08a3a', neckHigh: false,

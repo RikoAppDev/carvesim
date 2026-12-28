@@ -158,6 +158,9 @@ export class PoseSolver {
   readonly skis = [newSki(), newSki()] as const;
   /** Where the skis or, on foot, the boots of the state stand. */
   readonly floor = [vec(), vec()] as const;
+  /** Bend of the chest over the pelvis: to the right and forward, sine of the angle. */
+  readonly bend = { side: 0, front: 0 };
+  private readonly hemLift = new Float64Array(HEM_BONES);
   readonly hem: Vec[] = Array.from({ length: HEM_BONES }, () => vec(0, -1, 0));
 
   /** World frames of all bones: position (3) and column-major basis (9). */
@@ -1332,6 +1335,7 @@ export class PoseSolver {
         norm(a.pole, a.pole);
       }
       this.gripRoll(a, a2);
+      this.poleDown(a);
       this.orientHand(i);
       this.poleUp(i, 0.008);
 
@@ -1349,6 +1353,9 @@ export class PoseSolver {
         ortho(m);
         at(l.foot, l.ankle, m, 0, -ANKLE_Y, -ANKLE_Z);
         at(a7, l.foot, m, 0, -SOLE_H, 0);
+        set(a5, m[3], m[4], m[5]);
+        this.shaft(m, a2);
+        at(l.foot, l.ankle, m, 0, -ANKLE_Y, -ANKLE_Z);
       } else {
         // boot follows the shank; the ski stays on it while the binding holds
         set(a3, this.BP[0], this.BP[1], this.BP[2]);
@@ -1360,7 +1367,7 @@ export class PoseSolver {
       }
       sub(a7, a7, a6);
       const m = q.B;
-      const on = fr ? len(a7) < 0.05 && dot(set(a5, sk.up.x, sk.up.y, sk.up.z), set(a4, l.footB[3], l.footB[4], l.footB[5])) > 0.99 : len(a7) < 0.32;
+      const on = fr ? len(a7) < 0.05 && dot(set(a4, sk.up.x, sk.up.y, sk.up.z), a5) > 0.99 : len(a7) < 0.32;
       q.flex = 0;
       if (on) {
         copyMat(m, l.footB);
@@ -1376,6 +1383,18 @@ export class PoseSolver {
     this.metrics.comError = 0;
   }
 
+  /** Rolls a boot about its length until the shank, which points down along d, leans to the side by no more than the shaft gives way. */
+  private shaft(m: Mat, d: Vec): void {
+    const x = -(d[0] * m[0] + d[1] * m[1] + d[2] * m[2]), y = -(d[0] * m[3] + d[1] * m[4] + d[2] * m[5]), l = Math.hypot(x, y);
+    /* a shank folded over the toe lies along the boot: a roll no longer helps */
+    if (Math.abs(x) <= SHAFT || y <= 0) return;
+    const e = Math.sign(x) * smooth(0, 0.3, y) * (Math.atan2(Math.abs(x), y) - Math.asin(SHAFT / l)), c = Math.cos(e), s = Math.sin(e);
+    for (let k = 0; k < 3; k++) {
+      const r = m[k], u = m[3 + k];
+      m[k] = r * c - u * s;
+      m[3 + k] = u * c + r * s;
+    }
+  }
   /** Turns the pole about the forearm f until the wrist is rolled by no more than 70 degrees. */
   private gripRoll(a: ArmPose, f: Vec): void {
     const c = dot(a.pole, f);
@@ -1384,6 +1403,13 @@ export class PoseSolver {
     cross(a4, f, a3);
     const w = clamp(Math.atan2(dot(a.pole, a4), dot(a.pole, a3)), -70 * DEG, 70 * DEG), r = Math.sqrt(Math.max(0, 1 - c * c));
     for (let k = 0; k < 3; k++) a.pole[k] = f[k] * c + (a3[k] * Math.cos(w) + a4[k] * Math.sin(w)) * r;
+  }
+  /** A pole hangs from the strap when the hand is flung about: its tip hardly rises over the hand. */
+  private poleDown(a: ArmPose): void {
+    const { N } = this, up = dot(a.pole, N);
+    if (up <= STRAP) return;
+    const to = STRAP + (up - STRAP) * 0.25, flat = perp(a5, a.pole, N), l = Math.sqrt(1 - to * to);
+    for (let k = 0; k < 3; k++) a.pole[k] = N[k] * to + flat[k] * l;
   }
   private k0 = vec();
   private k1 = vec();
@@ -1436,10 +1462,16 @@ export class PoseSolver {
 
   /** Jacket hem: six flaps hanging from the waist, pushed out by the thighs, lagging behind the hips. */
   private hemUpdate(dt: number): void {
-    const { BP, pelvis } = this;
+    const { BP, BC, pelvis, bend, hemLift } = this;
+    bend.side = BC[3] * BP[0] + BC[4] * BP[1] + BC[5] * BP[2];
+    bend.front = -(BC[3] * BP[6] + BC[4] * BP[7] + BC[5] * BP[8]);
     for (let i = 0; i < HEM_BONES; i++) {
-      const h = HEM[i];
-      at(a1, pelvis, BP, h[0], h[1], h[2]);
+      const h = HEM[i], g = this.legs[i & 1];
+      // a bent hip and a round back pull the jacket up behind, a sideways bend on the long side
+      sub(a1, g.knee, g.hip); norm(a1, a1);
+      const flex = clamp(-(a1[0] * BP[6] + a1[1] * BP[7] + a1[2] * BP[8]), 0, 1), back = i > 3 ? 1 : i > 1 ? 0.45 : 0;
+      hemLift[i] = this.binding ? 0 : back * (0.030 * flex + 0.045 * clamp(bend.front, 0, 0.7)) + 0.10 * clamp((i & 1 ? -1 : 1) * bend.side, 0, 0.4);
+      at(a1, pelvis, BP, h[0], h[1] + hemLift[i], h[2]);
       set(a2, 0, 0, 0);
       at(a2, a2, BP, h[3], h[4], h[5]);
       // gravity pulls a little, air and inertia push back
@@ -1468,6 +1500,30 @@ export class PoseSolver {
     for (let k = 0; k < 9; k++) rot[j + k] = m[k];
   }
 
+  /** Bones of a leg from its joints and the frame of the pelvis; the boot is fixed. */
+  private legBones(i: number, hip: Vec, knee: Vec, ankle: Vec, BP: Mat): void {
+    const q = i * 11, f = this.legs[i].footB;
+    sub(a1, knee, hip); norm(a1, a1);
+    sub(a2, ankle, knee); norm(a2, a2);
+    set(a3, 0, 0, 0);
+    at(a3, a3, BP, 0, -0.8, -0.6);
+    swing(m1, BP, a3, a1);
+    this.put(B.thigh0 + q, hip, m1);
+    mixMat(m2, BP, m1, 0.5);
+    this.put(B.hip + q, hip, m2);
+    // tibia turns with the boot, the femur end follows its hinge
+    set(a5, f[0], f[1], f[2]);
+    scale(a4, a2, -1);
+    basisYX(m2, a4, a5);
+    this.put(B.shank + q, knee, m2);
+    set(a5, m2[0], m2[1], m2[2]);
+    scale(a4, a1, -1);
+    basisYX(m1, a4, a5);
+    this.put(B.thigh1 + q, hip, m1);
+    mixMat(m3, m1, m2, 0.5);
+    mad(a5, knee, set(a6, m3[6], m3[7], m3[8]), -0.026 * (1 - dot(a1, a2)));
+    this.put(B.knee + q, a5, m3);
+  }
   /** Bone frames from joints; the same construction defines the bind pose. */
   emit(): void {
     this.put(B.pelvis, this.pelvis, this.BP);
@@ -1507,33 +1563,14 @@ export class PoseSolver {
       this.put(B.hand + o, a.wrist, a.handB);
       this.put(B.pole + o, a.held, a.poleB);
 
-      const g = this.legs[i], q = i * 11, f = g.footB;
-      sub(a1, g.knee, g.hip); norm(a1, a1);
-      sub(a2, g.ankle, g.knee); norm(a2, a2);
-      set(a3, 0, 0, 0);
-      at(a3, a3, this.BP, 0, -0.8, -0.6);
-      swing(m1, this.BP, a3, a1);
-      this.put(B.thigh0 + q, g.hip, m1);
-      mixMat(m2, this.BP, m1, 0.5);
-      this.put(B.hip + q, g.hip, m2);
-      // tibia turns with the boot, the femur end follows its hinge
-      set(a5, f[0], f[1], f[2]);
-      scale(a4, a2, -1);
-      basisYX(m2, a4, a5);
-      this.put(B.shank + q, g.knee, m2);
-      set(a5, m2[0], m2[1], m2[2]);
-      scale(a4, a1, -1);
-      basisYX(m1, a4, a5);
-      this.put(B.thigh1 + q, g.hip, m1);
-      mixMat(m3, m1, m2, 0.5);
-      mad(a5, g.knee, set(a6, m3[6], m3[7], m3[8]), -0.026 * (1 - dot(a1, a2)));
-      this.put(B.knee + q, a5, m3);
-      this.put(B.foot + q, g.foot, f);
+      const g = this.legs[i];
+      this.legBones(i, g.hip, g.knee, g.ankle, this.BP);
+      this.put(B.foot + i * 11, g.foot, g.footB);
       this.emitSki(i);
     }
     for (let i = 0; i < HEM_BONES; i++) {
       const h = HEM[i];
-      at(a1, this.pelvis, this.BP, h[0], h[1], h[2]);
+      at(a1, this.pelvis, this.BP, h[0], h[1] + this.hemLift[i], h[2]);
       scale(a2, this.hem[i], -1);
       set(a3, this.BP[0], this.BP[1], this.BP[2]);
       basisYX(m1, a2, a3);
@@ -1568,6 +1605,19 @@ export class PoseSolver {
       for (let k = 0; k < 9; k++) moved[k] = fadeRot[b * 9 + k] * (1 - t) + rot[b * 9 + k] * t;
       ortho(moved);
       for (let k = 0; k < 9; k++) rot[b * 9 + k] = moved[k];
+    }
+    if (!keepFeet) return;
+    /* the boots stand where the new pose has them: the legs reach from the hips of the blend into them */
+    for (let k = 0; k < 9; k++) moved[k] = rot[B.pelvis * 9 + k];
+    for (let i = 0; i < 2; i++) {
+      const o = O.hip[i], hip = this.k0, knee = this.k1, ankle = copy(this.k2, this.legs[i].ankle), j = (B.shank + i * 11) * 3;
+      at(hip, set(this.k3, pos[B.pelvis * 3], pos[B.pelvis * 3 + 1], pos[B.pelvis * 3 + 2]), moved, o[0], o[1], o[2]);
+      sub(this.k4, hip, ankle);
+      const d = len(this.k4);
+      if (d > REACH) mad(hip, ankle, this.k4, REACH / d);
+      sub(this.k3, set(this.k3, pos[j], pos[j + 1], pos[j + 2]), hip);
+      twoBone(hip, ankle, L_THIGH, L_SHANK, this.k3, knee, this.k4);
+      this.legBones(i, hip, knee, ankle, moved);
     }
   }
   private fadeTmp = mat();
@@ -1615,6 +1665,10 @@ export class PoseSolver {
   }
 }
 
+/** Sine of the angle by which the shaft of a boot lets the shank lean to the side in a fall. */
+const SHAFT = 0.34;
+/** Sine of the angle over the snow from which the strap pulls a pole down in a fall. */
+const STRAP = 0.35;
 /** Grip centre in the hand frame (X mirrored for the left hand). */
 export const GRIP = [-0.028, -0.004, -0.083] as const;
 /** Hem flap pivots at the waist (pelvis frame) and their rest directions. */

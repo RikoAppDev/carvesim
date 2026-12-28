@@ -25,6 +25,8 @@ export interface AvatarOptions {
   outfit: number;
   seed: number;
   race?: boolean;
+  /** Shin guards, worn over the race suit in slalom. */
+  guards?: boolean;
   /** Ski length before the first update, m. The length of the simulated ski is used afterwards. */
   length?: number;
 }
@@ -40,6 +42,7 @@ export class SkierAvatar {
   readonly solver: PoseSolver;
   readonly materials: AvatarMaterials;
   readonly race: boolean;
+  readonly guards: boolean;
   private readonly opts: AvatarOptions;
   private readonly skeleton = new SolvedSkeleton();
   private readonly skis: SkinnedMesh;
@@ -54,6 +57,7 @@ export class SkierAvatar {
   constructor(opts: AvatarOptions) {
     this.opts = opts;
     this.race = opts.race ?? false;
+    this.guards = this.race && (opts.guards ?? false);
     this.solver = new PoseSolver(opts.seed);
     if (this.race) this.solver.skiMass = 4.5;
     this.length = opts.length ?? (this.race ? 1.9 : 1.72);
@@ -64,7 +68,7 @@ export class SkierAvatar {
     const high = !this.race && outfitOf(opts.outfit).neckHigh;
     const cloth = this.race ? RACE_CLOTH : [...FREE_CLOTH, high ? 'neck_high' : 'neck_low'];
     this.add('cloth', partGeometry('cloth', cloth), m.cloth);
-    this.add('gear', partGeometry('gear', this.race ? [...GEAR, 'boot_l_top', 'boot_r_top'] : GEAR), m.gear);
+    this.add('gear', partGeometry('gear', this.race ? [...GEAR, 'boot_l_top', 'boot_r_top', ...(this.guards ? ['guard_l', 'guard_r'] : [])] : GEAR), m.gear);
     this.add('face', partGeometry('face'), m.face);
     this.add('lens', partGeometry('lens'), m.lens);
     if (m.bib) this.add('bib', partGeometry('bib'), m.bib);
@@ -90,6 +94,7 @@ export class SkierAvatar {
     if (Math.abs(l - this.length) > 0.02) this.resize(Math.round(l * 100) / 100);
     skinColumns(s, this.bind, this.skeleton.boneMatrices as Float32Array);
     this.skeleton.dirty = true;
+    if (!this.race) this.materials.bend.set(s.bend.side, s.bend.front);
     this.object.position.set(s.origin[0], s.origin[1], s.origin[2]);
     this.collectSnow(state, dt);
   }

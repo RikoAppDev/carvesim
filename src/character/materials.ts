@@ -1,4 +1,5 @@
-import { Color, DataTexture, FloatType, MeshPhysicalMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, type IUniform, type Material, type Texture } from 'three';
+import { Color, DataTexture, FloatType, MeshPhysicalMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, Vector2, type IUniform, type Material, type Texture } from 'three';
+import { DRAPE } from './drape';
 import { getModel } from './model';
 import { PALETTE, Z, fillPalette } from './outfits';
 
@@ -93,6 +94,19 @@ void kZones(vec2 uv, out vec4 col, out vec2 mat) {
 }
 `;
 
+/** Folds of the jacket on the side the trunk bends to: height in metres over the modelled surface. */
+const FOLDS = /* glsl */ `
+uniform vec2 uBend;
+float kFolds(vec3 p) {
+  float side = smoothstep(0.02, 0.15, p.x * sign(uBend.x)) * smoothstep(0.05, 0.30, abs(uBend.x));
+  float belly = (1.0 - smoothstep(-0.10, 0.02, p.z)) * smoothstep(0.25, 0.75, uBend.y) * 0.7;
+  float a = max(side, belly) * smoothstep(0.90, 0.97, p.y) * (1.0 - smoothstep(1.12, 1.24, p.y));
+  float w = p.y * 150.0 + 1.7 * sin(p.x * 17.0 + p.z * 9.0) + 1.1 * sin(p.z * 31.0 - p.x * 12.0);
+  float s = 0.5 + 0.5 * sin(w);
+  return a * (0.0065 * s * s + 0.004);
+}
+`;
+
 export type Surface = 'cloth' | 'gear' | 'ski' | 'face' | 'bib' | 'crowd' | 'crowdFar';
 
 const SKIN_VERTEX_CROWD = /* glsl */ `
@@ -118,6 +132,15 @@ mat4 kBones() {
 }
 `;
 
+const BONE_CROWD = /* glsl */ `
+mat4 kBone(int b) {
+  int x = b * 3, y = int(aRow);
+  vec4 r0 = texelFetch(tBones, ivec2(x, y), 0), r1 = texelFetch(tBones, ivec2(x + 1, y), 0), r2 = texelFetch(tBones, ivec2(x + 2, y), 0);
+  vec4 o = texelFetch(tBones, ivec2(textureSize(tBones, 0).x - 1, y), 0);
+  return mat4(vec4(r0.x, r1.x, r2.x, 0.0), vec4(r0.y, r1.y, r2.y, 0.0), vec4(r0.z, r1.z, r2.z, 0.0), vec4(r0.w + o.x, r1.w + o.y, r2.w + o.z, 1.0));
+}
+`;
+
 export function crowdVertex(shader: { vertexShader: string }, influences: number, varyings: boolean): void {
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>\n#define INFLUENCES ${influences}\n${SKIN_VERTEX_CROWD}`)
@@ -139,6 +162,22 @@ function dress(material: Material, kind: Surface, u: Record<string, IUniform>): 
       .replace('#include <common>', '#include <common>\nattribute vec4 aAux;\nflat varying float vZone;\nvarying float vAo;\nvarying vec3 vBind;\nvarying vec3 vBindN;')
       .replace('#include <uv_vertex>', `#include <uv_vertex>\nvZone = aAux.x;\nvAo = aAux.y / 255.0;\nvBind = position;\nvBindN = normal;${
         crowd ? '\nvOutfit = texelFetch(tBones, ivec2(textureSize(tBones, 0).x - 1, int(aRow)), 0).w;' : ''}`);
+    if (kind === 'crowd') {
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', `${BONE_CROWD}${DRAPE}\nvoid main() {`)
+        .replace('#include <morphnormal_vertex>', 'if (aAux.z > 0.0) kDrape((kSk * vec4(position, 1.0)).xyz, objectNormal);')
+        .replace('#include <morphtarget_vertex>', 'transformed += kPush;');
+    } else if (kind === 'cloth') {
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', `mat4 kBone(int b) { return getBoneMatrix(float(b)); }\n${DRAPE}${FOLDS}\nvoid main() {\nvec3 kAt = position;`)
+        .replace('#include <skinnormal_vertex>', `#include <skinnormal_vertex>
+          vTrunk = (aAux.z > 0.0 || aAux.w < 255.0) && position.y > 0.88 ? 1.0 : 0.0;
+          if (vTrunk > 0.0) kAt += normal * kFolds(position);
+          if (aAux.z > 0.0) kDrape((skinMatrix * vec4(position, 1.0)).xyz, objectNormal);`)
+        .replace('#include <begin_vertex>', 'vec3 transformed = kAt;')
+        .replace('#include <skinning_vertex>', '#include <skinning_vertex>\ntransformed += kPush;')
+        .replace('varying vec3 vBindN;', 'varying vec3 vBindN;\nvarying float vTrunk;');
+    }
     let colour = '';
     if (atlas) colour = 'if (vZone > 254.0) kZones(vNormalMapUv, kCol, kMt); else { kCol = kPal(int(vZone)); kMt = kMat(int(vZone)); }';
     else if (kind === 'face' || kind === 'bib') colour = 'kCol = vec4(diffuseColor.rgb, roughness); kMt = vec2(0.0);';
@@ -146,19 +185,25 @@ function dress(material: Material, kind: Surface, u: Record<string, IUniform>): 
     else colour = 'kCol = kPal(int(vZone)); kMt = kMat(int(vZone));';
     const detail = atlas
       ? /* glsl */ `
-        vec3 kN = vZone > 254.0 ? texture2D(normalMap, vNormalMapUv).xyz : vec3(0.5, 0.5, vAo);
-        float kAo = kN.z;
+        vec3 kN = vZone > 254.0 ? texture2D(normalMap, vNormalMapUv).xyz : vec3(0.5, 0.5, 1.0);
+        float kAo = kN.z * vAo;
         vec3 kT = vec3(kN.xy * 2.0 - 1.0, 0.0);
         ${kind === 'cloth' ? `vec3 kW = texture2D(tWeave, vNormalMapUv * 150.0).xyz;
         float kPlain = 1.0 - smoothstep(0.86, 0.90, kCol.a);
         kT.xy += (kW.xy * 2.0 - 1.0) * mix(0.10, 0.34, kPlain);` : ''}
         kT.z = sqrt(max(0.02, 1.0 - dot(kT.xy, kT.xy)));
-        normal = normalize(tbn * kT);`
+        normal = normalize(tbn * kT);
+        ${kind === 'cloth' ? `if (vTrunk > 0.5) {
+          float kH = kFolds(vBind);
+          vec3 kX = dFdx(vViewPosition), kY = dFdy(vViewPosition), k1 = cross(normal, kY), k2 = cross(kX, normal);
+          float kD = dot(kX, k1);
+          normal = normalize(abs(kD) * normal + sign(kD) * (dFdx(kH) * k1 + dFdy(kH) * k2) * -1.0);
+        }` : ''}`
       : 'float kAo = vAo;';
     const snowUp = kind === 'cloth' ? '0.0' : 'smoothstep(0.35, 0.9, vBindN.y)';
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAG_COMMON}\n${crowd ? PALETTE_TEXTURE : PALETTE_UNIFORM}\n${atlas ? ZONE_FETCH : ''}\n${
-        kind === 'cloth' ? 'uniform sampler2D tWeave;' : ''}`)
+        kind === 'cloth' ? `uniform sampler2D tWeave;\nvarying float vTrunk;\n${FOLDS}` : ''}`)
       .replace('#include <color_fragment>', /* glsl */ `
         vec4 kCol; vec2 kMt;
         ${colour}
@@ -221,6 +266,8 @@ export interface AvatarMaterials {
   lens: MeshPhysicalMaterial;
   bib: MeshPhysicalMaterial | null;
   snow: IUniform<number>;
+  /** Bend of the trunk to the right and forward; folds the jacket. */
+  bend: Vector2;
 }
 
 export function avatarMaterials(outfit: number, race: boolean, sole: number, skiMap: Texture, bibMap: Texture | null): AvatarMaterials {
@@ -229,8 +276,9 @@ export function avatarMaterials(outfit: number, race: boolean, sole: number, ski
   fillPalette(outfit, race, pal, mat);
   const snow: IUniform<number> = { value: 0.35 };
   const u: Record<string, IUniform> = { uPal: { value: pal }, uMat: { value: mat }, uSnow: snow, uSole: { value: sole } };
+  const bend = new Vector2();
   const cloth = new MeshPhysicalMaterial({ normalMap: m.normal, sheen: race ? 0.25 : 0.55, sheenRoughness: 0.45, sheenColor: new Color(0.16, 0.165, 0.18) });
-  dress(cloth, 'cloth', { ...u, tZones: { value: m.zones }, tWeave: { value: m.weave } });
+  dress(cloth, 'cloth', { ...u, tZones: { value: m.zones }, tWeave: { value: m.weave }, uBend: { value: bend } });
   const gear = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatRoughness: 0.12 });
   dress(gear, 'gear', u);
   const ski = new MeshPhysicalMaterial({ map: skiMap, clearcoat: 1, clearcoatRoughness: 0.08 });
@@ -248,7 +296,7 @@ export function avatarMaterials(outfit: number, race: boolean, sole: number, ski
     bib = new MeshPhysicalMaterial({ map: bibMap, roughness: 0.66, sheen: 0.3, sheenRoughness: 0.5, sheenColor: new Color(0.12, 0.12, 0.12) });
     dress(bib, 'bib', u);
   }
-  return { cloth, gear, ski, face, lens, bib, snow };
+  return { cloth, gear, ski, face, lens, bib, snow, bend };
 }
 
 /** Palettes of all crowd outfits: two rows (colour + roughness, metalness + coat) per outfit. */
