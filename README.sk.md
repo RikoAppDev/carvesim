@@ -21,7 +21,7 @@ Na Macu stačí po `pnpm install` dvakrát kliknúť na `Hraj.command`. Okno ter
 | Režim | Obsah |
 |---|---|
 | Voľná jazda | celé stredisko, lanovky a vleky, voľný terén, ostatní lyžiari |
-| Preteky | zjazd s najviac piatimi súpermi, obrovský slalom a slalom proti času, medzičasy |
+| Preteky | zjazd, obrovský slalom a slalom proti najviac piatim súperom alebo proti času, medzičasy |
 | Lyžiarska škola | osem lekcií od postoja po skok, živé rady k technike |
 
 Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses), St. Moritz (Corviglia).

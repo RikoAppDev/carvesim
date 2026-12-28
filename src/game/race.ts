@@ -105,6 +105,12 @@ export class Race {
     this.view.racers = this.runners.length;
   }
 
+  /** Takes somebody out of the race who was hindered on the course. */
+  retire(state: SkierState): void {
+    const r = this.runners.find((q) => q.state === state);
+    if (r && r.time === null) r.out = true;
+  }
+
   get started(): boolean {
     return this.phase !== 'countdown';
   }
@@ -233,6 +239,7 @@ export class Race {
 
   /** Whether `r` is faster than `p` up to where both have come. */
   private faster(r: Runner, p: Runner): boolean {
+    if (r.out) return false;
     if (p.time !== null) return r.time !== null && r.time < p.time;
     const s = Math.min(r.s, p.s);
     return this.timeAt(r, s) < this.timeAt(p, s);
@@ -263,7 +270,7 @@ export class Race {
     const rows = this.runners.map((r) => ({
       rank: 0,
       name: r.name,
-      time: r.missed > 0 && r.player ? null : (r.time ?? (r.s > 30 ? ((this.time - r.start) * this.path.length) / r.s : null)),
+      time: r.out || (r.missed > 0 && r.player) ? null : (r.time ?? (r.s > 30 ? ((this.time - r.start) * this.path.length) / r.s : null)),
       gap: 0,
       topSpeed: r.topSpeed,
       player: r.player,

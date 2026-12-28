@@ -1,4 +1,5 @@
 import {
+  POLE_RELEASE,
   RAGDOLL_POINTS,
   SEG_STRIDE,
   type BodyShape,
@@ -29,6 +30,13 @@ import { leanLimit, register, skidFor, steerAccel, steered } from './technique';
  * Control frame: n surface normal, f mean ski direction, r = f x n to the right.
  * X, Y, H: position of the body over the middle of the boots along r, f, n.
  */
+
+/** Velocity of the feet, m/s, and the rates at which skis and trunk turn and the body rolls over the feet, rad/s; what a `SkierState` does not say. */
+export interface Flow extends V3 {
+  turn: number;
+  trunk: number;
+  roll: number;
+}
 
 const FULL_DT = 1 / 600;
 const LITE_DT = 1 / 240;
@@ -409,6 +417,91 @@ export class SkierSim {
     const shift = [x - s.com.x, y - s.com.y, z - s.com.z];
     for (let i = 0; i < p.points.length; i++) p.points[i] += shift[i % 3];
     if (p.skis) for (let i = 0; i < 6; i++) p.skis[Math.floor(i / 3) * 12 + (i % 3)] += shift[i % 3];
+  }
+
+  /**
+   * Takes over a skier who was moved from outside: goes on from the state as it stands, in the same stance and turn.
+   * `flow` is the motion of the feet, which the state does not contain.
+   */
+  resume(flow: Flow): void {
+    const S = this.state, [a, b] = S.skis, { time, heading, speed, lean, counter, curvature, tuck, foreAft } = S;
+    const from = [a, b].map((k) => ({ ...k.pos, fx: k.fwd.x, fy: k.fwd.y, fz: k.fwd.z, edge: k.edge, load: k.load, flex: k.flex, slip: k.slip }));
+    const c = { ...S.com }, v = { ...S.vel }, stroke = S.stroke, press = S.g, skid = S.skid;
+    this.reset((from[0].x + from[1].x) / 2, (from[0].z + from[1].z) / 2, heading, speed);
+    S.time = time;
+    if (speed < STAND) return;
+    const { bodyMass } = this.params, { mf, total, T } = this;
+    let bx = total * c.x, by = total * c.y, bz = total * c.z, wx = total * v.x, wy = total * v.y, wz = total * v.z;
+    for (let i = 0; i < 2; i++) {
+      const f = this.feet[i], o = from[i], side = i === 0 ? -0.5 : 0.5, w = flow.turn * side * this.params.stance;
+      f.x = f.ox = o.x;
+      f.y = f.oy = o.y;
+      f.z = f.oz = o.z;
+      f.fx = o.fx;
+      f.fy = o.fy;
+      f.fz = o.fz;
+      this.sense(f, i);
+      this.terrain.snow(f.x, f.z, f.snow);
+      f.rx = f.fy * f.nz - f.fz * f.ny;
+      f.ry = f.fz * f.nx - f.fx * f.nz;
+      f.rz = f.fx * f.ny - f.fy * f.nx;
+      f.vx = flow.x - w * f.fx;
+      f.vy = flow.y - w * f.fy;
+      f.vz = flow.z - w * f.fz;
+      f.om = flow.turn;
+      f.edge = f.cmd = o.edge;
+      f.edgeV = f.cmdV = flow.roll;
+      f.N = o.load;
+      const k = f.contact, deep = Math.max(0.002, k.prof.half * Math.abs(Math.sin(o.edge)) - (f.y - f.hs) * f.ny);
+      k.normal = o.load;
+      k.f1 = k.r1 = o.flex;
+      k.slipMean = Math.abs(o.slip);
+      k.depth.fill(deep);
+      k.groove.fill(deep);
+      k.load.fill(o.load / k.n);
+      bx -= mf * f.x;
+      by -= mf * f.y;
+      bz -= mf * f.z;
+      wx -= mf * f.vx;
+      wy -= mf * f.vy;
+      wz -= mf * f.vz;
+    }
+    const [L, R] = this.feet;
+    this.px = this.ox = bx / bodyMass;
+    this.py = this.oy = by / bodyMass;
+    this.pz = this.oz = bz / bodyMass;
+    this.vx = wx / bodyMass;
+    this.vy = wy / bodyMass;
+    this.vz = wz / bodyMass;
+    for (const f of this.feet) f.legLen = Math.hypot(this.px - f.x, this.py - f.y, this.pz - f.z);
+    const len = Math.hypot(this.px - (L.x + R.x) / 2, this.py - (L.y + R.y) / 2, this.pz - (L.z + R.z) / 2);
+    const side = curvature * speed * speed;
+    T.lean = this.lr = lean;
+    this.lrd = flow.roll;
+    T.y = foreAft * (total / bodyMass);
+    T.share = this.shareLp = R.N / Math.max(1, L.N + R.N);
+    T.leg = press * bodyMass * G;
+    T.aF = this.aFeet = side;
+    this.loadLp = press;
+    this.stand = len * Math.cos(lean);
+    this.lenRef = clamp(len, LEG.tuck, LEG.rest);
+    this.lenLp = clamp(len, 0.7, 1.1);
+    this.twist = -counter;
+    this.bodyOm = flow.trunk;
+    this.tuck = tuck;
+    this.curv = curvature;
+    this.skidLp = skid;
+    this.fvx = flow.x;
+    this.fvy = flow.y;
+    this.fvz = flow.z;
+    this.steer = clamp(side / steerAccel(speed, G * L.ny, this.params), -1, 1);
+    this.heldSide = Math.sign(this.steer);
+    /* Skis that slip point into the turn; from there the skier takes them back. */
+    this.bRef = Math.atan2(flow.x * L.rx + flow.y * L.ry + flow.z * L.rz, Math.max(1, flow.x * L.fx + flow.y * L.fy + flow.z * L.fz));
+    if (stroke >= 0 && stroke < POLE_RELEASE) this.stroke.phase = stroke;
+    this.write(1);
+    /* What is shown lies up to one step behind; without this one the skier would stand still for that long. */
+    this.acc = this.dt;
   }
 
   /** `hit` describes the contact with an obstacle or a person, if it is known. */

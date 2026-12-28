@@ -11,7 +11,7 @@ Look: realistic alpine winter. Never stylised, cartoon or low-poly toy-like.
 |---|---|---|
 | `src/core` | shared types and small maths | nothing |
 | `src/world` | terrain sampling, decoding, synthetic test slope | core |
-| `src/physics` | skier, ski and snow mechanics, ragdoll, AI pilot | core, world (no Three.js, no DOM) |
+| `src/physics` | skier, ski and snow mechanics, ragdoll, AI pilot, solved runs between gates | core, world (no Three.js, no DOM) |
 | `src/render` | renderer, terrain, snow, sky, trees, trails, particles, post | core, world, three |
 | `src/character` | skier mesh, rig, crowd; pose solver with its movements: `poling`, `posture` (standing, steps, queue), `support` (hands on standing poles), `walking`, `riding` | core, three |
 | `src/lifts`, `src/props` | lifts, stations, buildings, gates, nets, signs | core, world, three |
@@ -136,6 +136,21 @@ While the skier is slow, branches between him and the camera thin out (`WorldRen
 ## Ragdoll points
 
 0 head, 1 neck, 2 pelvis, 3 L shoulder, 4 L elbow, 5 L hand, 6 R shoulder, 7 R elbow, 8 R hand, 9 L hip, 10 L knee, 11 L ankle, 12 R hip, 13 R knee, 14 R ankle.
+
+## Opponents in slalom and giant slalom
+
+In the downhill the opponents are simulated skiers with a `Pilot`. Between gates they ski a run that was solved before the start:
+
+| file | purpose |
+|---|---|
+| `src/physics/gateline.ts` | `GateMap`: way of the feet round the turning poles, least squares with continuous curvature on the real snow |
+| `src/physics/gaterun.ts` | `GateRun`: speed from gravity, air, friction, pushes and drifts within the measured grip (`HOLD`, `ROLL`); centre of mass as a balanced inverted pendulum; `write(state, t)` fills the whole `SkierState` |
+| `src/game/gatefield.ts` | five racers of different skill, line and limits; a faster one holds back behind the one ahead |
+| `src/game/opponents.ts` | `GateOpponents`: refines one run per frame during the countdown, moves the racers, and hands them over |
+
+As soon as somebody touches a racer or is about to be in the way, `SkierSim.resume(run.flow)` goes on from the same position, speed, edges and posture. The racer is an ordinary skier of `Traffic` from then on, is out of the race (`Race.retire`) and skis down beside the gates.
+
+`node tools/physics/run.mjs gates SL seed=2` measures the runs against snow, grip, balance and legs, `grip` measures what the skis hold. After a change of the ski model run `grip` and correct `HOLD` and `ROLL`.
 
 ## Falls
 

@@ -13,8 +13,8 @@ export const CLOSE = 1.5;
 export const FAST = 20 / 3.6;
 /** Time that skiers look ahead, s, and its division. */
 const AHEAD = 3.2;
-const STEPS = 8;
-const STRIDE = AHEAD / STEPS;
+export const STEPS = 8;
+export const STRIDE = AHEAD / STEPS;
 
 const SKILL: Record<Difficulty, [number, number]> = {
   novice: [0.1, 0.45],
@@ -91,6 +91,12 @@ export class Agent {
     else if (up && this.under > 8) this.falls = 0;
     this.upright = up;
   }
+}
+
+export interface Guest {
+  state: SkierState;
+  /** Places in the next `STEPS` steps of `STRIDE` seconds, x and z relative to the present one. */
+  way: Float32Array;
 }
 
 export interface TrafficEvents {
@@ -203,6 +209,22 @@ export class Traffic {
     }
     return best;
   }
+
+  /** Somebody whom something else moves until they are admitted. */
+  enlist(sim: SkierSim): Agent {
+    return new Agent(sim, this.site);
+  }
+
+  /** From now on this skier belongs to the others and stays for good. */
+  admit(a: Agent): void {
+    a.kept = true;
+    a.next = Infinity;
+    this.agents.push(a);
+    this.states.push(a.state);
+  }
+
+  /** Skiers whom something else moves, for the others to look out for; whoever moves them fills in their way. */
+  readonly guests: Guest[] = [];
 
   /** An accident is over for somebody: they ski on, or they start again elsewhere once nobody is near. */
   dismiss(a: Agent, on: boolean): void {
@@ -512,6 +534,7 @@ export class Traffic {
     this.trace(player, this.theirs, player.curvature, 0);
     add(player, this.theirs);
     for (const b of this.agents) if (b !== a) add(b.state, b.way);
+    for (const g of this.guests) add(g.state, g.way);
 
     a.crowd = others.length;
     const most = steerAccel(v, G, techniqueOf(s)) / (v * v);

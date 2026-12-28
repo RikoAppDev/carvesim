@@ -23,7 +23,7 @@ For development use `pnpm dev`. On a Mac you can double-click `Hraj.command` aft
 | Mode | Content |
 |---|---|
 | Free skiing | a whole resort with working lifts, open terrain and other skiers |
-| Races | downhill against up to five computer opponents, giant slalom and slalom against the clock, split times |
+| Races | downhill, giant slalom and slalom against up to five computer opponents or against the clock, split times |
 | Ski school | eight lessons from the basic stance to a jump, with live advice on technique |
 
 Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Rosses), St. Moritz (Corviglia).

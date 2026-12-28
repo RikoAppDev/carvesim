@@ -43,7 +43,7 @@ const T = {
   spawn_school: ['cvičná lúka', 'beginner area'],
   opponents: ['Súperi', 'Opponents'],
   race_skis: ['pretekárske lyže', 'race skis'],
-  opponents_help: ['V zjazde štartujú tesne pred tebou, jeden po druhom. Slalom a obrovský slalom ideš sám proti času.', 'In the downhill they start just before you, one after the other. Slalom and giant slalom are skied alone against the clock.'],
+  opponents_help: ['Štartujú tesne pred tebou, jeden po druhom. Komu v slalome alebo obrovskom slalome zastaneš v ceste, ten sa ti vyhne a z pretekov vypadne.', 'They start just before you, one after the other. In slalom and giant slalom, whoever finds you in the way goes round you and is out of the race.'],
   opponents_none: ['sám proti času', 'against the clock'],
   length: ['dĺžka', 'length'],
   drop: ['prevýšenie', 'drop'],

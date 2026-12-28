@@ -33,6 +33,7 @@ import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
 import { Impacts } from './impacts';
 import { Obstacles } from './obstacles';
+import { GateOpponents } from './opponents';
 import { OnFoot } from './onfoot';
 import { Patrol } from './patrol';
 import { Race, startOf } from './race';
@@ -120,7 +121,9 @@ export class Game {
   private me: Contact | null = null;
   private readonly impacts: Impacts;
   private patrol: Patrol | null = null;
-  private rivals: { sim: SkierSim; contact: Contact; pilot: Pilot; input: ReturnType<typeof neutralInput>; avatar: SkierAvatar; down: number; start: number }[] = [];
+  /** Without a pilot they belong to the field of a slalom or giant slalom. */
+  private rivals: { sim: SkierSim; contact: Contact; pilot: Pilot | null; input: ReturnType<typeof neutralInput>; avatar: SkierAvatar; down: number; start: number }[] = [];
+  private field: GateOpponents | null = null;
   private course: CourseSetup | null = null;
   private ride: LiftRide | null = null;
   /** Lift whose queue the player has just left; he joins it again only after he has moved away. */
@@ -336,6 +339,7 @@ export class Game {
       r.avatar.dispose();
     }
     this.rivals = [];
+    this.field = null;
     if (this.world) {
       this.world.props.showCourse(null);
       this.world.props.reset();
@@ -411,9 +415,12 @@ export class Game {
       ({ x, z, heading } = this.course.start);
       this.race = new Race(this.course, (e, d) => this.raceEvent(e, d), `skier.best.${meta.id}.${course.id}`);
       this.race.add(this.ui.t('you'), this.sim.state, true);
-      // Slalom and giant slalom are skied alone against the clock.
-      const field = course.discipline === 'DH' || course.discipline === 'SG' ? Math.min(req.opponents, RACERS.length) : 0;
-      for (let i = 0; i < field; i++) this.addRival(i, field, x, z, heading);
+      const field = Math.min(req.opponents, RACERS.length);
+      if (course.discipline === 'DH' || course.discipline === 'SG') for (let i = 0; i < field; i++) this.addRival(i, field, x, z, heading);
+      else if (field > 0) {
+        this.field = new GateOpponents(this.course, meta, w.ground, w.obstacles, w.props.markers, field, Math.floor(Math.random() * 1e4), (s) => this.race?.retire(s));
+        this.field.list.forEach((o, i) => this.enter(i, o.sim, o.agent.contact, null, o.start));
+      }
     } else {
       if (req.mode === 'school') {
         const lesson = LESSONS[req.lesson] ?? LESSONS[0];
@@ -592,15 +599,19 @@ export class Game {
     const side = (i % 2 === 0 ? 1 : -1) * (2.2 + 1.8 * Math.floor(i / 2));
     sim.reset(x + Math.cos(heading) * side, z + Math.sin(heading) * side, heading);
     const pilot = new Pilot(c.raceLine, { skill: 0.96 - i * 0.055, style: 'race', width: 3, seed: 100 + i, lane: finishLane(i) });
-    const avatar = new SkierAvatar({ outfit: i + 1, seed: i + 7, race: true });
+    this.enter(i, sim, new Contact(sim, w.site), pilot, startOf(i, field));
+  }
+
+  /** Gives an opponent a figure and a place in the race. */
+  private enter(i: number, sim: SkierSim, contact: Contact, pilot: Pilot | null, start: number): void {
+    const avatar = new SkierAvatar({ outfit: i + 1, seed: i + 7, race: true, guards: this.avatar?.guards });
     avatar.object.traverse(this.patch);
     castShadows(avatar.object);
     this.renderer.scene.add(avatar.object);
     sim.seen = avatar.solver.shape;
     const input = neutralInput();
     input.assist = 0.9;
-    const start = startOf(i, field);
-    this.rivals.push({ sim, contact: new Contact(sim, w.site), pilot, input, avatar, down: 0, start });
+    this.rivals.push({ sim, contact, pilot, input, avatar, down: 0, start });
     this.race!.add(RACERS[i], sim.state, false, start);
   }
 
@@ -737,11 +748,13 @@ export class Game {
       }
     }
 
+    if (this.race) this.field?.update(dt, this.race.clock, me);
     for (const r of this.rivals) {
-      if (!this.race || this.race.clock < r.start) continue;
-      r.pilot.around(r.sim.state, s);
-      for (const q of this.rivals) if (q !== r) r.pilot.around(r.sim.state, q.sim.state);
-      r.pilot.drive(r.sim.state, w.ground, r.input);
+      const { pilot } = r;
+      if (!pilot || !this.race || this.race.clock < r.start) continue;
+      pilot.around(r.sim.state, s);
+      for (const q of this.rivals) if (q !== r) pilot.around(r.sim.state, q.sim.state);
+      pilot.drive(r.sim.state, w.ground, r.input);
       r.input.assist = 0.9;
       stopBehind(this.race.setup.finish, r.sim.state, r.input, this.rivals.indexOf(r));
       keepRoom(r.sim.state, s, r.input, true);
@@ -755,7 +768,7 @@ export class Game {
         r.contact.reset();
       }
     }
-    if (this.rivals.length && this.race!.clock >= this.rivals[0].start)
+    if (!this.field && this.rivals.length && this.race!.clock >= this.rivals[0].start)
       for (let i = 0; i < this.rivals.length; i++) {
         encounter(me, this.rivals[i].contact, dt);
         for (let j = i + 1; j < this.rivals.length; j++) encounter(this.rivals[i].contact, this.rivals[j].contact, dt);
@@ -843,7 +856,7 @@ export class Game {
           this.poleHit.set(k, this.time);
           this.world!.props.hitGate(g.index, Math.min(1, s.speed / 20));
           /* About half a kilogram of the pole is brought to the speed of the shin or the arm. */
-          if (s.mode === 'ski') b.shove(-s.vel.x * 0.5, -s.vel.z * 0.5, 0.4 * s.speed);
+          if (s.mode === 'ski' && !b.fixed) b.shove(-s.vel.x * 0.5, -s.vel.z * 0.5, 0.4 * s.speed);
           if (player) this.audio.play('gate');
         }
       }
