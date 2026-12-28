@@ -106,6 +106,7 @@ export class Hud {
   private readonly skip: Shown;
   private readonly skipText = new Cell();
   private lastSkip: 'queue' | 'ride' | null = null;
+  private readonly skipKey = new Cell();
   private readonly liftFill: HTMLElement;
   private readonly summary: Shown;
   private readonly lesson: Shown;
@@ -201,7 +202,7 @@ export class Hud {
     this.coach = new Shown(h('div', { class: 'hud-coach', role: 'status' }, ico('check', 'ico tone-good'), ico('up', 'ico tone-fix'), h('span', { class: 'cased' }, this.coachText.node)));
     this.liftCar = h('i', { class: 'ride-car' }, h('i'));
     this.liftFill = h('i', { class: 'ride-fill' });
-    this.skip = new Shown(h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, h('kbd', null, 'E'), h('span', null, this.skipText.node)));
+    this.skip = new Shown(h('button', { type: 'button', class: 'plate', tabindex: '-1', onclick: onSkipLift }, h('kbd', null, this.skipKey.node), h('span', null, this.skipText.node)));
     this.lift = new Shown(
       h(
         'div',
@@ -293,6 +294,7 @@ export class Hud {
       if (d.prompt) this.prompt.el.replaceChildren(...promptParts(d.prompt));
     }
     this.prompt.set(d.prompt !== null);
+    this.skipKey.set(d.pad ? 'X' : 'E');
     if (this.lastSkip !== (d.lift?.skip ?? null)) {
       this.lastSkip = d.lift?.skip ?? null;
       if (this.lastSkip) this.skipText.set(translate(this.lastSkip === 'queue' ? 'skip_queue' : 'skip_lift', t));

@@ -7,12 +7,15 @@ export class Nav {
   private held = 0;
   private repeatAt = 0;
   private last = 0;
+  private then = 0;
 
   constructor(
     /** The open screen, or null while skiing. */
     private readonly scope: () => HTMLElement | null,
     private readonly onBack: () => void,
     private readonly onPadUse: () => void,
+    /** View or Menu button pressed while a screen is open. */
+    private readonly onPadMenu: (button: 'view' | 'menu') => void = () => {},
   ) {
     addEventListener('keydown', this.onKey);
   }
@@ -49,7 +52,12 @@ export class Nav {
     const s = this.scope();
     if (!s) return;
     this.raf = requestAnimationFrame(this.poll);
+    const dt = Math.min(0.05, Math.max(0, (now - this.then) / 1000));
+    this.then = now;
     let bits = 0;
+    let ax = 0;
+    let ay = 0;
+    let zoom = 0;
     for (const p of navigator.getGamepads?.() ?? []) {
       if (!p || !p.connected) continue;
       const b = (i: number): boolean => p.buttons[i]?.pressed ?? false;
@@ -61,7 +69,14 @@ export class Nav {
       if (b(15) || x > 0.6) bits |= 8;
       if (b(0)) bits |= 16;
       if (b(1)) bits |= 32;
+      if (b(8)) bits |= 64;
+      if (b(9)) bits |= 128;
+      if (p.mapping !== 'standard') continue;
+      if (Math.abs(p.axes[2] ?? 0) > 0.2) ax = p.axes[2];
+      if (Math.abs(p.axes[3] ?? 0) > 0.2) ay = p.axes[3];
+      zoom += (p.buttons[7]?.value ?? 0) - (p.buttons[6]?.value ?? 0);
     }
+    if (ax || ay || zoom) this.analog(s, ax, ay, zoom, dt);
     const fresh = bits & ~this.last;
     const dirs = bits & 15;
     if (fresh) this.onPadUse();
@@ -80,7 +95,28 @@ export class Nav {
     this.last = bits;
     if (fresh & 16 && document.activeElement instanceof HTMLElement && s.contains(document.activeElement)) document.activeElement.click();
     else if (fresh & 32) this.onBack();
+    else if (fresh & 192) this.onPadMenu(fresh & 64 ? 'view' : 'menu');
   };
+
+  /** Right stick and triggers: they move a map if the screen has one, otherwise the stick scrolls. */
+  private analog(scope: HTMLElement, x: number, y: number, zoom: number, dt: number): void {
+    const map = scope.querySelector('.map');
+    if (map) {
+      map.dispatchEvent(new CustomEvent('pad', { detail: { x, y, zoom, dt } }));
+      return;
+    }
+    if (!y) return;
+    let box: HTMLElement | null = null;
+    let hidden = 1;
+    for (const el of scope.querySelectorAll<HTMLElement>('*')) {
+      const more = el.scrollHeight - el.clientHeight;
+      if (more > hidden && /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+        hidden = more;
+        box = el;
+      }
+    }
+    if (box) box.scrollTop += Math.sign(y) * Math.max(1, Math.abs(y) * 900 * dt);
+  }
 
   private move(scope: HTMLElement, dir: string): void {
     const now = document.activeElement;

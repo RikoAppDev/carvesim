@@ -1,6 +1,7 @@
 import { SEG_STRIDE, type Environment, type SkierState } from '../core/types';
+import { SkierEvents, type Cue } from './events';
 
-export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'branches' | 'marker' | 'net' | 'shout';
+export type Sound = 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step' | 'bump' | 'wood' | 'person' | 'branches' | 'marker' | 'net' | 'shout';
 
 /** Ridge spacing of groomed corduroy, metres. An edge crossing it hums at speed / spacing. */
 const CORDUROY = 0.065;
@@ -10,11 +11,27 @@ interface Band {
   gain: GainNode;
 }
 
+/** Highest sample that leaves the engine: just under -1 dBFS. Below `KNEE` the signal is not touched. */
+const CEILING = 0.89;
+const KNEE = 0.7;
+/** Seconds over which the sound goes away and comes back: short, and long enough not to click. */
+const FADE = 0.04;
+/** Metres within which other people are heard. */
+const CROWD_NEAR = 18;
+
+const vary = (x: number, by: number) => x * (1 + by * (2 * Math.random() - 1));
+
 /** Everything is synthesised from noise and oscillators driven by the physics state; no samples. */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
+  /** Sounds of the run; silent while it is paused. */
+  private world!: GainNode;
+  /** Everything; silent while the page is hidden. */
+  private out!: GainNode;
   private volume = 0.8;
+  private wanted = false;
+  private hushed = false;
   private wind!: Band;
   private gust!: Band;
   private glide!: Band;
@@ -24,20 +41,65 @@ export class AudioEngine {
   private chatter!: { osc: OscillatorNode; depth: GainNode };
   private pan!: StereoPannerNode;
   private lift!: { osc: OscillatorNode; gain: GainNode };
+  private slide!: Band;
+  private murmur!: Band;
+  private babble!: Band;
+  private others!: Band;
   private noise!: AudioBuffer;
   private acc = 0;
-  private wasAir = false;
-  private airV = 0;
-  private lastPlant: [number, number] = [0, 0];
   private t = 0;
+  private chat = 0;
+  private readonly events = new SkierEvents();
 
-  async resume(): Promise<void> {
+  constructor() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => this.visibility(document.hidden));
+    /* A browser starts sound only after a click or a key; a gamepad does not count, so the next one of those is taken. */
+    const unlock = () => {
+      if (this.wanted && this.ctx?.state === 'suspended' && !document.hidden) void this.ctx.resume();
+    };
+    addEventListener('pointerdown', unlock, true);
+    addEventListener('keydown', unlock, true);
+  }
+
+  /** The browser still holds the sound back. */
+  get locked(): boolean {
+    return this.wanted && this.ctx?.state === 'suspended' && !document.hidden;
+  }
+
+  /** Starts the engine without bringing back the sounds of a paused run: for the menus. */
+  async unlock(): Promise<void> {
     if (!this.ctx) this.build();
+    this.wanted = true;
     if (this.ctx!.state !== 'running') await this.ctx!.resume();
   }
 
+  /** The run goes on. */
+  resume(): Promise<void> {
+    this.hushed = false;
+    if (this.ctx) this.ramp(this.world, 1);
+    return this.unlock();
+  }
+
+  /** The run stands still: its sounds go away, the menus can still click. */
   suspend(): void {
-    void this.ctx?.suspend();
+    this.hushed = true;
+    if (this.ctx) this.ramp(this.world, 0);
+  }
+
+  private ramp(node: GainNode, to: number): void {
+    const t = this.ctx!.currentTime;
+    node.gain.cancelScheduledValues(t);
+    node.gain.setValueAtTime(node.gain.value, t);
+    node.gain.linearRampToValueAtTime(to, t + FADE);
+  }
+
+  private visibility(hidden: boolean): void {
+    const c = this.ctx;
+    if (!c) return;
+    if (!hidden && this.wanted) void c.resume();
+    this.ramp(this.out, hidden ? 0 : 1);
+    if (hidden) setTimeout(() => document.hidden && void c.suspend(), FADE * 2000);
   }
 
   setVolume(v: number): void {
@@ -55,7 +117,22 @@ export class AudioEngine {
     limiter.release.value = 0.16;
     this.master = c.createGain();
     this.master.gain.value = this.volume * this.volume;
-    this.master.connect(limiter).connect(c.destination);
+    /* The compressor lets short peaks through; the curve after it does not. */
+    const half = c.createGain();
+    half.gain.value = 0.5;
+    const clip = c.createWaveShaper();
+    const curve = new Float32Array(2049);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / 1024 - 1) * 2;
+      const a = Math.abs(x);
+      curve[i] = Math.sign(x) * (a < KNEE ? a : KNEE + (CEILING - KNEE) * Math.tanh((a - KNEE) / (CEILING - KNEE)));
+    }
+    clip.curve = curve;
+    this.out = c.createGain();
+    this.master.connect(limiter).connect(half).connect(clip).connect(this.out).connect(c.destination);
+    this.world = c.createGain();
+    this.world.gain.value = this.hushed ? 0 : 1;
+    this.world.connect(this.master);
 
     const n = c.sampleRate * 4;
     this.noise = c.createBuffer(2, n, c.sampleRate);
@@ -66,12 +143,17 @@ export class AudioEngine {
 
     const snow = c.createGain();
     this.pan = c.createStereoPanner();
-    snow.connect(this.pan).connect(this.master);
+    snow.connect(this.pan).connect(this.world);
     const trem = c.createGain();
     trem.connect(snow);
 
-    this.wind = this.band('bandpass', 300, 0.55, this.master, 0.83);
-    this.gust = this.band('bandpass', 900, 1.6, this.master, 1.13);
+    this.wind = this.band('bandpass', 300, 0.55, this.world, 0.83);
+    this.gust = this.band('bandpass', 900, 1.6, this.world, 1.13);
+    /* A body sliding on the snow, the voices around a station and the skis of somebody passing. */
+    this.slide = this.band('bandpass', 700, 0.5, this.world, 0.89);
+    this.murmur = this.band('bandpass', 430, 2.5, this.world, 0.61);
+    this.babble = this.band('bandpass', 1150, 3.5, this.world, 0.77);
+    this.others = this.band('bandpass', 2600, 0.7, this.world, 1.07);
     this.glide = this.band('bandpass', 3200, 0.5, snow, 1);
     this.powder = this.band('lowpass', 620, 0.7, snow, 0.71);
     this.scrape = this.band('bandpass', 1900, 0.8, trem, 0.94);
@@ -101,7 +183,7 @@ export class AudioEngine {
     lo.frequency.value = 58;
     const lg = c.createGain();
     lg.gain.value = 0;
-    lo.connect(lg).connect(this.master);
+    lo.connect(lg).connect(this.world);
     lo.start();
     this.lift = { osc: lo, gain: lg };
   }
@@ -123,12 +205,13 @@ export class AudioEngine {
     return { filter, gain };
   }
 
-  update(state: SkierState, env: Environment, dt: number, near?: { lift: number; wind: number; rollers: number }): void {
+  /** `around`: lists of the other people, for their voices and skis. */
+  update(state: SkierState, env: Environment, dt: number, near?: { lift: number; wind: number; rollers: number }, around?: readonly (readonly SkierState[])[]): void {
     const c = this.ctx;
-    if (!c || c.state !== 'running') return;
+    if (!c || c.state !== 'running' || this.hushed) return;
     this.acc += dt;
     this.t += dt;
-    this.transients(state);
+    this.events.update(state, dt, this.cue);
     // The grip runs over the sheaves of a tower: a row of soft knocks.
     if (near && near.rollers > 0.05) {
       this.sheaves += dt * 8.5 * near.rollers;
@@ -140,9 +223,9 @@ export class AudioEngine {
     }
     // 40 parameter updates per second are enough; the ramps below smooth in between.
     if (this.acc < 0.025) return;
+    const passed = this.acc;
     this.acc = 0;
-    const now = c.currentTime;
-    const set = (p: AudioParam, v: number, tau = 0.03) => p.setTargetAtTime(v, now, tau);
+    this.people(state, passed, around);
 
     const wx = state.vel.x - env.wind.x;
     const wy = state.vel.y - env.wind.y;
@@ -151,10 +234,10 @@ export class AudioEngine {
     const gusts = 0.75 + 0.25 * Math.sin(this.t * 1.7) * Math.sin(this.t * 0.61 + 1);
     // Aerodynamic noise of a body grows steeply with speed; an exponent near 2.5 sounds right through a helmet.
     const w = Math.max(near?.wind ?? 0, Math.pow(Math.min(air, 45) / 45, 2.2));
-    set(this.wind.gain.gain, (0.012 + 0.75 * w) * gusts, 0.08);
-    set(this.wind.filter.frequency, 170 + air * 15, 0.08);
-    set(this.gust.gain.gain, 0.16 * w * (1.6 - gusts), 0.12);
-    set(this.gust.filter.frequency, 500 + air * 38 + 140 * Math.sin(this.t * 2.3), 0.12);
+    this.set(this.wind.gain.gain, (0.012 + 0.75 * w) * gusts, 0.08);
+    this.set(this.wind.filter.frequency, 170 + air * 15, 0.08);
+    this.set(this.gust.gain.gain, 0.16 * w * (1.6 - gusts), 0.12);
+    this.set(this.gust.filter.frequency, 500 + air * 38 + 140 * Math.sin(this.t * 2.3), 0.12);
 
     let load = 0;
     let slip = 0;
@@ -174,6 +257,8 @@ export class AudioEngine {
       edge += Math.abs(Math.sin(ski.edge)) * ski.load;
     }
     const on = state.mode === 'ski' || state.mode === 'crash' ? 1 : 0;
+    /* In a queue, on a tow and getting off the skis glide without the physics loading them. */
+    const tow = state.mode === 'lift' && state.lift && state.lift.sit < 0.5 ? Math.min(1, Math.hypot(state.vel.x, state.vel.z) / 3.5) : 0;
     if (load > 1) {
       slip /= load;
       groomed /= load;
@@ -185,73 +270,141 @@ export class AudioEngine {
     const vn = Math.min(1, v / 28);
     const hard = env.snow.pisteHardness * groomed;
 
-    set(this.glide.gain.gain, press * groomed * (0.03 + 0.15 * vn) * (0.7 + 0.5 * hard));
-    set(this.glide.filter.frequency, 1500 + 3800 * vn);
-    set(this.powder.gain.gain, press * (1 - groomed) * (0.05 + 0.5 * vn) * Math.min(1, 0.4 + depth * 4));
-    set(this.powder.filter.frequency, 260 + 900 * vn);
+    this.set(this.glide.gain.gain, press * groomed * (0.03 + 0.15 * vn) * (0.7 + 0.5 * hard) + 0.045 * tow);
+    this.set(this.glide.filter.frequency, 1500 + 3800 * vn);
+    /* Cloth and skis of a fallen skier scrape over the snow while the body is not in the air. */
+    const sliding = state.mode === 'crash' && state.vel.y > -6 ? Math.min(1, v / 12) : 0;
+    this.set(this.slide.gain.gain, 0.5 * Math.pow(sliding, 0.8));
+    this.set(this.slide.filter.frequency, 400 + 120 * v);
+    this.set(this.powder.gain.gain, press * (1 - groomed) * (0.05 + 0.5 * vn) * Math.min(1, 0.4 + depth * 4));
+    this.set(this.powder.filter.frequency, 260 + 900 * vn);
 
     const skid = Math.min(1, slip / 5);
-    set(this.scrape.gain.gain, press * (0.12 * edge * vn + 0.62 * Math.sqrt(skid) * Math.min(1, v / 6)) * (0.35 + 0.65 * groomed));
-    set(this.scrape.filter.frequency, 800 + 1500 * hard + 1700 * skid + 900 * vn);
-    set(this.scrape.filter.Q, 0.7 + 1.4 * hard);
-    set(this.chatter.osc.frequency, 13 + 11 * Math.min(1, v / 20));
-    set(this.chatter.depth.gain, 0.75 * hard * skid);
+    this.set(this.scrape.gain.gain, press * (0.12 * edge * vn + 0.62 * Math.sqrt(skid) * Math.min(1, v / 6)) * (0.35 + 0.65 * groomed));
+    this.set(this.scrape.filter.frequency, 800 + 1500 * hard + 1700 * skid + 900 * vn);
+    this.set(this.scrape.filter.Q, 0.7 + 1.4 * hard);
+    this.set(this.chatter.osc.frequency, 13 + 11 * Math.min(1, v / 20));
+    this.set(this.chatter.depth.gain, 0.75 * hard * skid);
 
     // Carving across the ridges hums; skidding or running along them does not.
     const across = groomed * edge * (1 - skid) * Math.min(1, Math.abs(state.lean) * 1.8);
-    set(this.hum.osc.frequency, Math.max(20, v / CORDUROY));
-    set(this.hum.filter.frequency, 300 + v * 30);
-    set(this.hum.gain.gain, press * across * 0.05 * vn);
-    set(this.pan.pan, Math.max(-0.45, Math.min(0.45, -state.lean * 0.45)));
-    set(this.lift.gain.gain, 0.09 * (near?.lift ?? 0), 0.3);
+    this.set(this.hum.osc.frequency, Math.max(20, v / CORDUROY));
+    this.set(this.hum.filter.frequency, 300 + v * 30);
+    this.set(this.hum.gain.gain, press * across * 0.05 * vn);
+    this.set(this.pan.pan, Math.max(-0.45, Math.min(0.45, -state.lean * 0.45)));
+    this.set(this.lift.gain.gain, 0.09 * (near?.lift ?? 0), 0.3);
+  }
+
+  private set(p: AudioParam, v: number, tau = 0.03): void {
+    p.setTargetAtTime(v, this.ctx!.currentTime, tau);
+  }
+
+  /** A murmur that grows with the people close by, single voices in it, and the hiss of whoever skis past. */
+  private people(me: SkierState, dt: number, around?: readonly (readonly SkierState[])[]): void {
+    let count = 0;
+    let pass = 0;
+    if (around) {
+      for (let k = 0; k < around.length; k++) {
+        const list = around[k];
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i];
+          const d = Math.hypot(o.com.x - me.com.x, o.com.z - me.com.z);
+          if (d > CROWD_NEAR || d < 0.3 || o === me) continue;
+          if (o.speed > 2 && o.mode !== 'lift') pass = Math.max(pass, Math.min(1, o.speed / 14) / (1 + (d * d) / 9));
+          else count++;
+        }
+      }
+    }
+    const crowd = Math.sqrt(Math.min(1, Math.max(0, count - 1) / 14));
+    const swell = 0.75 + 0.25 * Math.sin(this.t * 3.1) * Math.sin(this.t * 1.3 + 2);
+    this.set(this.murmur.gain.gain, 0.5 * crowd * swell, 0.2);
+    this.set(this.babble.gain.gain, 0.22 * crowd * (1.6 - swell), 0.15);
+    this.set(this.others.gain.gain, 0.2 * pass, 0.08);
+    this.chat -= dt;
+    if (crowd > 0 && this.chat <= 0) {
+      this.chat = 0.3 + (Math.random() * 1.6) / (0.4 + crowd);
+      this.voice(120 + 160 * Math.random(), 0.05 + 0.07 * crowd * Math.random(), 0.12 + 0.25 * Math.random());
+    }
   }
 
   private sheaves = 0;
 
-  private transients(s: SkierState): void {
-    const air = s.mode === 'air';
-    if (air) this.airV = Math.max(this.airV, -s.vel.y);
-    if (this.wasAir && !air && s.mode === 'ski') {
-      const hit = Math.min(1, this.airV / 9);
-      if (hit > 0.12) {
-        this.thump(70 + 30 * hit, 0.5 * hit, 0.18);
-        this.burst(700, 0.4 * hit, 0.14);
-      }
-      this.airV = 0;
+  private readonly cue = (name: Cue, force: number): void => {
+    switch (name) {
+      case 'land':
+        this.thump(70 + 30 * force, 0.5 * force, 0.18);
+        return this.burst(700, 0.4 * force, 0.14);
+      case 'plant':
+        return this.burst(3400, 0.1, 0.035);
+      case 'skistep':
+        /* A ski set down flat: a slap on the snow. */
+        this.thump(115, 0.1 * force, 0.06);
+        return this.burst(1500, 0.14 * force, 0.07, 0.7);
+      case 'release':
+        this.thump(190, 0.1, 0.05);
+        return this.burst(2900, 0.2, 0.03, 4);
+      case 'latch':
+        this.burst(2300, 0.3, 0.025, 5);
+        return this.burst(750, 0.2, 0.05, 2);
+      case 'clatter':
+        this.burst(1700, 0.16 * force, 0.07, 2);
+        return this.burst(2600, 0.12 * force, 0.06, 2.5, 0.07);
+      case 'tumble':
+        this.thump(55 + 25 * force, 0.5 * force, 0.2);
+        return this.burst(500 + 900 * Math.random(), 0.4 * force, 0.22, 0.6);
+      case 'shuffle':
+        return this.burst(2100, 0.03 + 0.04 * force, 0.28, 0.5, 0, 0.08);
+      case 'turnstile':
+        this.thump(130, 0.2, 0.09);
+        this.burst(900, 0.18, 0.08, 3);
+        return this.burst(2500, 0.1, 0.03, 5, 0.12);
+      case 'seat':
+        this.thump(85, 0.35 * force, 0.14);
+        return this.burst(600, 0.22 * force, 0.12);
+      case 'bar':
+        this.thump(160, 0.18, 0.09);
+        this.burst(1800, 0.22, 0.04, 6);
+        return this.burst(3100, 0.09, 0.03, 8, 0.05);
+      case 'ramp':
+        this.thump(95, 0.22, 0.09);
+        return this.burst(2400, 0.25, 0.14, 0.6);
     }
-    this.wasAir = air;
-    for (let i = 0; i < 2; i++) {
-      if (s.polePlant[i] > 0.5 && this.lastPlant[i] <= 0.5) this.burst(3400, 0.1, 0.035);
-      this.lastPlant[i] = s.polePlant[i];
-    }
-  }
+  };
 
+  /** A blow: a sine that drops in pitch. No two are alike. */
   private thump(freq: number, gain: number, len: number): void {
     const c = this.ctx!;
+    const t = c.currentTime;
     const o = c.createOscillator();
     const g = c.createGain();
-    o.frequency.setValueAtTime(freq * 1.6, c.currentTime);
-    o.frequency.exponentialRampToValueAtTime(freq * 0.6, c.currentTime + len);
-    g.gain.setValueAtTime(gain, c.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + len);
-    o.connect(g).connect(this.master);
+    const f = vary(freq, 0.22);
+    const d = vary(len, 0.25);
+    o.frequency.setValueAtTime(f * vary(1.6, 0.1), t);
+    o.frequency.exponentialRampToValueAtTime(f * 0.6, t + d);
+    g.gain.setValueAtTime(vary(gain, 0.15), t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + d);
+    o.connect(g).connect(this.world);
     o.start();
-    o.stop(c.currentTime + len);
+    o.stop(t + d);
   }
 
-  private burst(freq: number, gain: number, len: number, q = 0.9): void {
+  /** A short piece of filtered noise. */
+  private burst(freq: number, gain: number, len: number, q = 0.9, delay = 0, attack = 0.002, to: AudioNode = this.world): void {
     const c = this.ctx!;
+    const t = c.currentTime + delay;
     const s = c.createBufferSource();
     s.buffer = this.noise;
     const f = c.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = freq;
+    f.frequency.value = vary(freq, 0.14);
     f.Q.value = q;
     const g = c.createGain();
-    g.gain.setValueAtTime(gain, c.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + len);
-    s.connect(f).connect(g).connect(this.master);
-    s.start(0, Math.random() * 3, len);
+    const d = vary(len, 0.15);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vary(gain, 0.1), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.001, t + d);
+    s.connect(f).connect(g).connect(to);
+    s.start(t, Math.random() * 3, d);
   }
 
   private tone(freq: number, gain: number, len: number, delay = 0): void {
@@ -297,7 +450,7 @@ export class AudioEngine {
       m.gain.value = k;
       o.connect(b).connect(m).connect(g);
     }
-    g.connect(this.master);
+    g.connect(this.world);
     o.start(t);
     o.stop(t + len + 0.02);
   }
@@ -323,16 +476,30 @@ export class AudioEngine {
         return this.tone(1320, 0.12, 0.4, 0.28);
       case 'crash':
         this.thump(60, 0.8, 0.3);
-        return this.burst(500, 0.7, 0.5, 0.5);
+        this.burst(500, 0.7, 0.5, 0.5);
+        /* The rest of the body and the skis follow, never at the same moment. */
+        return this.burst(vary(1400, 0.5), 0.3, 0.12, 1.5, vary(0.11, 0.6));
       case 'step':
         // Boot on packed snow: a short crunch.
         this.burst(1900, 0.05, 0.05, 0.8);
         return this.burst(620, 0.09, 0.09, 0.7);
       case 'click':
-        return this.burst(2600, 0.12, 0.02, 2);
+        return this.burst(2600, 0.12, 0.02, 2, 0, 0.002, this.master);
       case 'bump':
-        this.thump(75 + 40 * force, 0.75 * force, 0.16);
+        /* A steel tower or a wall: a dull blow with a ring in it. */
+        this.thump(75 + 40 * force, 0.7 * force, 0.16);
+        this.burst(1350, 0.2 * force, 0.18, 9);
         return this.burst(380, 0.45 * force, 0.12, 0.8);
+      case 'wood':
+        /* A trunk answers with a hollow knock. */
+        this.thump(130 + 30 * force, 0.65 * force, 0.13);
+        this.burst(680, 0.55 * force, 0.07, 3.5);
+        return this.burst(1900, 0.2 * force, 0.03, 2);
+      case 'person':
+        /* Two padded bodies, and somebody loses their breath. */
+        this.thump(68, 0.55 * force, 0.15);
+        this.burst(300, 0.35 * force, 0.14, 0.7);
+        return this.voice(120 + 70 * Math.random(), 0.16 * force, 0.2, 0.05);
       case 'branches':
         /* Needles brush over the jacket, a twig snaps now and then. */
         this.burst(4200 + 1500 * Math.random(), 0.3 * force, 0.16, 0.5);
@@ -351,3 +518,4 @@ export class AudioEngine {
     }
   }
 }
+

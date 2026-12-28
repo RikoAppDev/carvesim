@@ -39,7 +39,7 @@ Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des R
 | Posun v rade, výstup pri červenej čiare | ↑ alebo W | pravá spúšť |
 | Zložiť alebo nasadiť lyže | F | B |
 | Dôjsť pešo na zjazdovku | podržať F | podržať B |
-| Mapa, pohľad, reštart, pauza | M, C, R, Esc | späť, Y, –, štart |
+| Mapa, pohľad, reštart, pauza | M, C, R, Esc | View, Y, podrž RB, Menu |
 
 ### Jazda s webkamerou
 

@@ -128,6 +128,7 @@ export class PisteMap {
     this.el = h('div', { class: 'map' }, this.canvas, this.legend, this.tools, this.credit, this.tip);
     this.watcher = new ResizeObserver(() => this.resize());
     this.watcher.observe(this.el);
+    this.el.addEventListener('pad', (e) => this.padMove((e as CustomEvent<{ x: number; y: number; zoom: number; dt: number }>).detail));
     this.bind();
   }
 
@@ -326,6 +327,16 @@ export class PisteMap {
       e.preventDefault();
       e.stopPropagation();
     });
+  }
+
+  /** Right stick pans, the triggers zoom. */
+  private padMove(m: { x: number; y: number; zoom: number; dt: number }): void {
+    cancelAnimationFrame(this.tween);
+    this.cx += (m.x * 700 * m.dt) / this.k;
+    this.cz += (m.y * 700 * m.dt) / this.k;
+    this.clampCentre();
+    if (m.zoom) this.zoomAt(this.w / 2, this.hgt / 2, Math.exp(1.8 * m.zoom * m.dt));
+    this.invalidate();
   }
 
   private clampCentre(): void {

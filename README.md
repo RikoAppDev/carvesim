@@ -41,7 +41,7 @@ Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Ross
 | Move up in the queue, get off at the red line | ↑ or W | right trigger |
 | Take the skis off or put them on | F | B |
 | Walk back to the run | hold F | hold B |
-| Map, view, restart, pause | M, C, R, Esc | back, Y, –, start |
+| Map, view, restart, pause | M, C, R, Esc | View, Y, hold RB, Menu |
 
 ### Skiing with a webcam
 

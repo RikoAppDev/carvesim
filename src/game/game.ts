@@ -15,6 +15,7 @@ import type {
 } from '../core/ui';
 import { LiftSystem, type LiftCue, type LiftRide, type LiftSay } from '../lifts';
 import { BodyTracker } from '../motion';
+import { byHand, walkByBody } from '../motion/walk';
 import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
 import { Props } from '../props';
 import { castShadows, WorldRenderer } from '../render';
@@ -28,6 +29,7 @@ import { CameraRig } from './camera';
 import { Contact, encounter, type Site } from './contact';
 import { Path, setCourse, type CourseSetup } from './gates';
 import { Input, type Action } from './input';
+import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
 import { Impacts } from './impacts';
 import { Obstacles } from './obstacles';
@@ -82,6 +84,20 @@ const DEFAULT_SETTINGS: Settings = {
 
 const CAMERAS: CameraMode[] = ['chase', 'first', 'drone', 'side'];
 
+/** Lift cues which in front of the camera ask for a movement instead of a key, and the text that does. */
+const CAMERA_CUE: Partial<Record<LiftCue, string>> = {
+  queue: 'wait',
+  fast: 'wait',
+  gate: 'wait',
+  ready: 'ready',
+  now: 'now',
+  letgo: 'letgo',
+  drag: 'drag',
+  belt: 'belt',
+  doors: 'doors',
+};
+const NOBODY: readonly SkierState[] = [];
+
 export class Game {
   readonly renderer: WorldRenderer;
   readonly ui: GameUI;
@@ -127,6 +143,11 @@ export class Game {
   private time = 0;
   private finishDelay = 0;
   private crashTime = 0;
+  private liftBump = 0;
+  private toldLocked = false;
+  private toldWalk = false;
+  private control0: Settings['control'] = 'keys';
+  private readonly around: (readonly SkierState[])[] = [NOBODY, NOBODY];
   private resScale = 1;
   private frameAvg = 8;
   private slowFor = 0;
@@ -157,6 +178,10 @@ export class Game {
     this.rig = new CameraRig(this.renderer.camera);
     this.impacts = new Impacts(this.renderer, this.audio, true);
     this.input = new Input((a) => this.action(a));
+    this.tracker.onLost = () => {
+      if (this.phase === 'play') this.pause();
+      this.ui.toast(this.ui.t('tr_err_lost'), 'bad');
+    };
     this.applySettings(this.ui.settings);
     this.hud = {
       mode: 'free',
@@ -412,8 +437,11 @@ export class Game {
     this.place(start ?? { x, z, heading, aim: heading, line: [] });
     if (req.mode !== 'race') this.foot = this.onFoot();
     this.input.clear();
+    void this.audio.resume();
     this.phase = 'play';
     this.ui.enterGame(req.mode);
+    // After a reload the camera stays off until the player turns it on.
+    if (this.ui.settings.control === 'camera' && (this.tracker.status === 'off' || this.tracker.status === 'error' || !this.tracker.calibrated)) this.ui.toast(this.ui.t('tr_not_ready'), 'bad');
   }
 
   private site(): Ways {
@@ -504,6 +532,7 @@ export class Game {
       hurt: (blow) => {
         this.phase = 'paused';
         this.input.clear();
+        this.audio.suspend();
         this.ui.showHurt(blow);
       },
     });
@@ -615,7 +644,13 @@ export class Game {
       this.tracks();
     }
     this.view(dt, step);
-    this.audio.update(sim.state, this.env, dt, w.lifts.sound(sim.state.com.x, sim.state.com.y, sim.state.com.z));
+    this.around[0] = w.lifts.people.states;
+    this.around[1] = this.traffic?.states ?? NOBODY;
+    this.audio.update(sim.state, this.env, dt, w.lifts.sound(sim.state.com.x, sim.state.com.y, sim.state.com.z), this.around);
+    if (this.input.usingGamepad && !this.toldLocked && this.audio.locked) {
+      this.toldLocked = true;
+      this.ui.toast(this.ui.t('sound_locked'), 'info');
+    }
     this.renderer.update(step, this.time, sim.state.com);
     this.renderer.render();
     if (this.phase === 'play' || this.phase === 'results') this.updateHud(dt);
@@ -659,11 +694,18 @@ export class Game {
       }
       c.assist = this.ui.settings.assist;
       const p = this.tracker.pose;
-      const camera = this.ui.settings.control === 'camera' && this.tracker.status !== 'off' && p.confidence > 0.25;
-      c.pose = camera ? p : null;
+      const camera = this.byCamera && p.confidence > 0.25;
+      const hand = byHand(c);
+      c.pose = camera && !hand ? p : null;
       if (camera) {
-        // Nobody can skate in a living room, so the skier pushes off alone on flat ground.
-        if (s.speed < 1.5 && p.wedge < 0.3 && this.hud.slopeDeg < 5) c.push = true;
+        if (this.foot?.active) {
+          walkByBody(p, c);
+          if (!this.toldWalk) this.ui.toast(this.ui.t('tr_foot'));
+          this.toldWalk = true;
+        } else if (!hand && s.speed < 1.5 && p.wedge < 0.3 && this.hud.slopeDeg < 5) {
+          // Nobody can skate in a living room, so the skier pushes off alone on flat ground.
+          c.push = true;
+        }
       }
       this.patrol?.hold(c);
       if (this.race && this.race.phase !== 'countdown' && this.race.phase !== 'running') {
@@ -753,7 +795,10 @@ export class Game {
       }
     }
     if (s.mode === 'crash') {
-      if (this.crashTime === 0) this.audio.play('crash');
+      if (this.crashTime === 0) {
+        this.audio.play('crash');
+        if (s.crashReason === 'collision') this.audio.play('person');
+      }
       this.crashTime += dt;
     } else this.crashTime = 0;
 
@@ -825,7 +870,7 @@ export class Game {
     const { settings } = this.ui;
     this.input.read(dt, c);
     const p = this.tracker.pose;
-    const camera = settings.control === 'camera' && this.tracker.status !== 'off' && p.confidence > 0.25;
+    const camera = this.byCamera && p.confidence > 0.25;
     c.pose = null;
     const i = ride.input;
     i.go = c.push || c.tuck > 0.5;
@@ -888,6 +933,10 @@ export class Game {
     else {
       const k = 6000 * hit.depth + Math.max(0, into) * 700;
       this.sim!.applyForce(hit.nx * k, 0, hit.nz * k);
+      if (into > 0.5 && this.time - this.liftBump > 0.5) {
+        this.liftBump = this.time;
+        this.audio.play(hit.kind === 'person' ? 'person' : 'bump', Math.min(0.7, 0.15 + into / 5));
+      }
     }
     if (hit.kind === 'person' && into > 0.5) this.liftSays('skis');
   }
@@ -937,11 +986,16 @@ export class Game {
   private liftPrompt(cue: LiftCue | null, type: LiftType): string | null {
     if (!cue) return null;
     if (this.ui.settings.lifts === 'auto' && cue !== 'stopped') return null;
-    const camera = this.ui.settings.control === 'camera' && this.tracker.status !== 'off';
+    const body = this.byCamera ? CAMERA_CUE[cue] : undefined;
     const own = `cue_${cue}_${type}`;
-    let text = this.ui.t(camera && (cue === 'ready' || cue === 'now' || cue === 'letgo') ? `cue_${cue}_camera` : own);
+    let text = this.ui.t(body ? `cue_${body}_camera` : own);
     if (text === own) text = this.ui.t(`cue_${cue}`);
-    return this.input.usingGamepad ? text.replace('[W]', '[RT]').replace('[A] [D]', '[L]').replace('[A]', '[L]').replace('[S]', '[LT]') : text;
+    return text;
+  }
+
+  /** The body controls the skier: camera chosen, running and calibrated. An uncalibrated pose would hold the skis straight against the keys. */
+  private get byCamera(): boolean {
+    return this.ui.settings.control === 'camera' && this.tracker.status !== 'off' && this.tracker.calibrated;
   }
 
   private interact(): void {
@@ -1104,6 +1158,8 @@ export class Game {
           : (this.foot?.prompt() ?? null);
     }
     if (this.ride) h.prompt = this.liftPrompt(this.ride.cue, this.ride.lift.type);
+    h.pad = this.input.usingGamepad;
+    if (h.pad && h.prompt) h.prompt = padPrompt(h.prompt);
     h.guide = this.foot?.guide?.way.pts ?? (this.line.length ? this.line : null);
     h.race = this.race?.view ?? null;
     h.lesson = this.school?.view ?? null;
@@ -1162,7 +1218,7 @@ export class Game {
     v.video = t.status === 'off' ? null : t.video;
     v.landmarks = t.landmarks;
     v.pose = t.pose;
-    if (t.status !== 'off') this.ui.updateTracker(v);
+    this.ui.updateTracker(v);
   }
 
   /** Dynamic resolution: gives up pixels before it gives up frames, and remembers what the GPU could not hold. */
@@ -1194,6 +1250,11 @@ export class Game {
   private action(a: Action): void {
     if (this.phase === 'title' || this.phase === 'loading' || this.ui.menuOpen) return;
     switch (a) {
+      case 'padlost':
+        if (this.phase !== 'play') return;
+        this.pause();
+        this.ui.toast(this.ui.t('pad_lost'), 'bad');
+        return;
       case 'pause':
         if (this.phase === 'play') this.pause();
         return;
@@ -1232,12 +1293,16 @@ export class Game {
 
   private resume(): void {
     this.phase = 'play';
+    this.input.releasePad();
     void this.audio.resume();
     this.ui.hidePause();
     this.last = performance.now();
   }
 
   private applySettings(s: Settings): void {
+    // Leaving the webcam mode turns the camera off.
+    if (this.control0 === 'camera' && s.control !== 'camera') this.tracker.stop();
+    this.control0 = s.control;
     this.audio.setVolume(s.volume);
     this.rig.mode = s.camera;
     this.rig.shake = !s.reducedMotion;
@@ -1265,7 +1330,7 @@ export class Game {
       onSkipLift: () => this.skipLift(),
       onTakenDown: () => this.takeDown(),
       onSound: (n) => {
-        void this.audio.resume().then(() => this.audio.play(n));
+        void this.audio.unlock().then(() => this.audio.play(n));
       },
     };
   }

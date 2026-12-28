@@ -82,15 +82,21 @@ export class BodyTracker {
   readonly pose: BodyPose; readonly video: HTMLVideoElement; readonly landmarks: Float32Array;
   readonly status: 'off' | 'loading' | 'searching' | 'tracking' | 'error';
   readonly latencyMs: number;
+  readonly error: '' | 'denied' | 'none' | 'busy' | 'lost' | 'tracker';
+  onLost: () => void;                         // a running camera went away
 }
+
+The pose steers only when the tracker is calibrated; otherwise the keys do. Leaving the webcam mode turns the camera off. On foot (`src/motion/walk.ts`) a side lean turns and a forward bend walks.
 
 // src/audio/index.ts
 export class AudioEngine {
-  resume(): Promise<void>; setVolume(master: number): void;
-  update(state: SkierState, env: Environment, dt: number, near?: { lift: number }): void;
-  play(name: 'gate' | 'start' | 'beep' | 'finish' | 'crash' | 'click' | 'miss' | 'step'): void;
+  unlock(): Promise<void>; resume(): Promise<void>; suspend(): void; setVolume(master: number): void;
+  update(state: SkierState, env: Environment, dt: number, near?: { lift: number; wind: number; rollers: number }, around?: readonly (readonly SkierState[])[]): void;
+  play(name: Sound, force?: number): void;
 }
 ```
+
+Sounds that happen once (landing, a ski set down, bindings, knocks of a fall, lift gate, seat, bar) are found in the state by `src/audio/events.ts`, so whoever moves the skier need not know about sound. `suspend` silences the run but not the menus; a hidden page is silent altogether; no sample leaves the engine above -1 dBFS.
 
 ## On foot and back to the run
 

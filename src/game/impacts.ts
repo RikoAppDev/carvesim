@@ -46,10 +46,11 @@ export class Impacts implements Witness {
       this.renderer.knockTree(hit.x, hit.z, -hit.nx * Math.min(0.35, into * 0.04), -hit.nz * Math.min(0.35, into * 0.04));
     }
     if (!this.mine) return;
+    const sound = kind === 'tree' ? 'wood' : kind === 'person' ? 'person' : 'bump';
     if (fell) {
       if (!hit.padded && kind !== 'person' && into > HARD && into > (this.blow?.speed ?? 0)) this.blow = { kind, speed: into };
-      if (c.sim.state.mode === 'crash') this.audio.play('bump', Math.min(1, into / 10));
-    } else this.audio.play('bump', Math.min(0.7, 0.15 + into / 6));
+      if (c.sim.state.mode === 'crash') this.audio.play(sound, Math.min(1, into / 10));
+    } else this.audio.play(sound, Math.min(0.7, 0.15 + into / 6));
   }
 
   boughs(c: Contact, b: Boughs, force: number): void {

@@ -90,6 +90,10 @@ export class GameUI implements App {
       () => (this.stack.length ? this.layer : null),
       () => this.back(),
       () => this.ui.classList.add('pad'),
+      (b) => {
+        // As the keys do: M closes the map, Esc or P resume.
+        if (this.top === 'map' || (b === 'menu' && (this.top === 'pause' || this.top === 'hurt'))) this.back();
+      },
     );
     addEventListener('keydown', this.onKey, true);
     addEventListener('pointerdown', () => this.ui.classList.remove('pad'));

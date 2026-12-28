@@ -130,6 +130,8 @@ export interface HudData {
   /** Way or line to follow, x, z pairs, drawn thin on the small map. */
   guide: number[] | null;
   tracker: TrackerView | null;
+  /** Hints name the buttons of the pad instead of keys. */
+  pad?: boolean;
   fps: number;
   /** Other skiers as x, z pairs for the map. */
   others: Float32Array;

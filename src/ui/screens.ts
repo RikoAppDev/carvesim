@@ -534,7 +534,8 @@ export function settingsScreen(a: App): Screen {
       field(
         t('fullscreen'),
         null,
-        toggle(t('fullscreen'), document.fullscreenElement !== null, (v) => void (v ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => {})),
+        // A browser may refuse: the switch then shows what is really the case.
+        toggle(t('fullscreen'), document.fullscreenElement !== null, (v) => void (v ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => a.refresh())),
       ),
     );
   return {
@@ -595,11 +596,15 @@ export const CONTROLS: readonly { action: string; keys: readonly string[]; pad: 
   { action: 'act_air', keys: ['A', 'D', 'W', 'S'], pad: ['p_stick'] },
   { action: 'act_use', keys: ['E'], pad: ['X'] },
   { action: 'act_off', keys: ['W'], pad: ['RT'] },
+  { action: 'act_skip', keys: ['E', 'Enter'], pad: ['X'] },
   { action: 'act_feet', keys: ['F'], pad: ['B'] },
   { action: 'act_way', keys: ['F'], pad: ['B'], note: 'act_way_note' },
   { action: 'act_view', keys: ['C'], pad: ['Y'] },
   { action: 'act_map', keys: ['M'], pad: ['View'] },
-  { action: 'act_restart', keys: ['R'], pad: [] },
+  { action: 'act_map_move', keys: ['←', '↑', '↓', '→', '+', '−'], pad: ['p_rstick', 'LT', 'RT'] },
+  { action: 'act_restart', keys: ['R'], pad: ['RB'], note: 'act_restart_note' },
+  { action: 'act_telemetry', keys: ['T'], pad: ['p_dup'] },
+  { action: 'act_menu', keys: ['←', '↑', '↓', '→', 'Enter', 'Esc'], pad: ['p_dpad', 'A', 'B'] },
   { action: 'act_pause', keys: ['Esc', 'P'], pad: ['Menu'] },
 ];
 
@@ -1034,11 +1039,11 @@ export function trackerScreen(a: App): Screen {
     const s = v?.status ?? 'off';
     if (s === 'off') overlay.replaceChildren(h('p', null, t('tr_off')), board('go', t('tr_enable'), null, () => void enable(), { 'data-first': true }), h('span', null, t('tr_camera_off_hint')));
     else if (s === 'loading') overlay.replaceChildren(h('p', null, t('tr_loading')), h('i', { class: 'busy' }));
-    else if (s === 'error') overlay.replaceChildren(h('p', null, t('tr_error')), h('span', null, v?.message || t('tr_error_help')), board('go', t('tr_retry'), null, () => void enable()));
+    else if (s === 'error') overlay.replaceChildren(h('p', null, t('tr_error')), h('span', null, t(v?.message ? `tr_err_${v.message}` : 'tr_error_help')), board('go', t('tr_retry'), null, () => void enable()));
     else if (cal !== 'count' && cal !== 'hold') overlay.replaceChildren();
   };
   showGate(null);
-  let lastStatus = 'off';
+  let shown = 'off ';
   let tick = 0;
 
   return {
@@ -1060,16 +1065,15 @@ export function trackerScreen(a: App): Screen {
       if (a.settings.control !== 'camera') a.handlers.onTrackerStop();
     },
     tracker(v) {
-      if (v.status !== lastStatus) {
-        lastStatus = v.status;
+      if (`${v.status} ${v.message}` !== shown) {
+        shown = `${v.status} ${v.message}`;
         showGate(v);
         stage.dataset.status = v.status;
       }
-      if (v.status === 'tracking' || v.status === 'searching') {
-        const w = v.video?.videoWidth ? Math.round((720 * v.video.videoWidth) / v.video.videoHeight) : 1280;
-        if (canvas.width !== w) canvas.width = w;
-        drawTracker(ctx, w, 720, v, 9, a.settings.cameraPicture === 'figure');
-      }
+      // Drawn also when nothing runs: a canvas left alone would keep showing the last picture of the room.
+      const w = v.video?.videoWidth ? Math.round((720 * v.video.videoWidth) / v.video.videoHeight) : canvas.width;
+      if (canvas.width !== w) canvas.width = w;
+      drawTracker(ctx, w, 720, v, 9, a.settings.cameraPicture === 'figure');
       const now = performance.now();
       if (now - tick < 160) return;
       tick = now;

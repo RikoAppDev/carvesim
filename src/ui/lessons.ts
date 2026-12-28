@@ -257,7 +257,7 @@ export const LESSONS: readonly Lesson[] = [
     goal: { sk: 'Zošuchni sa bokom a rýchlo zastav obomi lyžami naraz.', en: 'Slip sideways and stop fast with both skis together.' },
     why: { sk: 'Keď vieš hranu povoliť aj zatlačiť, zvládneš bezpečne aj strmý či zľadovatený úsek.', en: 'Once you can release and set an edge, steep and icy sections become safe.' },
     steps: [
-      { condition: 'sideslip', params: { distance: 8 }, text: { sk: 'Zastav naprieč svahom, podrž kláves pluhu a zošuchni sa 8\u00a0m', en: 'Stop across the hill, hold the wedge key and slip down 8\u00a0m' } },
+      { condition: 'sideslip', params: { distance: 8 }, text: { sk: 'Zastav naprieč svahom, podrž pluh a zošuchni sa 8\u00a0m', en: 'Stop across the hill, hold the wedge and slip down 8\u00a0m' } },
       { condition: 'hockey_stop_left', params: { from: 6, time: 3 }, text: { sk: 'Z rýchlosti 22\u00a0km/h prudko zastav doľava', en: 'From 22\u00a0km/h, stop sharply to the left' } },
       { condition: 'hockey_stop_right', params: { from: 6, time: 3 }, text: { sk: 'To isté doprava', en: 'The same to the right' } },
     ],

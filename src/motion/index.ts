@@ -3,9 +3,30 @@ import { emptyMeasure, LANDMARKS, LM_STRIDE, measure, neutralFrom, PoseSolver, t
 import type { FromWorker, ToWorker } from './tracker.worker';
 
 export type TrackerStatus = 'off' | 'loading' | 'searching' | 'tracking' | 'error';
+/** Why the tracker stopped; the texts are `tr_err_<fault>`. */
+export type TrackerFault = 'denied' | 'none' | 'busy' | 'lost' | 'tracker';
 
 /** Width of the picture handed to the detector; the network itself works on 256 x 256. */
 const DETECT_WIDTH = 384;
+/** Without a new result for this long, the last pose no longer steers. */
+const STALL_MS = 500;
+
+/** Fault behind an error of `getUserMedia`; anything else went wrong in the tracking itself. */
+export function faultOf(e: unknown): TrackerFault {
+  switch ((e as { name?: string } | null)?.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'denied';
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'none';
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'busy';
+    default:
+      return 'tracker';
+  }
+}
 
 /** Webcam body tracking. The picture never leaves this computer: detection runs in a local worker. */
 export class BodyTracker {
@@ -13,8 +34,10 @@ export class BodyTracker {
   /** 33 points as x, y (0..1, mirrored for display), visibility. */
   readonly landmarks = new Float32Array(LANDMARKS * 3);
   status: TrackerStatus = 'off';
-  error = '';
+  error: TrackerFault | '' = '';
   latencyMs = 0;
+  /** Called when a camera that was running goes away by itself. */
+  onLost: () => void = () => {};
 
   private readonly solver = new PoseSolver();
   private readonly m = emptyMeasure();
@@ -24,6 +47,10 @@ export class BodyTracker {
   private ready = false;
   private lastT = 0;
   private lastSeen = 0;
+  private lastResult = 0;
+  /** Counts starts and stops, so that a start which was overtaken gives up. */
+  private session = 0;
+  private cancel = () => {};
   private samples: Neutral[] | null = null;
   private stopPoll = () => {};
 
@@ -47,29 +74,42 @@ export class BodyTracker {
 
   async start(): Promise<void> {
     if (this.status !== 'off' && this.status !== 'error') return;
+    const session = ++this.session;
     this.status = 'loading';
     this.error = '';
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 24 }, facingMode: 'user' },
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 }, facingMode: 'user' },
         audio: false,
       });
-      this.video.srcObject = this.stream;
+      // The player may have left while the browser was still asking.
+      if (session !== this.session) return stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      stream.getTracks().forEach((t) => t.addEventListener('ended', () => session === this.session && this.fail('lost')));
+      this.video.srcObject = stream;
       await this.video.play();
+      if (session !== this.session) return;
       await this.startWorker();
+      if (session !== this.session) return;
       this.status = 'searching';
       this.poll();
     } catch (e) {
-      const reason = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-      this.stop();
-      this.status = 'error';
-      this.error = reason;
+      if (session !== this.session) return;
+      this.fail(faultOf(e));
       throw e;
     }
   }
 
+  private fail(fault: TrackerFault): void {
+    this.stop();
+    this.status = 'error';
+    this.error = fault;
+    if (fault === 'lost') this.onLost();
+  }
+
   private startWorker(): Promise<void> {
     return new Promise((resolve, reject) => {
+      this.cancel = resolve;
       const w = new Worker(new URL('./tracker.worker.ts', import.meta.url), { type: 'module' });
       this.worker = w;
       w.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -79,8 +119,8 @@ export class BodyTracker {
           resolve();
         } else if (m.type === 'error') {
           this.busy = false;
-          this.error = m.message;
           if (!this.ready) reject(new Error(m.message));
+          else console.error(m.message);
         } else {
           this.busy = false;
           this.receive(m.data, m.t);
@@ -94,8 +134,15 @@ export class BodyTracker {
 
   private poll(): void {
     let alive = true;
+    this.lastResult = performance.now();
+    const watch = setInterval(() => {
+      if (performance.now() - this.lastResult < STALL_MS) return;
+      this.solver.lost(0.2);
+      if (this.status === 'tracking') this.status = 'searching';
+    }, 200);
     this.stopPoll = () => {
       alive = false;
+      clearInterval(watch);
     };
     const v = this.video;
     const grab = () => {
@@ -126,6 +173,7 @@ export class BodyTracker {
     const now = performance.now();
     const dt = Math.min(0.2, Math.max(0.005, (t - this.lastT) / 1000));
     this.lastT = t;
+    this.lastResult = now;
     this.latencyMs += (now - t - this.latencyMs) * 0.1;
     if (!data) {
       this.solver.lost(dt);
@@ -158,8 +206,14 @@ export class BodyTracker {
   }
 
   stop(): void {
+    this.session++;
     this.stopPoll();
-    this.worker?.postMessage({ type: 'close' } satisfies ToWorker);
+    this.cancel();
+    if (this.worker) {
+      // A result still on its way must not bring the tracker back to life.
+      this.worker.onmessage = this.worker.onerror = null;
+      this.worker.postMessage({ type: 'close' } satisfies ToWorker);
+    }
     this.worker = null;
     this.ready = false;
     this.busy = false;
