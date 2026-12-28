@@ -130,6 +130,11 @@ export class TouchLayer {
     return `tm_${m}`;
   }
 
+  /** The player has not set off by touch yet and is being told how. */
+  get fresh(): boolean {
+    return !this.first.done.go;
+  }
+
   /** The controls come with the first finger and go with the first key. */
   show(on: boolean): void {
     if (on === this.shown) return;

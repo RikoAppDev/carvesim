@@ -20,6 +20,8 @@ const TOE = -0.125, HEEL = 0.13;
 const STIFF: readonly [number, number] = [5 * DEG, 21 * DEG];
 /** Farthest that a boot rolls over its toe and over its heel, rad. */
 const OVER: readonly [number, number] = [-0.5, 0.35];
+/** Turn of the skis on the shoulder towards the head, and outwards in the view of who carries them: there the tips stay at the edge. */
+const INWARD = 6 * DEG, OUTWARD = -3 * DEG;
 /** Middle of the skis behind the shoulder, and the hand ahead of the shoulder, m along the skis: the toe pieces hook behind it. */
 const BACK = 0.27, FRONT = 0.36;
 
@@ -29,6 +31,8 @@ export class Walking {
   /** Turn of the head away from the way ahead: to the right and up, rad. */
   readonly gaze = [0, 0];
   readonly support: Support;
+  /** Seen by the skier himself. */
+  own = false;
   private taking = true;
   private was = -1;
   private climb = 0;
@@ -283,7 +287,7 @@ export class Walking {
   private skis(change: boolean, lift: number, pair: number): void {
     const s = this.s, { N, RT } = s, a = s.arms[1], tilt = -10 * DEG + Math.atan(this.climb) * 0.3 - 0.1 * s.theta;
     /* on the shoulder: tips ahead, a little lower and turned in, so that the bindings pass behind the head */
-    const inward = 6 * DEG, ct = Math.cos(tilt), st = Math.sin(tilt), ci = Math.cos(inward), si = Math.sin(inward);
+    const inward = this.own ? OUTWARD : INWARD, ct = Math.cos(tilt), st = Math.sin(tilt), ci = Math.cos(inward), si = Math.sin(inward);
     for (let k = 0; k < 3; k++) along[k] = (s.qF[k] * ci - s.qR[k] * si) * ct + N[k] * st;
     reachOut(t1, a.shoulder, s, 1, 0.01, -0.03, 0.1);
     mad(hand, t1, along, FRONT);

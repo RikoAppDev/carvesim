@@ -1,3 +1,4 @@
+import { Adaptation } from './adaptation';
 import {
   DepthTexture,
   FloatType,
@@ -59,7 +60,7 @@ export class Post {
   private readonly adaptPass: Pass;
   private readonly finalPass: Pass;
   private flip = 0;
-  private first = true;
+  private readonly adaptation = new Adaptation();
 
   constructor(
     private readonly renderer: WebGLRenderer,
@@ -296,7 +297,7 @@ export class Post {
         this.bytes += x * y * 2 * b;
       }
     }
-    this.first = true;
+    this.adaptation.cut();
   }
 
   render(target: WebGLRenderTarget | null, dt: number, hasParticles: boolean, black: WebGLRenderTarget): void {
@@ -334,10 +335,9 @@ export class Post {
     this.lumPass.render(r, this.lum);
     const a = this.adaptPass.uniforms;
     a.tPrev.value = this.adapt[this.flip].texture;
-    this.settings.uAdaptRate.value = this.first ? 1 : 1 - Math.exp(-dt * 1.8);
+    this.settings.uAdaptRate.value = this.adaptation.next(dt);
     this.flip = 1 - this.flip;
     this.adaptPass.render(r, this.adapt[this.flip]);
-    this.first = false;
     f.tAdapt.value = this.adapt[this.flip].texture;
     (f.uRes.value as Vector4).set(this.scene.width, this.scene.height, 1 / this.scene.width, 1 / this.scene.height);
     const enlarged = r.domElement.height / this.scene.height;
@@ -348,7 +348,7 @@ export class Post {
 
   /** Forgets the adaptation state, for camera cuts. */
   cut(): void {
-    this.first = true;
+    this.adaptation.cut();
   }
 
   dispose(): void {

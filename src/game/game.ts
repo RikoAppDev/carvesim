@@ -16,6 +16,7 @@ import type {
   UIResorts,
 } from '../core/ui';
 import { LiftSystem, type LiftCue, type LiftRide, type LiftSay } from '../lifts';
+import { newPose } from '../lifts/loop';
 import { BodyTracker } from '../motion';
 import { byHand, walkByBody } from '../motion/walk';
 import { neutralInput, Pilot, raceParams, SkierSim } from '../physics';
@@ -40,13 +41,16 @@ import { Input, type Action } from './input';
 import { padPrompt } from './pad';
 import { felled, Ground } from './ground';
 import { Impacts } from './impacts';
+import { Look, type Rule } from './look';
 import { Obstacles, stems } from './obstacles';
+import { Occluders } from './occluders';
 import { GateOpponents } from './opponents';
 import { handPrompt, type Offer } from './offer';
 import { OnFoot } from './onfoot';
 import { Patrol } from './patrol';
 import { Race, startOf } from './race';
 import { findSlope, School } from './school';
+import { overShoulder } from './shoulder';
 import { findFreeride, spawnNear, standingRoom, startAt, type Site as Ways, type Start } from './spawns';
 import { Stage, type Playing, type Question } from './stage';
 import { allMoves, newScene, setOff, touchPrompt, type TouchMove } from './touch';
@@ -60,6 +64,8 @@ interface World {
   /** Terrain plus the levelled snow at lift stations: what skiers and cameras touch. */
   ground: Ground;
   obstacles: Obstacles;
+  /** What can stand between the camera and the skier. */
+  occluders: Occluders;
   lifts: LiftSystem;
   props: Props;
   /** What bodies can touch. */
@@ -122,6 +128,19 @@ const CAMERA_CUE: Partial<Record<LiftCue, string>> = {
   doors: 'doors',
 };
 const NOBODY: readonly SkierState[] = [];
+/** Remembers that somebody has turned the view on this device, or has been told how. */
+const LOOKED = 'skier.look.v1';
+/** Seconds of standing before the hint how to look around, and for which it stays. */
+const HINT_AFTER = 2.5;
+const HINT_FOR = 8;
+/** Turn of the view after which nobody has to be told any more, rad. */
+const ENOUGH = 0.2;
+/** Seconds before a carrier picks the player up at which the view goes to it. */
+const COMES = 3.5;
+/** On a chair the view comes from the outer side, past the back of the chair, rad. */
+const BESIDE = -0.95;
+/** From the eyes nobody looks further round than this. */
+const NECK = 2.6;
 
 export class Game {
   readonly renderer: WorldRenderer;
@@ -129,6 +148,8 @@ export class Game {
   readonly audio = new AudioEngine();
   readonly tracker = new BodyTracker();
   readonly rig: CameraRig;
+  /** The view as the player turns it. */
+  readonly look = new Look();
   sim: SkierSim | null = null;
   world: World | null = null;
   phase: Phase = 'loading';
@@ -156,6 +177,10 @@ export class Game {
   private unveil = 0;
   private avatar: SkierAvatar | null = null;
   private crowd: Crowd | null = null;
+  /** Cuts of the camera that the exposure knows of. */
+  private cuts = 0;
+  /** Shoulder over which the player looks for the chair, 0 while not looking. */
+  private side: 1 | -1 | 0 = 0;
   private traffic: Traffic | null = null;
   private me: Contact | null = null;
   private readonly impacts: Impacts;
@@ -218,6 +243,14 @@ export class Game {
   private readonly touch: TouchLayer;
   private readonly scene = newScene();
   private readonly looked = { x: 0, y: 0 };
+  private readonly rule: Rule = { stay: false, lead: 0 };
+  /** Moment of a ride that asks for attention, counted up, and whether the player did something on the lift. */
+  private moment = 0;
+  private acting = false;
+  /** Seconds for which the hint how to look around is still to be shown, and the hint while it is there. */
+  private untold = storage()?.getItem(LOOKED) ? 0 : HINT_FOR;
+  private tip: string | null = null;
+  private rest = 0;
   private readonly awake = new StayAwake();
   /** What a button asks for in the queue, and for how many seconds. */
   private wish: 'fast' | 'leave' | null = null;
@@ -463,7 +496,8 @@ export class Game {
       const obstacles = new Obstacles(resort, await sliced(stems(resort, height)), lifts.solids, props.markers, props.bodies.list);
       this.renderer.setStanding(obstacles);
       this.rig.sight = (ax, az, bx, bz, y) => obstacles.sight(ax, az, bx, bz, y, height);
-      this.rig.branches = (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz) + 3 * lifts.screen(ax, az, bx, bz);
+      const occluders = new Occluders(obstacles, lifts, height);
+      this.rig.surround(occluders, height, (ax, az, bx, bz) => obstacles.branches(ax, az, bx, bz));
       if (!this.crowd) {
         await pause();
         this.dress(false);
@@ -472,7 +506,7 @@ export class Game {
       }
       await Promise.all([lifts.ready, props.ready, pause()]);
       if (!this.renderer.down) await this.renderer.prepare();
-      this.world = { resort, terrain, ground, obstacles, lifts, props, site: { obstacles, markers: props.markers, height } };
+      this.world = { resort, terrain, ground, obstacles, occluders, lifts, props, site: { obstacles, markers: props.markers, height } };
       this.setConditions(this.env);
     } finally {
       this.busy = false;
@@ -700,7 +734,7 @@ export class Game {
     this.line = p.line;
     this.held = true;
     this.rig.aim = this.ahead = p.aim;
-    this.rig.snap(sim.state);
+    this.anew(sim.state);
     this.resetRun();
   }
 
@@ -1118,6 +1152,9 @@ export class Game {
     // In front of the camera the player stands up from a crouch; the queue moves by itself.
     this.crouch = camera ? Math.max(p.flexion, this.crouch - 0.12 * dt) : 0;
     if (this.crouch - p.flexion > 0.22) i.go = true;
+    const acts = i.go || i.left || i.right || i.out;
+    if (acts && !this.acting) this.look.call();
+    this.acting = acts;
     i.auto = settings.lifts === 'auto' || this.mode === 'school' || (camera && (ride.phase === 'queue' || ride.phase === 'board'));
     ride.update(dt);
     const cabin = ride.lift.type !== 'chair_lift' && ride.lift.type !== 'drag_lift' && ride.lift.type !== 'magic_carpet';
@@ -1183,6 +1220,7 @@ export class Game {
     this.passed = -1;
     this.crouch = 0;
     this.held = false;
+    this.moment = 0;
     this.rig.aim = null;
     this.ride = this.world!.lifts.board(index, { x: s.com.x, z: s.com.z, heading: s.heading, speed: s.speed });
     const m = this.ride.matrix.elements;
@@ -1192,7 +1230,17 @@ export class Game {
     s.com.z = this.ride.com.z;
     s.heading = Math.atan2(-m[8], m[10]);
     s.speed = 0;
+    this.anew(s);
+  }
+
+  /** The view jumps to the skier. The camera is there at once, because lifts and props show what is near it. */
+  private anew(s: SkierState): void {
+    this.look.cut();
     this.rig.snap(s);
+    const c = this.renderer.camera;
+    c.position.set(s.com.x, s.com.y + 0.7, s.com.z);
+    c.rotation.set(0, -s.heading, 0);
+    c.updateMatrixWorld();
   }
 
   private skipLift(): void {
@@ -1208,8 +1256,7 @@ export class Game {
     s.com.y = ride.com.y;
     s.com.z = ride.com.z;
     s.heading = Math.atan2(-m[8], m[10]);
-    this.rig.orbitYaw = this.rig.orbitPitch = 0;
-    this.rig.snap(s);
+    this.anew(s);
   }
 
   private liftSays(key: LiftSay): void {
@@ -1377,32 +1424,127 @@ export class Game {
       this.titleCamera(cam, w);
       return;
     }
-    const fingers = this.input.touch;
-    if (fingers.looking) {
-      fingers.look(this.looked);
-      this.turnView(this.looked.x * 1.3, this.looked.y * 1.3);
-    }
-    if (!this.drag && !fingers.looking) {
-      const k = Math.exp(-dt * 1.6);
-      if (this.ride && this.ride.aside !== null && (this.rig.mode === 'chase' || this.rig.mode === 'first')) {
-        // In front of the eyes of the player himself: a look over the shoulder.
-        const to = this.rig.mode === 'chase' ? this.ride.aside : 1.9 * Math.sign(this.ride.stance.look);
-        this.rig.orbitYaw += (to - this.rig.orbitYaw) * (1 - Math.exp(-dt * 2.2));
-      } else if (this.showWay > 0 && !this.ride) {
-        // After getting off the view looks along the way to the piste until the player steers.
-        this.showWay = this.control.steer !== 0 || s.mode === 'crash' ? 0 : this.showWay - dt;
-        const to = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(this.way - s.heading), Math.cos(this.way - s.heading))));
-        this.rig.orbitYaw += (to - this.rig.orbitYaw) * (1 - Math.exp(-dt * 1.4));
-      } else if ((s.speed > 1.5 || this.showWay === 0) && !this.ride) {
-        this.rig.orbitYaw *= k;
-        this.rig.orbitPitch *= k;
-        if (Math.abs(this.rig.orbitYaw) < 0.02) this.showWay = -1;
-      }
-    }
-    this.rig.dragged = !!this.drag;
+    this.turnView(dt, s);
     if (dt > 0) this.rig.update(s, w.ground, dt, av.sight(this.sight));
+    if (this.rig.cuts !== this.cuts) {
+      this.cuts = this.rig.cuts;
+      this.renderer.cut();
+    }
     av.wear(this.rig.inside ? this.rig.eyes : null, this.rig.dressed);
     this.renderer.reveal = this.rig.reveal;
+    const eye = cam.position;
+    w.props.thin(s.com.x - eye.x, s.com.y - eye.y, s.com.z - eye.z, this.rig.veil);
+  }
+
+  /** Everything that turns the view away from the direction of travel: the player, the ride on a lift, the way on after it. */
+  private turnView(dt: number, s: SkierState): void {
+    const { look, looked, ride, rig, rule, input } = this;
+    const { touch } = input;
+    // In a queue the stick still changes the lane.
+    touch.roam(ride !== null && ride.phase !== 'queue');
+    touch.look(looked);
+    if (looked.x !== 0 || looked.y !== 0) look.finger(looked.x, looked.y, touch.narrow);
+    const stick = input.lookX !== 0 || input.lookY !== 0;
+    if (stick) look.stick(input.lookX, input.lookY, dt);
+
+    rule.stay = ride !== null || s.speed <= 1.5 || (s.mode !== 'ski' && s.mode !== 'air');
+    rule.lead = 0;
+    if (ride) {
+      const moment = this.calls(ride);
+      if (moment > this.moment) look.call();
+      this.moment = moment;
+      // In front of the eyes of the player himself: a look over the shoulder.
+      if (ride.lift.type === 'chair_lift' && ride.phase !== 'queue' && rig.mode === 'chase') rule.lead = BESIDE;
+      if (ride.aside !== null) rule.lead = rig.mode === 'chase' ? ride.aside : rig.mode === 'first' ? this.shoulder(ride) : 0;
+    } else if (this.showWay > 0) {
+      // After getting off the view looks along the way to the piste until the player steers.
+      this.showWay = this.control.steer !== 0 || s.mode === 'crash' ? 0 : this.showWay - dt;
+      rule.lead = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(this.way - s.heading), Math.cos(this.way - s.heading))));
+    } else if (s.speed > 1.5 || this.showWay === 0) {
+      if (Math.abs(look.yaw) < 0.02) this.showWay = -1;
+    } else rule.lead = null;
+
+    look.most = rig.mode === 'first' ? NECK : Infinity;
+    look.low = rig.lowest;
+    look.high = rig.highest;
+    if (look.update(dt, !!this.drag || touch.looking || stick, rule)) look.take(rig.yield());
+    if (look.turned > ENOUGH) this.learned();
+    rig.orbitYaw = look.yaw;
+    rig.orbitPitch = look.pitch;
+    rig.dragged = look.mine;
+    rig.leaves = !ride || ride.phase === 'exit' ? 0 : ride.phase === 'ride' ? Math.max(0.01, ride.remaining) : Infinity;
+  }
+
+  /** From the eyes: the turn to the chair or the bow that comes, over the nearer shoulder. */
+  private shoulder(ride: LiftRide): number {
+    const { lifts, resort } = this.world!;
+    const l = lifts.lifts[resort.meta.lifts.indexOf(ride.lift)];
+    const p = l.queue.player;
+    if (ride.stance.look === 0 || !p || !l.loop) {
+      this.side = 0;
+      return 0;
+    }
+    const s = this.sim!.state;
+    const at = l.loop.at(l.loop.tBoard - Math.max(0, l.queue.tau(p.arrival)) * l.drive.rate, this.comes);
+    const bearing = Math.atan2(at.x - s.com.x, s.com.z - at.z) - s.heading;
+    const turn = Math.atan2(Math.sin(bearing), Math.cos(bearing));
+    const c = this.renderer.camera;
+    const half = Math.atan(Math.tan((c.fov * Math.PI) / 360) * c.aspect);
+    // The shoulder stays the same while the carrier swings round behind the back.
+    if (this.side === 0) this.side = turn < 0 ? -1 : 1;
+    return overShoulder(turn, this.side, half);
+  }
+  private readonly comes = newPose();
+
+  /** How far a ride has come in what the player has to see: the carrier comes, the bar goes up, getting off. */
+  private calls(ride: LiftRide): number {
+    if (ride.phase === 'exit') return 5;
+    switch (ride.cue) {
+      case 'now':
+      case 'letgo':
+      case 'doors':
+        return 4;
+      case 'ready':
+      case 'early':
+      case 'drag':
+      case 'belt':
+        return 3;
+      case 'bar':
+        return 2;
+    }
+    const { lifts, resort } = this.world!;
+    const { queue } = lifts.lifts[resort.meta.lifts.indexOf(ride.lift)];
+    const p = queue.player;
+    return p && ride.phase === 'board' && !queue.c.foot && queue.tau(p.arrival) < COMES ? 1 : 0;
+  }
+
+  /** The hint how to look around is not needed any more. */
+  private learned(): void {
+    if (this.untold <= 0) return;
+    this.untold = 0;
+    try {
+      storage()?.setItem(LOOKED, '1');
+    } catch {
+      // Not allowed here.
+    }
+  }
+
+  /** Tells once how to look around: on the first quiet part of a ride or while standing, when nothing else is said. */
+  private hint(dt: number, h: HudData, s: SkierState): void {
+    const { ride } = this;
+    if (h.prompt === this.tip) h.prompt = null;
+    this.tip = null;
+    if (this.untold <= 0) return;
+    this.rest = !ride && s.speed < 0.4 && s.mode !== 'crash' ? this.rest + dt : 0;
+    const quiet = ride ? ride.phase === 'ride' && ride.cue === null && ride.remaining > HINT_FOR : this.rest > HINT_AFTER && this.mode === 'free' && !(h.touch && this.touch.fresh);
+    if (!quiet || h.prompt !== null || this.byBody || this.phase !== 'play') return;
+    this.untold -= dt;
+    if (this.untold <= 0) {
+      this.untold = 1;
+      this.learned();
+      return;
+    }
+    h.prompt = this.tip = this.ui.t(h.pad ? 'look_hint_pad' : h.touch && !ride ? 'th_look' : 'look_hint');
   }
 
   private titleCamera(cam: THREE.PerspectiveCamera, w: World): void {
@@ -1482,6 +1624,7 @@ export class Game {
     this.traffic?.states.forEach(put);
     this.rivals.forEach((r) => put(r.sim.state));
     h.othersCount = n;
+    this.hint(dt, h, s);
     this.ui.updateHud(h);
   }
 
@@ -1701,6 +1844,7 @@ export class Game {
 
   private pause(): void {
     this.phase = 'paused';
+    this.drag = null;
     this.input.clear();
     this.audio.suspend();
     this.ui.showPause();
@@ -1732,6 +1876,7 @@ export class Game {
     this.late = this.busy || this.renderer.down;
     if (this.late) return;
     this.rig.mode = s.camera;
+    this.input.touch.side = s.hand === 'right' ? 'left' : 'right';
     this.rig.shake = !s.reducedMotion;
     this.renderer.setQuality(s.quality);
     const paced = `${s.quality} ${s.resolution}`;
@@ -1797,11 +1942,6 @@ export class Game {
     if (this.ui.mapOpen) this.ui.toggleMap();
   }
 
-  private turnView(x: number, y: number): void {
-    this.rig.orbitYaw += x * 0.005;
-    this.rig.orbitPitch = Math.max(-0.9, Math.min(0.7, this.rig.orbitPitch - y * 0.004));
-  }
-
   /** The mouse turns the view; fingers have their own way to do it. */
   private bindPointer(): void {
     const c = this.canvas;
@@ -1812,7 +1952,7 @@ export class Game {
     });
     c.addEventListener('pointermove', (e) => {
       if (!this.drag || e.pointerType !== 'mouse') return;
-      this.turnView(e.clientX - this.drag.x, e.clientY - this.drag.y);
+      this.look.mouse(e.clientX - this.drag.x, e.clientY - this.drag.y);
       this.drag.x = e.clientX;
       this.drag.y = e.clientY;
     });
@@ -1821,6 +1961,7 @@ export class Game {
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
+    c.addEventListener('lostpointercapture', end);
   }
 
   get raceView(): RaceView | null {

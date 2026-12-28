@@ -259,7 +259,7 @@ export class PoseSolver {
 
   private readonly poling: Poling;
   private readonly posture: Posture;
-  private readonly walking: Walking;
+  readonly walking: Walking;
   private readonly riding: Riding;
 
   constructor(seed = 1) {

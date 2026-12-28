@@ -142,6 +142,7 @@ export class SkierAvatar {
     for (const m of this.whole) seen(m, !gaze);
     if (this.bib) seen(this.bib, !gaze || dressed);
     this.gaze = gaze;
+    this.solver.walking.own = !!gaze;
   }
 
   sight(out: Sight): Sight {

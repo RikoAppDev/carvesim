@@ -30,6 +30,9 @@ export class Input {
   /** Fingers were used last, so the controls for them are on the picture. */
   usingTouch = false;
   readonly touch = new TouchState();
+  /** Right stick of a gamepad, positive to the right and up. */
+  lookX = 0;
+  lookY = 0;
   /** The skier flies: set before `read`. */
   air = false;
   private readonly down = new Set<string>();
@@ -68,6 +71,7 @@ export class Input {
     this.down.clear();
     this.steer = 0;
     this.feet = 0;
+    this.lookX = this.lookY = 0;
     this.pads.release();
     this.touch.release();
   };
@@ -115,6 +119,8 @@ export class Input {
       this.usingGamepad = true;
       this.usingTouch = false;
     }
+    this.lookX = pad.lookX;
+    this.lookY = pad.lookY;
     const t = this.touch;
     t.read(dt, this.air);
 

@@ -59,8 +59,8 @@ describe('the stick', () => {
 
   it('answers in the frame that follows the finger', () => {
     const t = state();
-    t.down(1, 200, 700);
-    t.move(1, 230, 700);
+    t.down(1, 190, 700);
+    t.move(1, 220, 700);
     t.read(DT, false);
     expect(t.steer).toBeGreaterThan(0.1);
   });
@@ -78,14 +78,14 @@ describe('the stick', () => {
 
   it('brakes down, pushes up and leaves straight when lifted', () => {
     const t = state();
-    t.down(1, 200, 650);
-    t.move(1, 200, 650 + t.reach);
+    t.down(1, 190, 650);
+    t.move(1, 190, 650 + t.reach);
     t.read(DT, false);
     expect([t.brake, t.tuck, t.push]).toEqual([1, 0, false]);
-    t.move(1, 200, 650 - t.reach);
+    t.move(1, 190, 650 - t.reach);
     t.read(DT, false);
     expect([t.brake, t.tuck, t.push]).toEqual([0, 1, true]);
-    t.move(1, 200 + t.reach, 640);
+    t.move(1, 190 + t.reach, 640);
     t.up(1);
     t.read(DT, false);
     expect([t.steer, t.tuck, t.brake, t.shown, t.count]).toEqual([0, 0, 0, false, 0]);
@@ -93,21 +93,22 @@ describe('the stick', () => {
 
   it('reaches full deflection also beside the edge of the picture', () => {
     const t = state();
+    t.side = 'right';
     t.down(1, W - 34, 700);
     t.move(1, W - 4, 700);
     t.read(DT, false);
     expect(t.steer).toBe(1);
     const low = state();
-    low.down(1, 200, H - 40);
-    low.move(1, 200, H - 6);
+    low.down(1, 190, H - 40);
+    low.move(1, 190, H - 6);
     low.read(DT, false);
     expect(low.brake).toBe(1);
   });
 
   it('keeps full steering while the thumb slides down its arc', () => {
     const t = state();
-    t.down(1, 200, 650);
-    t.move(1, 200 + t.reach, 650 + 0.4 * t.reach);
+    t.down(1, 190, 650);
+    t.move(1, 190 + t.reach, 650 + 0.4 * t.reach);
     t.read(DT, false);
     expect([t.steer, t.brake]).toEqual([1, 0]);
   });
@@ -116,14 +117,14 @@ describe('the stick', () => {
     const t = state(844, 390);
     t.down(1, 150, 280);
     t.move(1, 150 + t.reach, 280);
-    expect(t.down(2, 650, 280)).toBe('speed');
-    t.move(2, 690, 280 + t.reach);
+    expect(t.down(2, 350, 280)).toBe('speed');
+    t.move(2, 390, 280 + t.reach);
     t.read(DT, false);
     expect([t.steer, t.brake]).toEqual([1, 1]);
     t.up(1);
     t.read(DT, false);
     expect([t.steer, t.brake]).toEqual([0, 1]);
-    t.move(2, 690 - t.reach, 280 + t.reach);
+    t.move(2, 390 - t.reach, 280 + t.reach);
     t.read(DT, false);
     expect(t.steer).toBe(-1);
   });
@@ -140,6 +141,57 @@ describe('looking around', () => {
     const d = { x: 0, y: 0 };
     t.look(d);
     expect(d).toEqual({ x: 60, y: -10 });
+    t.look(d);
+    expect(d).toEqual({ x: 0, y: 0 });
+  });
+
+  it('has the half beside the stick for itself, at any height, on the side that the setting gives it', () => {
+    for (const [side, own, free] of [['left', 60, W - 60], ['right', W - 60, 60]] as const)
+      for (const y of [420, 600, H - 30]) {
+        const t = state();
+        t.side = side;
+        expect(t.down(1, own, y)).toBe('stick');
+        expect(t.down(2, free, y)).toBe('look');
+        t.move(1, own + (side === 'left' ? t.reach : -t.reach), y);
+        t.move(2, free + 20, y);
+        t.read(DT, false);
+        expect([Math.abs(t.steer), t.looking]).toEqual([1, true]);
+      }
+  });
+
+  it('has the whole picture on a lift, and takes over a thumb that steered before', () => {
+    const t = state();
+    t.down(1, 80, 700);
+    t.move(1, 80 + t.reach, 700);
+    t.roam(true);
+    t.read(DT, false);
+    expect([t.steer, t.shown, t.looking]).toEqual([0, false, true]);
+    const d = { x: 0, y: 0 };
+    t.look(d);
+    expect(d).toEqual({ x: 0, y: 0 });
+    t.up(1);
+    for (const [x, y] of [[20, 20], [60, H - 20], [W - 20, H - 20], [200, 400]]) {
+      expect(t.down(2, x, y)).toBe('look');
+      t.up(2);
+    }
+    t.roam(false);
+    expect(t.down(3, 80, 700)).toBe('stick');
+  });
+
+  it('does not jump when a second finger comes or the first one goes', () => {
+    const t = state();
+    t.roam(true);
+    const d = { x: 0, y: 0 };
+    t.down(1, 100, 300);
+    t.down(2, 300, 600);
+    t.look(d);
+    expect(d).toEqual({ x: 0, y: 0 });
+    t.move(1, 110, 300);
+    t.move(2, 200, 100);
+    t.look(d);
+    expect(d).toEqual({ x: 10, y: 0 });
+    t.up(1);
+    t.move(2, 250, 200);
     t.look(d);
     expect(d).toEqual({ x: 0, y: 0 });
   });
@@ -193,28 +245,28 @@ describe('buttons', () => {
 describe('in the air', () => {
   it('does not spin a skier who holds a turn over a crest', () => {
     const t = state();
-    t.down(1, 200, 700);
-    t.move(1, 200 + t.reach, 700);
+    t.down(1, 190, 700);
+    t.move(1, 190 + t.reach, 700);
     for (let i = 0; i < 60; i++) t.read(DT, false);
     t.read(DT, true);
     expect(t.airYaw).toBe(0);
-    t.move(1, 200 - t.reach, 700);
+    t.move(1, 190 - t.reach, 700);
     t.read(DT, true);
     expect(t.airYaw).toBe(-1);
   });
 
   it('does not spin a skier who lets a turn and a tuck go up there', () => {
     const t = state();
-    t.down(1, 200, 600);
-    t.move(1, 200 + t.reach, 600 - t.reach);
+    t.down(1, 190, 600);
+    t.move(1, 190 + t.reach, 600 - t.reach);
     for (let i = 0; i < 60; i++) t.read(DT, false);
     t.read(DT, true);
     for (let k = 10; k >= 0; k--) {
-      t.move(1, 200 + (t.reach * k) / 10, 600 - (t.reach * k) / 10);
+      t.move(1, 190 + (t.reach * k) / 10, 600 - (t.reach * k) / 10);
       t.read(DT, true);
       expect([Math.abs(t.airYaw), Math.abs(t.airPitch)]).toEqual([0, 0]);
     }
-    t.move(1, 200, 600 - t.reach);
+    t.move(1, 190, 600 - t.reach);
     t.read(DT, true);
     expect(t.airPitch).toBe(1);
   });
@@ -291,8 +343,8 @@ describe('Input', () => {
     vi.stubGlobal('addEventListener', () => {});
     const i = new Input(() => {});
     i.touch.size(W, H);
-    i.touch.down(1, 200, 700);
-    i.touch.move(1, 200 - i.touch.reach, 700 + i.touch.reach);
+    i.touch.down(1, 190, 700);
+    i.touch.move(1, 190 - i.touch.reach, 700 + i.touch.reach);
     const c = blank();
     i.read(DT, c);
     expect([c.steer, c.brake, c.back]).toEqual([-1, 1, true]);

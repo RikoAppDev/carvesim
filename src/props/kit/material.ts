@@ -15,6 +15,7 @@ import {
   Texture,
   UnsignedByteType,
   Vector3,
+  Vector4,
   type IUniform,
   type Side,
   type WebGLProgramParametersWithUniforms,
@@ -41,6 +42,8 @@ export const KIT = {
   uLit: { value: new Vector3(1.0, 0.56, 0.22) },
   /** Angle of one pixel, rad. */
   uKitPix: { value: 0.0008 },
+  /** Skier seen from the eye, m, and how far the nets in front of him thin out, 0..1. */
+  uSight: { value: new Vector4() },
 };
 
 let loading: Promise<void> | null = null;
@@ -139,6 +142,28 @@ export function hook(m: Material, key: string, fn: (s: Shader, r: WebGLRenderer)
     worldAmbient(s);
   };
   m.customProgramCacheKey = () => `${beforeKey.call(m)}|${key}`;
+}
+
+/** Lets nets and the cloths on them thin out around the line from the eye to the skier. Call after the renderer's patch. */
+export function thinInSight(m: Material): void {
+  const before = m.onBeforeCompile;
+  const key = m.customProgramCacheKey;
+  m.onBeforeCompile = (s, r) => {
+    before.call(m, s, r);
+    s.uniforms.uSight = KIT.uSight;
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uSight;').replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+      if (uSight.w > 0.0){
+        vec3 rel = -vViewPosition*mat3(viewMatrix);
+        float k = dot(rel,uSight.xyz)/max(dot(uSight.xyz,uSight.xyz),1e-3);
+        float aside = length(rel-uSight.xyz*k)/mix(0.45,1.3,clamp(k,0.0,1.0));
+        float open = uSight.w*(1.0-smoothstep(0.65,1.3,aside))*(1.0-smoothstep(1.02,1.14,k));
+        ${m.transparent ? 'diffuseColor.a *= 1.0-0.92*open;' : 'if (open > 0.03+0.97*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))))) discard;'}
+      }`,
+    );
+  };
+  m.customProgramCacheKey = () => `${key.call(m)}|sight`;
 }
 
 const VERT_PARS = /* glsl */ `

@@ -497,6 +497,11 @@ export class WorldRenderer {
     this.post.v.cut();
   }
 
+  /** The next picture shows another view: its exposure starts where it would end. */
+  cut(): void {
+    this.post.v.cut();
+  }
+
   update(dt: number, time: number, focus: V3): void {
     this.dt = dt;
     this.shared.uTime.value = time;

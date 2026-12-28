@@ -200,6 +200,11 @@ function dress(material: Material, kind: Surface, u: Record<string, IUniform>): 
           normal = normalize(abs(kD) * normal + sign(kD) * (dFdx(kH) * k1 + dFdy(kH) * k2) * -1.0);
         }` : ''}`
       : 'float kAo = vAo;';
+    /* Nobody stands in the eye of the camera: a body fades as a whole, and what is left of it does so close to the eye. */
+    if (kind === 'crowd')
+      shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+        float kGone = max(fract(vOutfit) / 0.99, 1.0 - smoothstep(0.46, 0.75, length(vViewPosition)));
+        if (kGone > 0.02 + 0.96 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;`);
     const snowUp = kind === 'cloth' ? '0.0' : 'smoothstep(0.35, 0.9, vBindN.y)';
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAG_COMMON}\n${crowd ? PALETTE_TEXTURE : PALETTE_UNIFORM}\n${atlas ? ZONE_FETCH : ''}\n${

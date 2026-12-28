@@ -3,6 +3,8 @@ import type { Sight } from '../character/avatar';
 import type { SkierState, TerrainSampler } from '../core/types';
 import type { CameraMode } from '../core/ui';
 import { EyeView, type Wish } from './eyes';
+import { Framing, HIGH_BACK, HIGH_UP, NEAREST, PACE, raise, type Shot } from './framing';
+import type { Occluders } from './occluders';
 import { Spring } from './spring';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -14,6 +16,14 @@ const NEAR_EYES = 0.03;
 /** From the eyes to the back of the helmet, m, and as far as the collar stays out of sight. */
 const HELMET = 0.28;
 const COLLAR = 0.05;
+/** Height of the middle of the trunk over the centre of mass, m. */
+const CHEST = 0.08;
+/** Room that the camera keeps to everything solid, m. */
+const SKIN = 0.24;
+/** What is looked at around the skier, m beyond the camera. */
+const AROUND = 3;
+/** Fastest turn of the picture between two cuts, rad/s. */
+const FASTEST = (115 * Math.PI) / 180;
 
 /**
  * Follow camera. The skier's position is taken almost without lag (only its height above the snow is smoothed),
@@ -27,8 +37,9 @@ export class CameraRig implements Wish {
   inside = false;
   /** It is at the eyes, where the own clothes look as they do for their wearer. */
   dressed = false;
+  /** The player has turned the view by hand. */
   dragged = false;
-  /** Set by the player with the mouse, decays back to zero. */
+  /** Turn of the view away from the direction of travel, rad. */
   orbitYaw = 0;
   orbitPitch = 0;
   shake = true;
@@ -38,19 +49,22 @@ export class CameraRig implements Wish {
   aim: number | null = null;
   /** Share of the way from the skier to the camera that is free of walls. */
   sight: ((ax: number, az: number, bx: number, bz: number, y: number) => number) | null = null;
-  /** Metres of branches between two places. */
-  branches: ((ax: number, az: number, bx: number, bz: number) => number) | null = null;
-  /** Turn and approach of the view that keep trees out of it while the skier lies, stands or walks among them. */
-  private readonly dodge = new Spring(0);
-  private readonly near = new Spring(1);
+  /** Counts the jumps of the picture to another view. */
+  cuts = 0;
+  /** Seconds until the skier gets off the lift that he sits on; 0 when he sits on none. */
+  leaves = 0;
+  /** 1 while a net lies between the camera and the skier. */
+  private readonly mesh = new Spring(0);
+  private around: Occluders | null = null;
+  private framing: Framing | null = null;
+  private readonly shot: Shot = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, dist: 5, height: 1.5, down: false, slow: false, held: false };
+  /** Direction of the last picture; null after a cut. */
+  private readonly facing = new THREE.Vector3();
+  private faced = false;
   /** 1 while the skier walks. */
   private readonly walk = new Spring(0);
   /** 1 while the skier lies, stands or walks: boughs in front of him may thin out. */
   private readonly slow = new Spring(0);
-  /** Compass direction of the view while it is turned, else null. */
-  private held: number | null = null;
-  private close = 1;
-  private looked = 0;
   private yaw = 0;
   private readonly yawRate = new Spring(0);
   private readonly dist = new Spring(5);
@@ -62,6 +76,8 @@ export class CameraRig implements Wish {
   /** Way from the centre of mass towards the skis, so that neither the head nor the feet stand still in the picture. */
   private readonly midX = new Spring(0);
   private readonly midZ = new Spring(0);
+  /** How far beyond the skier the camera looks, m. */
+  private readonly ahead = new Spring(1.2);
   private readonly look = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
   private readonly up = new THREE.Vector3();
@@ -73,9 +89,35 @@ export class CameraRig implements Wish {
 
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
+  /** How far the view can be turned down and up from here, rad: over the head, and until the skier is about to leave the picture. */
+  get lowest(): number {
+    return this.eyes.share === 1 ? this.eyes.lowest : -0.95;
+  }
+  get highest(): number {
+    return this.eyes.share === 1 ? this.eyes.highest : 0.6;
+  }
+
+  /** Gives the turn that keeps trees out of the view to the player who takes hold of it. */
+  yield(): number {
+    if (this.eyes.share === 1) return 0;
+    return this.framing?.yield() ?? 0;
+  }
+
+  /** What surrounds the skier, for a view that keeps him in sight. `branches`: metres of boughs between two places. */
+  surround(around: Occluders, height: (x: number, z: number) => number, branches: (ax: number, az: number, bx: number, bz: number) => number): void {
+    this.around = around;
+    this.framing = new Framing(around, height);
+    this.framing.branches = branches;
+  }
+
   /** Share by which boughs between the camera and the skier should thin out. */
   get reveal(): number {
     return this.eyes.share > 0 ? 0 : Math.max(0, Math.min(1, this.slow.x));
+  }
+
+  /** Share by which nets between the camera and the skier should thin out. */
+  get veil(): number {
+    return this.eyes.share > 0 ? 0 : Math.max(0, Math.min(1, this.mesh.x));
   }
 
   /** 0 in pictures that are wider than high, 1 on a phone held upright: there the height gives the view, not the width. */
@@ -86,6 +128,8 @@ export class CameraRig implements Wish {
   snap(s: SkierState): void {
     this.eyes.cut(this.mode === 'first' && s.mode !== 'crash');
     this.settle(s);
+    this.cuts++;
+    this.faced = false;
   }
 
   /** Puts the camera at rest behind the skier. */
@@ -100,10 +144,8 @@ export class CameraRig implements Wish {
     this.midX.set(0);
     this.midZ.set(0);
     this.fov.set(mix(60, 73, this.upright));
-    this.dodge.set(0);
-    this.near.set((this.close = 1));
     this.walk.set(s.mode === 'walk' ? 1 : 0);
-    this.held = null;
+    this.framing?.reset();
   }
 
   update(s: SkierState, terrain: TerrainSampler, dt: number, sight: Sight): void {
@@ -129,6 +171,7 @@ export class CameraRig implements Wish {
       if (eyes.share === 1) {
         this.inside = true;
         this.fromEyes(c, 1, 1);
+        this.faced = false;
         return;
       }
       if (within) {
@@ -142,7 +185,10 @@ export class CameraRig implements Wish {
     const travel = v > 1.5 && s.mode !== 'walk' ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
     const err = wrap(travel - this.yaw);
     const follow = 2.2 + Math.min(v, 30) * 0.09;
-    this.yaw = wrap(this.yaw + this.yawRate.to(err * follow, 9, dt) * dt);
+    /* The view does not turn round with a body that rolls to a stop or is thrown back by a net. */
+    const hold = !down ? 1 : Math.abs(err) > 1.8 ? 0 : Math.max(0, Math.min(1, (v - 1.5) / 7));
+    const rate = Math.max(-PACE, Math.min(PACE, err * follow * hold));
+    this.yaw = wrap(this.yaw + this.yawRate.to(rate, 9, dt) * dt);
 
     const [a, b] = s.skis;
     const on = s.mode === 'ski' && mode === 'chase' ? 0.5 : 0;
@@ -185,28 +231,57 @@ export class CameraRig implements Wish {
     dist = this.dist.to(dist, 3, dt);
     const moving = !down && (v > 2.5 || (s.mode !== 'idle' && s.mode !== 'ski' && s.mode !== 'walk'));
     this.slow.to(moving || mode === 'drone' ? 0 : 1, 5, dt);
-    if (moving) {
-      this.held = null;
-      this.close = 1;
-    } else if (this.branches && this.time - this.looked > 0.2) {
-      this.looked = this.time;
-      this.clearView(x, z, yaw, dist, down);
+    const { shot } = this;
+    const framing = mode === 'drone' ? null : this.framing;
+    if (framing) {
+      const roll = down ? 0.6 : 1;
+      shot.x = x;
+      shot.y = y + CHEST;
+      shot.z = z;
+      shot.vx = s.vel.x * roll;
+      shot.vy = s.vel.y * roll;
+      shot.vz = s.vel.z * roll;
+      shot.yaw = yaw;
+      shot.dist = dist;
+      shot.height = height - CHEST;
+      shot.down = down;
+      shot.slow = !moving;
+      shot.held = this.dragged;
+      this.around!.gather(x, z, dist + AROUND, this.leaves, s.vel.x, s.vel.z);
+      framing.update(shot, this.yawRate.x, dt);
+      yaw += framing.turn.x;
     }
-    const turn = this.held === null ? 0 : this.held - yaw;
-    yaw += this.dodge.to(this.dodge.x + wrap(turn - this.dodge.x), 4, dt);
-    if (Math.abs(this.dodge.x) > Math.PI) this.dodge.x = wrap(this.dodge.x);
-    dist *= this.near.to(this.close, 4, dt);
-    const slope = this.slopeAlong(terrain, x, z, yaw, 10);
-    const pitch = this.pitch.to(slope, 3.2, dt) + this.orbitPitch;
-
-    // Behind along the slope, so steep pitches do not put the camera above the skier's head.
-    const bx = -Math.sin(yaw) * Math.cos(pitch);
-    const by = -Math.sin(pitch);
-    const bz = Math.cos(yaw) * Math.cos(pitch);
     // Give the skier room on the inside of the turn.
     const off = this.side.to(mode === 'chase' ? s.lean * 0.55 : 0, 2.5, dt);
-    this.eye.set(x + bx * dist + Math.cos(yaw) * off, y + by * dist + height, z + bz * dist + Math.sin(yaw) * off);
-    const free = this.sight ? this.sight(x, z, this.eye.x, this.eye.z, this.eye.y) : 1;
+    this.stand(terrain, x, y, z, yaw, dist, height, off, dt);
+    if (framing) {
+      const cut = framing.cut;
+      let k = framing.approach(shot, this.eye.x, this.eye.y, this.eye.z, dt);
+      if (framing.cut && !cut) {
+        yaw = this.yaw + this.orbitYaw + (mode === 'side' ? Math.PI / 2 : 0) + framing.turn.x;
+        this.stand(terrain, x, y, z, yaw, dist, height, off, dt);
+        k = framing.approach(shot, this.eye.x, this.eye.y, this.eye.z, dt);
+      }
+      if (framing.cut) {
+        this.cuts++;
+        this.faced = false;
+      }
+      if (k < 1) this.eye.set(x + (this.eye.x - x) * k, shot.y + (this.eye.y - shot.y) * k + raise(k), z + (this.eye.z - z) * k);
+      this.eye.y += framing.over.x;
+      const { eye } = this;
+      this.around!.keepOff(eye, SKIN);
+      /* Pushed towards him it goes up instead of near. */
+      const flat = (eye.x - x) ** 2 + (eye.z - z) ** 2;
+      if (flat < NEAREST * NEAREST) eye.y = Math.max(eye.y, shot.y + Math.sqrt(NEAREST * NEAREST - flat));
+    }
+    if (framing) {
+      const { eye } = this;
+      const meshed = this.around!.meshed(shot.x, shot.y, shot.z, eye.x, eye.y, eye.z) ? 1 : 0;
+      if (framing.cut) this.mesh.set(meshed);
+      else this.mesh.to(meshed, meshed ? 14 : 5, dt);
+    }
+    const { x: bx, y: by, z: bz } = this.back;
+    const free = this.sight && !framing ? this.sight(x, z, this.eye.x, this.eye.z, this.eye.y) : 1;
     if (free < 1) {
       const k = Math.max(0.12, free - 0.5 / dist);
       this.eye.x = x + (this.eye.x - x) * k;
@@ -214,10 +289,23 @@ export class CameraRig implements Wish {
       this.eye.y = y + (this.eye.y - y) * k + (1 - k) * 1.2;
     }
     const ground = terrain.height(this.eye.x, this.eye.z) + 0.55;
-    if (this.eye.y < ground) this.eye.y = ground;
+    const sunk = Math.max(0, ground - this.eye.y);
+    this.eye.y += sunk;
 
-    const ahead = mode === 'side' ? 0 : (1.2 + v * 0.1) * (1 - 0.5 * walk);
+    const reach = 1.2 + v * 0.1;
+    /* A net stops the body at once, but not the eye of who watches. */
+    if (down) this.ahead.to(reach, 5, dt);
+    else this.ahead.set(reach);
+    const ahead = mode === 'side' ? 0 : this.ahead.x * (1 - 0.5 * walk);
     this.look.set(x - bx * ahead, y + 0.25 * (1 - walk) - by * ahead, z - bz * ahead);
+    if (sunk > 0 && this.orbitPitch > 0) {
+      /* The camera lies on the snow already: from here on it looks up instead of going down. */
+      const far = Math.hypot(this.look.x - this.eye.x, this.look.z - this.eye.z);
+      const up = Math.atan2(this.look.y - this.eye.y, far);
+      const more = Math.atan2(this.look.y - this.eye.y + sunk, far) - up;
+      this.look.y = this.eye.y + far * Math.tan(up + Math.min(more, this.orbitPitch));
+    }
+    this.steady(dt);
     if (this.shake && !calm && v > 18 && s.mode === 'ski') {
       const a = Math.min(1, (v - 18) / 25) * 0.012 * dist * 0.2;
       this.look.y += a * (Math.sin(this.time * 41) + Math.sin(this.time * 67));
@@ -253,29 +341,42 @@ export class CameraRig implements Wish {
     c.updateProjectionMatrix();
   }
 
-  /** Picks the view with the fewest branches in front of the skier, near the present one if possible. */
-  private clearView(x: number, z: number, yaw: number, dist: number, down: boolean): void {
-    const now = this.held === null ? 0 : wrap(this.held - yaw);
-    // Whoever is about to ski on needs a view along the skis more than one without any twig.
-    const most = down ? 6 : 2;
-    const cost = (a: number, k: number) =>
-      this.branches!(x, z, x - Math.sin(yaw + a) * dist * k, z + Math.cos(yaw + a) * dist * k) + (down ? 0.25 : 0.8) * Math.abs(a) + 0.35 * Math.abs(wrap(a - now)) + (1 - k) * 2;
-    let best = now;
-    let close = this.close;
-    let least = Math.abs(now) > (most * Math.PI) / 6 + 0.3 ? Infinity : cost(now, close) - 0.6;
-    for (let k = 1; k > 0.5; k -= 0.45) {
-      for (let i = -most; i <= most; i++) {
-        const c = cost((i * Math.PI) / 6, k);
-        if (c < least) {
-          least = c;
-          best = (i * Math.PI) / 6;
-          close = k;
-        }
-      }
-    }
-    this.close = close;
-    this.held = best === 0 ? null : wrap(yaw + best);
+  /** Finds the place of the camera with nothing in the way, and the direction from the skier back to it along the slope. */
+  private stand(terrain: TerrainSampler, x: number, y: number, z: number, yaw: number, dist: number, height: number, off: number, dt: number): void {
+    const { back, eye, framing } = this;
+    const slope = this.slopeAlong(terrain, x, z, yaw, 10);
+    if (framing?.cut) this.pitch.set(slope);
+    const pitch = this.pitch.to(slope, 3.2, dt) + this.orbitPitch;
+    // Behind along the slope, so steep pitches do not put the camera above the skier's head.
+    back.set(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    eye.set(x + back.x * dist + Math.cos(yaw) * off, y + back.y * dist + height, z + back.z * dist + Math.sin(yaw) * off);
+    const high = framing ? framing.rise.x : 0;
+    if (high < 1e-3) return;
+    eye.x += (x - Math.sin(yaw) * HIGH_BACK - eye.x) * high;
+    eye.y += (y + CHEST + HIGH_UP - eye.y) * high;
+    eye.z += (z + Math.cos(yaw) * HIGH_BACK - eye.z) * high;
   }
+  private readonly back = new THREE.Vector3();
+
+  /** Lets the picture turn no faster than an eye can follow. */
+  private steady(dt: number): void {
+    const { facing, to } = this;
+    to.subVectors(this.look, this.eye);
+    const far = to.length();
+    to.divideScalar(far || 1);
+    const angle = this.faced ? facing.angleTo(to) : 0;
+    const most = FASTEST * dt;
+    if (angle > most) {
+      /* On the great circle from the last direction to the wanted one. */
+      const k = Math.sin(most) / Math.sin(angle);
+      const j = Math.sin(angle - most) / Math.sin(angle);
+      to.multiplyScalar(k).addScaledVector(facing, j).normalize();
+      this.look.copy(this.eye).addScaledVector(to, far);
+    }
+    facing.copy(to);
+    this.faced = true;
+  }
+  private readonly to = new THREE.Vector3();
 
   private apply(c: THREE.PerspectiveCamera, roll: number, fov: number): void {
     c.position.copy(this.eye);

@@ -52,6 +52,16 @@ describe('PadState', () => {
     expect([state.jump, state.push, state.feet, state.active]).toEqual([true, true, true, true]);
   });
 
+  it('looks around with the right stick', () => {
+    const p = fake();
+    const { state, read } = rig(p);
+    p.axes = [0, 0, 0.6, -1];
+    read();
+    expect(state.lookX).toBeGreaterThan(0.2);
+    expect(state.lookX).toBeLessThan(0.6);
+    expect([state.lookY, state.steer, Math.abs(state.pitch), state.active]).toEqual([1, 0, 0, true]);
+  });
+
   it('keeps a resting trigger and a drifting stick from counting as use', () => {
     const p = fake();
     const { state, read } = rig(p);

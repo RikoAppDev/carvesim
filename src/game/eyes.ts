@@ -51,6 +51,8 @@ export const FRAME = {
   under: 100,
   /** Deepest look over the shoulder, and the look over the shoulder by itself: nobody sees the own back. */
   floorBack: 32,
+  /** Highest look. */
+  up: 65,
   back: 14,
   /** Fastest turn of the view by itself, per second. */
   fastest: 74,
@@ -83,6 +85,9 @@ export class EyeView {
   pitch = 0;
   roll = 0;
   fov = 86;
+  /** Range in which the player can turn the view up and down now, rad. */
+  lowest = -0.95;
+  highest = 0.95;
   /** 1: seen out of the eyes, 0: from outside, in between on the way from one to the other. */
   share = 0;
   /** The same for direction and width of the picture, which start and end softly. */
@@ -162,7 +167,8 @@ export class EyeView {
     const turned = this.turn.x;
     this.lead.to(lead, 4, dt);
     this.turn.within(turned + wrap(want - turned), FRAME.neck, most - Math.abs(this.lead.v), dt);
-    const hand = wish.dragged ? 30 : 4;
+    /* What comes from the game or goes back by itself is soft already. */
+    const hand = wish.dragged ? 30 : 12;
     const orbit = this.orbitYaw.within(wish.orbitYaw, hand, wish.dragged ? Infinity : Math.max(0.2, most - Math.abs(this.turn.v + this.lead.v)), dt);
     const aside = soft(orbit, FRAME.round * DEG);
     this.yaw = this.turn.x + this.lead.x + aside;
@@ -181,7 +187,10 @@ export class EyeView {
     const back = smooth(45, 100, Math.abs(aside) / DEG);
     const deepest = FRAME.under * DEG - high / 2;
     const floor = deepest + (FRAME.floorBack * DEG - deepest) * back;
-    this.pitch = clamp(level + (-FRAME.back * DEG - level) * back + this.orbitPitch.to(wish.orbitPitch, hand, dt), -floor, 65 * DEG);
+    const rest = level + (-FRAME.back * DEG - level) * back;
+    this.lowest = Math.min(0, -floor - rest);
+    this.highest = Math.max(0, FRAME.up * DEG - rest);
+    this.pitch = clamp(rest + this.orbitPitch.to(wish.orbitPitch, hand, dt), -floor, FRAME.up * DEG);
   }
 
   private follow(i: number, eye: number, expected: number, dt: number): void {

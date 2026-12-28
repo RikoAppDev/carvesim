@@ -8,13 +8,33 @@ import { crowdMaterial, crowdPalette, crowdVertex } from './materials';
 import { getModel, type MeshName } from './model';
 import { crowdOutfit, OUTFITS } from './outfits';
 import { Bind, skinRows } from './skinning';
-import { BONES, PoseSolver } from './solver';
+import { B, BONES, PoseSolver } from './solver';
 
 /** Upper distance of each level at a 60 degree field of view, m. */
 const LOD_END = [34, 105, 1400];
 const NAMES: readonly MeshName[] = ['lod1', 'lod2', 'lod3'];
 const SHADOW_END = 130;
 const WIDTH = BONES * 3 + 1;
+
+/** Distance of the eye from the axis of a body at which it is gone and at which it is whole, m. */
+const GONE = 0.6;
+const WHOLE = 0.95;
+
+/** Share by which somebody has faded out whose axis is `d` metres from the eye. */
+export function faded(d: number): number {
+  const k = Math.max(0, Math.min(1, (WHOLE - d) / (WHOLE - GONE)));
+  return k * k * (3 - 2 * k);
+}
+
+/** Distance of a point from the line between head and hips. */
+function away(p: PoseSolver, x: number, y: number, z: number): number {
+  const { pos, origin } = p;
+  const h = B.head * 3, q = B.pelvis * 3;
+  const hx = origin[0] + pos[h], hy = origin[1] + pos[h + 1], hz = origin[2] + pos[h + 2];
+  const dx = origin[0] + pos[q] - hx, dy = origin[1] + pos[q + 1] - hy, dz = origin[2] + pos[q + 2] - hz;
+  const t = Math.max(0, Math.min(1, ((x - hx) * dx + (y - hy) * dy + (z - hz) * dz) / (dx * dx + dy * dy + dz * dz || 1)));
+  return Math.hypot(x - hx - dx * t, y - hy - dy * t, z - hz - dz * t);
+}
 
 interface Slot {
   solver: PoseSolver;
@@ -152,7 +172,9 @@ export class Crowd {
       this.data[o] = at.x - root.x;
       this.data[o + 1] = at.y - root.y;
       this.data[o + 2] = at.z - root.z;
-      this.data[o + 3] = this.wear.get(s) ?? slot.outfit;
+      /* Who shares the chair stays; only what comes too near of them goes, pixel by pixel. */
+      const fade = d * zoom < 3 && !s.lift?.seat ? faded(away(slot.solver, cx, cy, cz)) : 0;
+      this.data[o + 3] = (this.wear.get(s) ?? slot.outfit) + 0.99 * fade;
       if (seen) {
         this.push(d < LOD_END[0] ? 0 : d < LOD_END[1] ? 1 : 2, row);
         this.visible++;

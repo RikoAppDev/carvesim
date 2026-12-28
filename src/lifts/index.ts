@@ -1596,7 +1596,7 @@ export class LiftSystem {
   }
 
   /** Boards beside the ramps, for the free view. */
-  private readonly boards: { x: number; z: number; hx: number; hz: number }[] = [];
+  readonly boards: { x: number; z: number; hx: number; hz: number }[] = [];
 
   /** Number of standing carriers and boards between a skier and a point of view in his neighbourhood. */
   screen(ax: number, az: number, bx: number, bz: number): number {

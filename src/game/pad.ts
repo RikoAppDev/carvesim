@@ -46,6 +46,9 @@ export function padPrompt(text: string): string {
 export class PadState {
   steer = 0;
   pitch = 0;
+  /** Right stick, positive to the right and up. */
+  lookX = 0;
+  lookY = 0;
   tuck = 0;
   brake = 0;
   wedge = 0;
@@ -78,6 +81,8 @@ export class PadState {
     let found = false;
     let x = 0;
     let y = 0;
+    let u = 0;
+    let v = 0;
     for (let k = 0; k < pads.length; k++) {
       const p = pads[k];
       if (!p || !p.connected || p.mapping !== 'standard') continue;
@@ -85,6 +90,8 @@ export class PadState {
       for (let i = 0; i < BUTTONS; i++) value[i] = Math.max(value[i], p.buttons[i]?.value ?? 0);
       if (Math.abs(p.axes[0] ?? 0) > Math.abs(x)) x = p.axes[0];
       if (Math.abs(p.axes[1] ?? 0) > Math.abs(y)) y = p.axes[1];
+      if (Math.abs(p.axes[2] ?? 0) > Math.abs(u)) u = p.axes[2];
+      if (Math.abs(p.axes[3] ?? 0) > Math.abs(v)) v = p.axes[3];
     }
     this.lost = this.present && !found;
     this.present = found;
@@ -104,13 +111,15 @@ export class PadState {
 
     this.steer = stick(x);
     this.pitch = -stick(y);
+    this.lookX = stick(u);
+    this.lookY = -stick(v);
     this.tuck = trigger(value[BUTTON.rt]);
     this.brake = trigger(value[BUTTON.lt]);
     this.wedge = trigger(value[BUTTON.lb]);
     this.jump = value[BUTTON.a] > 0.5;
     this.push = value[BUTTON.rt] > 0.3;
     this.feet = value[BUTTON.b] > 0.5;
-    this.active = down !== 0 || Math.abs(x) > USED || Math.abs(y) > USED || this.tuck > USED || this.brake > USED;
+    this.active = down !== 0 || Math.abs(x) > USED || Math.abs(y) > USED || Math.abs(u) > USED || Math.abs(v) > USED || this.tuck > USED || this.brake > USED;
 
     for (let i = 0; i < PRESSES.length; i++) if (fresh & (1 << PRESSES[i][0])) act(PRESSES[i][1]);
     if (value[BUTTON.rb] <= 0.5) this.restart = 0;

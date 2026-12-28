@@ -137,6 +137,11 @@ export class Props {
     this.course.countdown(seconds);
   }
 
+  /** Nets thin out around the way of so many metres from the eye to the skier; `amount` 0..1. */
+  thin(x: number, y: number, z: number, amount: number): void {
+    KIT.uSight.value.set(x, y, z, amount);
+  }
+
   /** Markers and nets as they were before the run. */
   reset(): void {
     this.markers.reset();

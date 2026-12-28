@@ -9,7 +9,7 @@ import type { Slope } from '../game/ground';
 import { COUNTDOWN } from '../game/race';
 import { Bodies } from './bodies';
 import { Geo, MATS, type Mat } from './kit/geo';
-import { hook, type Patch } from './kit/material';
+import { hook, type Patch, thinInSight } from './kit/material';
 import { Lods, Pool, type View } from './kit/pool';
 import { fitText, SignSheet } from './kit/signs';
 import { fill, FINE, NetRun, Nets, ribbon, type Ribbon } from './nets';
@@ -208,6 +208,7 @@ export class Course {
     const net = new MeshStandardMaterial({ map: netTexture(), vertexColors: true, transparent: true, side: DoubleSide, forceSinglePass: true, roughness: 0.75, depthWrite: false });
     net.name = 'net';
     patch?.(net);
+    thinInSight(net);
     this.netMesh = this.mesh(net, 'nets', false);
     const dye = new MeshStandardMaterial({ color: 0xffffff, vertexColors: true, transparent: true, depthWrite: false, roughness: 0.85 });
     dye.name = 'dye';
@@ -241,6 +242,7 @@ export class Course {
     this.signs = new SignSheet(1024, 1024, true);
     BRANDS.forEach((b, i) => this.brand(i, b));
     const sm = this.signs.material(patch);
+    thinInSight(sm);
     sm.side = DoubleSide;
     this.banners = this.mesh(sm, 'course-banners', false);
     this.nets = new Nets(this.netMesh, this.banners, this.pole, terrain);

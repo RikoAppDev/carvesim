@@ -9,7 +9,6 @@ const DRAWN = {
   side: glass(way('M20 32H9M14 27l-5 5 5 5M44 32h11M50 27l5 5-5 5')),
   up: glass(way('M32 20V9M27 14l5-5 5 5')),
   down: glass(way('M32 44v11M27 50l5 5 5-5')),
-  both: glass(way('M32 20V9M27 14l5-5 5 5M32 44v11M27 50l5 5 5-5')),
   look: glass(way('M19 24q13-10 26 0M23 17.500L18.500 24l7.500 1.500M41 17.500l4.500 6.500-7.500 1.500')),
 };
 
@@ -26,8 +25,8 @@ export function fingerTable(t: (k: string) => string): HTMLElement {
     row(drawn('down'), 'fg_stop'),
     row(button('jump'), 'fg_jump'),
     row(button('wedge'), 'fg_wedge'),
-    row(drawn('both'), 'fg_second'),
     row(drawn('look'), 'fg_look'),
+    row(drawn('look'), 'fg_second'),
     row(button('chair_lift'), 'fg_more'),
   );
 }

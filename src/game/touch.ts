@@ -5,7 +5,7 @@ import type { LiftCue } from '../lifts';
 /** What a button does for as long as a finger is on it. */
 export type TouchHold = 'jump' | 'wedge' | 'go';
 /**
- * stick: steers, brakes and pushes. speed: a second thumb below, only brakes and pushes. look: turns the view.
+ * stick: steers, brakes and pushes. speed: a second thumb beside it, only brakes and pushes. look: turns the view.
  * hold: on a button; as long as no other finger steers it does that too, so that one thumb can jump out of a turn.
  */
 export type TouchRole = 'none' | 'stick' | 'speed' | 'look' | 'hold';
@@ -31,8 +31,9 @@ const REACH_MIN = 54;
 const REACH_MAX = 78;
 /** Deflection in a corner of the picture, where there is less room than that. */
 const REACH_CORNER = 26;
-/** Share of the height above which a finger looks around instead of steering. */
+/** Share of the height above which a finger looks around on the side of the stick too, and share of the width that is this side. */
 const LOOK = 0.4;
+const SIDE = 0.5;
 /** Trembling of a resting thumb, as a share of the reach. */
 const DEAD = 0.07;
 /** Share of the steering that grows evenly; the rest grows with the third power, so that small angles are fine and full ones close. */
@@ -76,6 +77,8 @@ export class TouchState {
   airPitch = 0;
   /** The view is held by a finger. */
   looking = false;
+  /** Side of the picture that belongs to the stick; on the other one every finger looks around. */
+  side: 'left' | 'right' = 'left';
 
   /** The stick as it is drawn: its centre and the thumb, CSS px. */
   shown = false;
@@ -86,6 +89,8 @@ export class TouchState {
   reach = 64;
 
   private readonly fingers: Finger[] = Array.from({ length: MOST }, () => ({ id: -1, role: 'none', hold: null, x: 0, y: 0, cx: 0, cy: 0, seen: false }));
+  /** Nothing can be steered, so every finger looks around. */
+  private free = false;
   private w = 390;
   private h = 844;
   /** Way of the looking finger since `look` was asked, CSS px. */
@@ -107,6 +112,28 @@ export class TouchState {
     this.reach = Math.max(REACH_MIN, Math.min(REACH_MAX, REACH * Math.min(w, h)));
   }
 
+  /** Shorter side of the picture, CSS px. */
+  get narrow(): number {
+    return Math.min(this.w, this.h);
+  }
+
+  /** On a lift there is nothing to steer. A thumb that has steered until then looks around from where it is. */
+  roam(on: boolean): void {
+    if (on === this.free) return;
+    this.free = on;
+    if (!on) return;
+    for (const f of this.fingers) {
+      if (f.role !== 'stick' && f.role !== 'speed') continue;
+      f.role = 'none';
+      if (!this.has('look')) f.role = 'look';
+      else f.id = -1;
+    }
+  }
+
+  private looks(x: number, y: number): boolean {
+    return this.free || y < this.h * LOOK || (this.side === 'left' ? x > this.w * SIDE : x < this.w * (1 - SIDE));
+  }
+
   /** Number of fingers that count. */
   get count(): number {
     let n = 0;
@@ -122,7 +149,7 @@ export class TouchState {
     if (!f) return 'none';
     let role: TouchRole = 'hold';
     if (!hold) {
-      if (y < this.h * LOOK) role = this.has('look') ? 'none' : 'look';
+      if (this.looks(x, y)) role = this.has('look') ? 'none' : 'look';
       else role = this.has('stick') ? (this.has('speed') ? 'none' : 'speed') : 'stick';
       if (role === 'none') return role;
     }

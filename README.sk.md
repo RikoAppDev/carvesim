@@ -43,7 +43,7 @@ Strediská: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des R
 
 ### Dotyk
 
-S telefónom na výšku stačí jeden palec. Na šírku môže druhý palec riadiť rýchlosť.
+Stačí jeden palec. Druhým sa môžeš popritom rozhliadať.
 
 | Akcia | Prsty |
 |---|---|
@@ -51,7 +51,7 @@ S telefónom na výšku stačí jeden palec. Na šírku môže druhý palec riad
 | Odpich, potom zjazdový postoj; posun v rade a výstup z lanovky | potiahni hore |
 | Brzdenie; úplne dole zastavenie naprieč svahom | potiahni nadol |
 | Skok | podrž a pusti tlačidlo Skok, potiahnutím na ňom zatáčaš |
-| Rozhliadnutie | potiahni prstom v hornej časti obrazu |
+| Rozhliadnutie | potiahni prstom v hornej časti obrazu alebo na polovici s tlačidlom, na lanovke kdekoľvek |
 | Lanovka, lyže, cesta na zjazdovku, pluh, mapa, pohľad, reštart | tlačidlá, ktoré sa ukážu, keď sa dajú použiť |
 
 Na notebooku s dotykovou obrazovkou sa ovládanie ukáže pri prvom dotyku v hre a zmizne pri prvom klávese. Zatiaľ je vyskúšané so simulovanými prstami v prehliadačoch Chromium a WebKit a v Safari v simulátore iPhonu, na skutočných telefónoch ešte nie.

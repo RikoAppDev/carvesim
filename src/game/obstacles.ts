@@ -4,6 +4,7 @@ import { replaced, stationZones } from '../lifts/layout';
 import { BODY } from '../props/bodies';
 import type { NetRun } from '../props/nets';
 import { footprint } from '../props/plan';
+import { flagsOf, HIDES, NET, type Shapes } from './occluders';
 import { boughs, treeHeight, treeSeed, treeVariant, treeWidth, trunkRadius } from '../render/tree-outline';
 
 export type Solid = 'tree' | 'pylon' | 'building' | 'person';
@@ -72,6 +73,9 @@ const DEEP = 10;
 const TREE = 5;
 /** Values per wall: both ends, outward normal, height. */
 const WALL = 7;
+/** Half thickness of the rails around the queues, whose posts reach up to here, m. */
+const RAIL = 0.085;
+const RAIL_TOP = 1.05;
 
 const box = new Float64Array(4);
 /** Result of `cross`: share of the way, normal, nearest point and whether it lies on a long side. */
@@ -254,6 +258,9 @@ export class Obstacles {
   private runs: readonly NetRun[] = [];
   private hung = new Int32Array(0);
   private netGrid: Grid | null = null;
+  /** Last search in which a piece of net was met: it lies in more than one cell. */
+  private met = new Int32Array(0);
+  private search = 0;
 
   private readonly found = new Int32Array(4096);
   private readonly hit: Hit = { kind: 'tree', nx: 0, nz: 0, depth: 0, t: 1, x: 0, z: 0, r: 0, padded: false, flat: false };
@@ -326,8 +333,12 @@ export class Obstacles {
   }
   private readonly houseGrid: Grid;
 
+  /** Counts the courses that were set. */
+  course = 0;
+
   /** Structures and nets of the course that is set; empty lists without one. */
   setCourse(bodies: ArrayLike<number>, runs: readonly NetRun[]): void {
+    this.course++;
     this.extra = bodies;
     this.extraGrid = bodies.length ? grid(bodies) : null;
     this.runs = runs;
@@ -336,6 +347,8 @@ export class Obstacles {
       for (let i = 0; i + 1 < r.n; i++) list.push(k, i);
     });
     const h = (this.hung = new Int32Array(list));
+    this.met = new Int32Array(h.length / 2);
+    this.search = 0;
     this.netGrid = h.length
       ? new Grid(12, h.length / 2, (i) => {
           const s = runs[h[i * 2]];
@@ -603,6 +616,67 @@ export class Obstacles {
       sum += Math.max(0, Math.min(l, along + half) - Math.max(0, along - half));
     }
     return sum;
+  }
+
+  /** Everything fixed within `r` of a point, for the camera: trunks, walls, posts and boards at their heights in the world. */
+  shapes(x: number, z: number, r: number, ground: (x: number, z: number) => number, out: Shapes): void {
+    const { found, trees: t, walls: w } = this;
+    let n = this.forest.gather(x - r, z - r, x + r, z + r, found);
+    for (let k = 0; k < n; k++) {
+      const o = found[k] * TREE;
+      if (Math.abs(t[o] - x) > r || Math.abs(t[o + 1] - z) > r) continue;
+      const y = ground(t[o], t[o + 1]);
+      out.bar(t[o], t[o + 1], t[o], t[o + 1], t[o + 2], y - 1, y + t[o + 4] * 0.9, flagsOf(0, t[o + 2]));
+    }
+    this.shapesOf(this.fixed, this.fixedGrid, x, z, r, ground, out);
+    if (this.extraGrid) this.shapesOf(this.extra, this.extraGrid, x, z, r, ground, out);
+    n = this.wallGrid.gather(x - r, z - r, x + r, z + r, found);
+    for (let k = 0; k < n; k++) {
+      const o = found[k] * WALL;
+      const y = ground((w[o] + w[o + 2]) / 2, (w[o + 1] + w[o + 3]) / 2);
+      /* The eaves and the roof belong to it. */
+      out.bar(w[o], w[o + 1], w[o + 2], w[o + 3], 0.05, y - 6, y + w[o + 6] + 4, HIDES);
+    }
+  }
+
+  private shapesOf(b: ArrayLike<number>, g: Grid, x: number, z: number, r: number, ground: (x: number, z: number) => number, out: Shapes): void {
+    const n = g.gather(x - r, z - r, x + r, z + r, this.found);
+    for (let k = 0; k < n; k++) {
+      const o = this.found[k] * BODY;
+      if (Math.min(b[o], b[o + 2]) > x + r || Math.max(b[o], b[o + 2]) < x - r || Math.min(b[o + 1], b[o + 3]) > z + r || Math.max(b[o + 1], b[o + 3]) < z - r) continue;
+      const length = Math.hypot(b[o + 2] - b[o], b[o + 3] - b[o + 1]);
+      const y = ground((b[o] + b[o + 2]) / 2, (b[o + 1] + b[o + 3]) / 2);
+      const rail = length === 0 && b[o + 6] === 50 && b[o + 4] < RAIL;
+      out.bar(b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], y + (b[o + 5] || -1), y + (rail ? RAIL_TOP : b[o + 6]), flagsOf(length, b[o + 4]));
+    }
+  }
+
+  /** The nets within `r` of a point as they hang now. */
+  meshes(x: number, z: number, r: number, out: Shapes): void {
+    if (!this.netGrid) return;
+    const { found, hung } = this;
+    const e = r + DEEP;
+    const n = this.netGrid.gather(x - e, z - e, x + e, z + e, found);
+    this.search++;
+    for (let k = 0; k < n; k++) {
+      if (this.met[found[k]] === this.search) continue;
+      this.met[found[k]] = this.search;
+      const o = found[k] * 2;
+      const run = this.runs[hung[o]];
+      const i = hung[o + 1];
+      const j = i + 1;
+      for (let row = 0; row < run.rows && row < run.sheets.length; row++) {
+        const a = run.row(row, i);
+        const b = run.row(row, j);
+        const ax = run.x[i] + run.nx[i] * a;
+        const az = run.z[i] + run.nz[i] * a;
+        const bx = run.x[j] + run.nx[j] * b;
+        const bz = run.z[j] + run.nz[j] * b;
+        if (Math.min(ax, bx) > x + r || Math.max(ax, bx) < x - r || Math.min(az, bz) > z + r || Math.max(az, bz) < z - r) continue;
+        const y = (run.y[i] + run.y[j]) / 2;
+        out.bar(ax, az, bx, bz, 0.03, y - 0.3, y + run.top, HIDES | NET);
+      }
+    }
   }
 
   /** Share of the way from a to b that is free of buildings, 1 when nothing is in between. */

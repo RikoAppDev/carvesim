@@ -45,7 +45,7 @@ Resorts: Jasná, Wengen (Lauberhorn), Kitzbühel (Streif), Verbier (Bec des Ross
 
 ### Touch
 
-One thumb is enough with the phone upright. On its side the second thumb can take over the speed.
+One thumb is enough. The other one can look around meanwhile.
 
 | Action | Fingers |
 |---|---|
@@ -53,7 +53,7 @@ One thumb is enough with the phone upright. On its side the second thumb can tak
 | Push off, then tuck; move up in a queue, get off a lift | slide up |
 | Brake; all the way down: stop across the slope | slide down |
 | Jump | hold and release the jump button, sliding on it steers |
-| Look around | drag in the upper part of the picture |
+| Look around | drag in the upper part of the picture or on the half with the button, on a lift anywhere |
 | Take a lift, get on and off, skip the ride, way to the run, skis on | one button in the place of the jump button, when it is of use |
 | Map | tap the small map |
 | Skis off, view, leave a queue, rules on the slope | in the pause |
