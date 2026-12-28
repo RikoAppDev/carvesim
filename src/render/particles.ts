@@ -164,8 +164,9 @@ void main(){
   vec3 view = mat3(viewMatrix)*rel;
   float dist = -view.z;
   float sun = sunTap(rel,0.5);
-  // The camera of a pursuer flies through the cloud; it must not blind the player.
-  float near = smoothstep(0.6,3.4,dist)*smoothstep(0.25*R+0.15,1.1*R+0.7,dist);
+  // The camera of a pursuer flies through the cloud; it must not blind the player. From the eyes the own skis throw it up two metres away.
+  float eyes = 1.0-smoothstep(1.0,1.3,length(uFocus));
+  float near = smoothstep(mix(0.6,0.5,eyes),mix(3.4,1.6,eyes),dist)*smoothstep(0.25*R+0.15,1.1*R+0.7,dist);
   // Nor may it hide the skier: what drifts between the camera and the body is thinner.
   float along = dot(rel,uFocus)/max(dot(uFocus,uFocus),0.01);
   float aside = length(rel-uFocus*along)-0.4*R;

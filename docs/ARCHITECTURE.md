@@ -196,6 +196,18 @@ A skier who was put somewhere (start, restart, jump on the map, skis just put on
 
 While the skier is slow, branches between him and the camera thin out (`WorldRenderer.reveal`, `uFocus` in the tree shader); trunks stay.
 
+## View from the eyes
+
+`EyeView` (`src/game/eyes.ts`) is the camera in the head, `CameraRig` leads into it and out of it. `SkierAvatar.sight()` tells where the drawn eyes, ski tips and grips are, so the camera follows the drawn figure and not an estimate from the centre of mass.
+
+- Place: the drawn eyes. Only what the head does beyond the speed of the skier is softened (60 1/s), so nothing lags behind at speed.
+- Direction: a neck of its own. It goes along with 75 % of the twist between trunk and travel, looks a quarter of a second ahead on the arc, tilts with 28 % of the lean and never turns by itself faster than 74 degrees per second.
+- Picture: the lower edge lies just below ski tips and grips, the upper one above the horizon. That takes 82 to 94 degrees on a slope; where both do not fit, the horizon stays. All angles are in `FRAME`.
+- Body: `SkierAvatar.wear()` draws clothes and gear without head, goggles and neck. The whole meshes leave layer 0 but keep `SHADOW_LAYER`, so the shadow has a head. New meshes for the wearer must not get `SHADOW_LAYER`, or their shadow is drawn twice.
+- On the way in, between helmet and eyes, only the skis are drawn: the camera would look into the collar.
+- In a fall the camera leaves the head within 0.45 s and shows the skier from behind until the skis are back under the body.
+- The near plane is 3 cm in the head and 15 cm outside. The depth buffer is reversed floating point, so the distance loses nothing.
+
 ## Ragdoll points
 
 0 head, 1 neck, 2 pelvis, 3 L shoulder, 4 L elbow, 5 L hand, 6 R shoulder, 7 R elbow, 8 R hand, 9 L hip, 10 L knee, 11 L ankle, 12 R hip, 13 R knee, 14 R ankle.

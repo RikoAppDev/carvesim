@@ -1,34 +1,33 @@
 import * as THREE from 'three';
+import type { Sight } from '../character/avatar';
 import type { SkierState, TerrainSampler } from '../core/types';
 import type { CameraMode } from '../core/ui';
-
-/** Exact critically damped spring, stable at any frame rate. */
-class Spring {
-  v = 0;
-  constructor(public x = 0) {}
-  to(target: number, omega: number, dt: number): number {
-    const e = Math.exp(-omega * dt);
-    const d = this.x - target;
-    const c = this.v + omega * d;
-    this.x = target + (d + c * dt) * e;
-    this.v = (c - omega * (d + c * dt)) * e;
-    return this.x;
-  }
-  set(x: number): void {
-    this.x = x;
-    this.v = 0;
-  }
-}
+import { EyeView, type Wish } from './eyes';
+import { Spring } from './spring';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 
+/** Nearest thing drawn, m: from the eyes a glove or a sleeve in front of the face. */
+export const NEAR = 0.15;
+const NEAR_EYES = 0.03;
+/** From the eyes to the back of the helmet, m, and as far as the collar stays out of sight. */
+const HELMET = 0.28;
+const COLLAR = 0.05;
+
 /**
  * Follow camera. The skier's position is taken almost without lag (only its height above the snow is smoothed),
  * and the lag sits in the viewing angle, so the skier never drifts across the screen at speed.
+ * In the mode 'first' it sits in the head of the skier and leaves it only for a fall and for getting up.
  */
-export class CameraRig {
+export class CameraRig implements Wish {
   mode: CameraMode = 'chase';
+  readonly eyes = new EyeView();
+  /** The camera is so near to the head that head and helmet would stand in the picture. */
+  inside = false;
+  /** It is at the eyes, where the own clothes look as they do for their wearer. */
+  dressed = false;
+  dragged = false;
   /** Set by the player with the mouse, decays back to zero. */
   orbitYaw = 0;
   orbitPitch = 0;
@@ -66,13 +65,17 @@ export class CameraRig {
   private readonly look = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
   private readonly up = new THREE.Vector3();
+  private readonly gaze = new THREE.Quaternion();
+  private readonly angles = new THREE.Euler(0, 0, 0, 'YXZ');
   private time = 0;
+  /** View from outside that is left for the eyes or comes after them. */
+  private outside: CameraMode = 'chase';
 
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
   /** Share by which boughs between the camera and the skier should thin out. */
   get reveal(): number {
-    return this.mode === 'first' ? 0 : Math.max(0, Math.min(1, this.slow.x));
+    return this.eyes.share > 0 ? 0 : Math.max(0, Math.min(1, this.slow.x));
   }
 
   /** 0 in pictures that are wider than high, 1 on a phone held upright: there the height gives the view, not the width. */
@@ -81,6 +84,12 @@ export class CameraRig {
   }
 
   snap(s: SkierState): void {
+    this.eyes.cut(this.mode === 'first' && s.mode !== 'crash');
+    this.settle(s);
+  }
+
+  /** Puts the camera at rest behind the skier. */
+  private settle(s: SkierState): void {
     this.yaw = s.speed > 2 ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
     this.yawRate.set(0);
     this.dist.set(mix(5.2, s.speed > 2 ? 6.3 : 4.6, this.upright));
@@ -97,12 +106,37 @@ export class CameraRig {
     this.held = null;
   }
 
-  update(s: SkierState, terrain: TerrainSampler, dt: number, head: THREE.Vector3 | null): void {
+  update(s: SkierState, terrain: TerrainSampler, dt: number, sight: Sight): void {
     this.time += dt;
     const c = this.camera;
     const v = s.speed;
     const tall = this.upright;
     const calm = this.small || tall > 0.5;
+    const { eyes } = this;
+    const down = s.mode === 'crash';
+    const first = this.mode === 'first' && !down;
+    if (this.mode !== 'first') this.outside = this.mode;
+    /* After a fall out of the view from the eyes the skier is seen from behind. */
+    else if (down || eyes.share === 1) this.outside = 'chase';
+    const mode = this.outside;
+    this.inside = false;
+    if (first || eyes.share > 0) {
+      const within = eyes.share === 1;
+      /* A view from the side lies a quarter turn away. */
+      eyes.move(first, down ? 0.45 : mode === 'side' ? 1.6 : 0.8, dt);
+      if (eyes.share > 0) eyes.update(s, terrain, sight, dt, this, c.aspect);
+      if (v > 1.5) this.aim = null;
+      if (eyes.share === 1) {
+        this.inside = true;
+        this.fromEyes(c, 1, 1);
+        return;
+      }
+      if (within) {
+        this.settle(s);
+        this.yaw = wrap(eyes.yaw);
+        this.pitch.set(this.slopeAlong(terrain, s.com.x, s.com.z, this.yaw, 10));
+      }
+    }
     // Direction of travel decides the view; at walking pace the skis do.
     if (v > 1.5) this.aim = null;
     const travel = v > 1.5 && s.mode !== 'walk' ? Math.atan2(s.vel.x, -s.vel.z) : (this.aim ?? s.heading);
@@ -111,26 +145,11 @@ export class CameraRig {
     this.yaw = wrap(this.yaw + this.yawRate.to(err * follow, 9, dt) * dt);
 
     const [a, b] = s.skis;
-    const on = s.mode === 'ski' && this.mode === 'chase' ? 0.5 : 0;
+    const on = s.mode === 'ski' && mode === 'chase' ? 0.5 : 0;
     const mid = (p: number, c: number) => Math.max(-0.5, Math.min(0.5, (p - c) * on));
     const x = s.com.x + this.midX.to(mid((a.pos.x + b.pos.x) / 2, s.com.x), 9, dt);
     const z = s.com.z + this.midZ.to(mid((a.pos.z + b.pos.z) / 2, s.com.z), 9, dt);
     const y = Math.abs(s.com.y - this.lift.x) > 25 ? (this.lift.set(s.com.y), s.com.y) : this.lift.to(s.com.y, 14, dt);
-
-    if (this.mode === 'first' && head && s.mode !== 'crash') {
-      const yaw = this.yaw + this.orbitYaw;
-      const slope = this.slopeAlong(terrain, x, z, yaw, 14);
-      const p = this.pitch.to(slope * 0.85 - 0.05, 5, dt) + this.orbitPitch;
-      this.eye.set(head.x + Math.sin(yaw) * 0.14, head.y + 0.03, head.z - Math.cos(yaw) * 0.14);
-      this.look.set(
-        this.eye.x + Math.sin(yaw) * Math.cos(p),
-        this.eye.y + Math.sin(p),
-        this.eye.z - Math.cos(yaw) * Math.cos(p),
-      );
-      const wide = 78 + Math.min(calm ? 5 : 12, v * 0.3);
-      this.apply(c, this.roll.to(s.lean * (calm ? 0.2 : 0.45), 7, dt), this.fov.to(mix(wide, 90, tall), 3, dt));
-      return;
-    }
 
     let yaw = this.yaw + this.orbitYaw;
     let dist = 4.6 + Math.min(3.2, v * 0.085);
@@ -153,20 +172,19 @@ export class CameraRig {
       fov = mix(54, 68, tall);
     }
     height += (0.85 - height) * walk;
-    if (this.mode === 'side') {
+    if (mode === 'side') {
       yaw += Math.PI / 2;
       dist = mix(5.4, 6.6, tall);
       height = 0.6;
       fov = mix(48, 66, tall);
-    } else if (this.mode === 'drone') {
+    } else if (mode === 'drone') {
       dist = 15 + Math.min(14, v * 0.4);
       height = 9 + v * 0.18;
       fov = mix(50, 64, tall);
     }
     dist = this.dist.to(dist, 3, dt);
-    const down = s.mode === 'crash';
     const moving = !down && (v > 2.5 || (s.mode !== 'idle' && s.mode !== 'ski' && s.mode !== 'walk'));
-    this.slow.to(moving || this.mode === 'drone' ? 0 : 1, 5, dt);
+    this.slow.to(moving || mode === 'drone' ? 0 : 1, 5, dt);
     if (moving) {
       this.held = null;
       this.close = 1;
@@ -186,7 +204,7 @@ export class CameraRig {
     const by = -Math.sin(pitch);
     const bz = Math.cos(yaw) * Math.cos(pitch);
     // Give the skier room on the inside of the turn.
-    const off = this.side.to(this.mode === 'chase' ? s.lean * 0.55 : 0, 2.5, dt);
+    const off = this.side.to(mode === 'chase' ? s.lean * 0.55 : 0, 2.5, dt);
     this.eye.set(x + bx * dist + Math.cos(yaw) * off, y + by * dist + height, z + bz * dist + Math.sin(yaw) * off);
     const free = this.sight ? this.sight(x, z, this.eye.x, this.eye.z, this.eye.y) : 1;
     if (free < 1) {
@@ -198,14 +216,41 @@ export class CameraRig {
     const ground = terrain.height(this.eye.x, this.eye.z) + 0.55;
     if (this.eye.y < ground) this.eye.y = ground;
 
-    const ahead = this.mode === 'side' ? 0 : (1.2 + v * 0.1) * (1 - 0.5 * walk);
+    const ahead = mode === 'side' ? 0 : (1.2 + v * 0.1) * (1 - 0.5 * walk);
     this.look.set(x - bx * ahead, y + 0.25 * (1 - walk) - by * ahead, z - bz * ahead);
     if (this.shake && !calm && v > 18 && s.mode === 'ski') {
       const a = Math.min(1, (v - 18) / 25) * 0.012 * dist * 0.2;
       this.look.y += a * (Math.sin(this.time * 41) + Math.sin(this.time * 67));
       this.look.x += a * Math.sin(this.time * 53);
     }
-    this.apply(c, this.roll.to(this.mode === 'chase' ? s.lean * (calm ? 0.06 : 0.16) : 0, 4, dt), this.fov.to(fov, 2.5, dt));
+    this.apply(c, this.roll.to(mode === 'chase' ? s.lean * (calm ? 0.06 : 0.16) : 0, 4, dt), this.fov.to(fov, 2.5, dt));
+    if (eyes.share > 0) this.fromEyes(c, eyes.share, eyes.turned);
+    else if (c.near !== NEAR) {
+      c.near = NEAR;
+      c.updateProjectionMatrix();
+    }
+  }
+
+  /** Takes the camera into the head, or part of the way there: share of the place, share of the direction. */
+  private fromEyes(c: THREE.PerspectiveCamera, k: number, turned: number): void {
+    const e = this.eyes;
+    this.gaze.setFromEuler(this.angles.set(e.pitch, -e.yaw, -e.roll));
+    if (k === 1) {
+      c.position.copy(e.at);
+      c.quaternion.copy(this.gaze);
+      c.fov = e.fov;
+    } else {
+      c.position.lerp(e.at, k);
+      /* over the helmet, not through it */
+      c.position.y += k * (1 - k) * 1.2;
+      c.quaternion.slerp(this.gaze, turned);
+      c.fov += (e.fov - c.fov) * turned;
+    }
+    const far = c.position.distanceTo(e.at);
+    this.inside = far < HELMET;
+    this.dressed = far < COLLAR;
+    c.near = NEAR_EYES;
+    c.updateProjectionMatrix();
   }
 
   /** Picks the view with the fewest branches in front of the skier, near the present one if possible. */

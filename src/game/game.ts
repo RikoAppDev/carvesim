@@ -31,8 +31,9 @@ import { liftTargets } from '../ui/map';
 import { TouchLayer } from '../ui/touch';
 import { loadResort, resortPath } from '../world/load';
 import { Terrain } from '../world/terrain';
-import { CameraRig } from './camera';
+import { CameraRig, NEAR } from './camera';
 import { Contact, encounter, type Site } from './contact';
+import { newSight } from './eyes';
 import { Path, setCourse, type CourseSetup } from './gates';
 import { Haul, RANK, weightOf } from './haul';
 import { Input, type Action } from './input';
@@ -196,7 +197,7 @@ export class Game {
   private losses = 0;
   /** Counts the losses and returns of the graphics card, to tell the latest one. */
   private turn = 0;
-  private readonly head = new THREE.Vector3();
+  private readonly sight = newSight();
   private readonly tmp = new THREE.Vector3();
   private readonly n = { h: 0, nx: 0, ny: 1, nz: 0 };
   private readonly hud: HudData;
@@ -1347,7 +1348,7 @@ export class Game {
     const s = this.sim!.state;
     const cam = this.renderer.camera;
     const av = this.avatar!;
-    av.object.visible = this.phase !== 'title' && this.rig.mode !== 'first';
+    av.object.visible = this.phase !== 'title';
     if (step > 0) {
       // Poles, boots and the skis on a chair touch the real snow, not the plane through the skis.
       av.solver.ground = this.groundAt;
@@ -1375,7 +1376,7 @@ export class Game {
       const k = Math.exp(-dt * 1.6);
       if (this.ride && this.ride.aside !== null && (this.rig.mode === 'chase' || this.rig.mode === 'first')) {
         // In front of the eyes of the player himself: a look over the shoulder.
-        const to = this.rig.mode === 'chase' ? this.ride.aside : this.ride.stance.look ? 1.9 : 0;
+        const to = this.rig.mode === 'chase' ? this.ride.aside : 1.9 * Math.sign(this.ride.stance.look);
         this.rig.orbitYaw += (to - this.rig.orbitYaw) * (1 - Math.exp(-dt * 2.2));
       } else if (this.showWay > 0 && !this.ride) {
         // After getting off the view looks along the way to the piste until the player steers.
@@ -1388,8 +1389,9 @@ export class Game {
         if (Math.abs(this.rig.orbitYaw) < 0.02) this.showWay = -1;
       }
     }
-    const h = this.head.set(s.com.x, s.com.y + 0.62 - 0.35 * (s.flexion[0] + s.flexion[1]) * 0.5, s.com.z);
-    if (dt > 0) this.rig.update(s, w.ground, dt, h);
+    this.rig.dragged = !!this.drag;
+    if (dt > 0) this.rig.update(s, w.ground, dt, av.sight(this.sight));
+    av.wear(this.rig.inside ? this.rig.eyes : null, this.rig.dressed);
     this.renderer.reveal = this.rig.reveal;
   }
 
@@ -1406,6 +1408,7 @@ export class Game {
     cam.lookAt(p.x + Math.sin(heading) * 60, w.terrain.height(p.x, p.z) - 2, p.z - Math.cos(heading) * 60);
     if (cam.fov !== 48) {
       cam.fov = 48;
+      cam.near = NEAR;
       cam.updateProjectionMatrix();
     }
   }
