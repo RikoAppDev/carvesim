@@ -21,6 +21,7 @@
     "check:getoff": "vitest run --config tools/check/vitest.config.ts getoff",
     "check:guard": "vitest run --config tools/check/vitest.config.ts guard",
     "check:company": "vitest run --config tools/check/vitest.config.ts company",
+    "check:afoot": "vitest run --config tools/check/vitest.config.ts afoot",
     "check:clearance": "vitest run --config tools/check/vitest.config.ts clearance"
   },
   "dependencies": {

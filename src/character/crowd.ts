@@ -150,7 +150,7 @@ export class Crowd {
       const casts = d < SHADOW_END;
       if (!seen && !casts) continue;
       // Who stands in a queue or sits on a lift hardly moves.
-      const still = s.lift && s.speed < 0.02;
+      const still = s.lift && s.speed < 0.02 && s.mode !== 'walk';
       const every = still ? 1 / 12 : !seen ? 0.12 : d < 18 ? 0 : d < 45 ? 1 / 45 : d < 110 ? 1 / 24 : d < 250 ? 1 / 12 : 1 / 7;
       // the phase offset spreads the solves over the frames
       if (slot.fresh || slot.wait >= every - dt * 0.5 * ((row % 4) / 4)) {

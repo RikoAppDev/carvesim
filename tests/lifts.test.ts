@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Lift, LiftType, TerrainSampler } from '../src/core/types';
-import { corralFences, inCorral, makeCorral, openFrom, type Corral, type Spot } from '../src/lifts/corral';
+import { cabinSpot, cabinSpots, corralFences, inCorral, makeCorral, openFrom, type Corral, type Spot } from '../src/lifts/corral';
 import { Drive } from '../src/lifts/drive';
 import type { StationZone } from '../src/lifts/layout';
 import { Loop, newPose, Shuttle } from '../src/lifts/loop';
@@ -210,7 +210,8 @@ describe('drive', () => {
 describe('queue', () => {
   const check = (s: ReturnType<typeof station>, minutes: number, name: string) => {
     const log = operate(s, minutes);
-    const full = (s.c.seats * 60 * minutes) / s.c.period;
+    // A cabin takes no more people than find a place in it.
+    const full = ((s.c.foot ? Math.min(s.c.seats, s.c.spots) : s.c.seats) * 60 * minutes) / s.c.period;
     expect(log.most, `${name}: people`).toBeGreaterThanOrEqual(Math.min(20, s.c.room - 1));
     // Nobody stands on the skis of somebody else, passes a fence or meets a chair that is not his own.
     expect(log.gap, `${name}: gap`).toBeGreaterThan(0.03);
@@ -234,6 +235,19 @@ describe('queue', () => {
       const n = l.line.length;
       check(station(l.type, l.seats, l.speed, l.capacity, Math.hypot(l.line[n - 2] - l.line[0], l.line[n - 1] - l.line[1])), 5, l.name);
     }
+  });
+
+  it.each(['gondola', 'cable_car', 'funicular'])('everybody in a %s has a place of his own beside the aisle of the player', (type) => {
+    const spots = Array.from({ length: cabinSpots(type) }, (_, i) => {
+      const at = { x: 0, z: 0 };
+      cabinSpot(type, i, at);
+      return at;
+    });
+    spots.forEach((p, i) => {
+      expect(Math.hypot(p.x, p.z), `place ${i}`).toBeGreaterThan(0.55);
+      if (type === 'gondola') expect(Math.abs(p.x), `place ${i}`).toBeGreaterThan(0.55);
+      for (const q of spots.slice(0, i)) expect(Math.hypot(p.x - q.x, p.z - q.z), `place ${i}`).toBeGreaterThan(0.4);
+    });
   });
 
   it('gives the player no way through other people', () => {
@@ -428,7 +442,7 @@ describe('changing the line', () => {
           lift: s.lift, car: { loop: s.loop, shuttle: null, clock: 0, drive: s.drive, rock: null!, rider: -1, sway: 0, held: false, hip: { x: 0, y: 0, z: 0 } }, queue, me,
           advance: (dt) => s.step(dt, (p) => p !== me && s.people.release(p)),
           ground: () => 0, floor: () => 0, world: (q, o) => Object.assign(o, { x: q.b, z: -q.a, hx: q.hb, hz: -q.ha }), seatAt: () => {},
-          exit: { pts: new Float32Array([0, 0, 0, -9]), heading: 0, piste: null!, reason: '', climb: 0, price: 0 }, ramp: null, deck: 0, walk: 0, seatDrop: 2, stand: 0.48, platform1: 0, towers: new Float32Array(0),
+          exit: { pts: new Float32Array([0, 0, 0, -9]), heading: 0, piste: null!, reason: '', climb: 0, price: 0 }, ramp: null, deck: 0, walk: 0, free: () => 9, makeRoom: () => {}, seatDrop: 2, stand: 0.48, platform1: 0, towers: new Float32Array(0),
           kind: type === 'drag_lift' ? 'drag' : 'hang', tStart: 0, tEnd: 100, slow: 1, say: () => {}, skipped: () => {}, release: () => {},
         }, { x: b0, z: -start.a, heading: -Math.PI / 2, speed: 2 + (run % 3) });
         let nearest = Infinity;

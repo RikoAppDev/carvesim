@@ -1,18 +1,20 @@
 import { BufferAttribute, BufferGeometry, Camera, Material, Matrix4, Mesh, Object3D, Group, Vector3, type WebGLRenderer } from 'three';
 import { finish, type Work } from '../core/slices';
 import type { Lift, LiftType, QualityLevel, Resort, SkierState, V3 } from '../core/types';
+import { Ground } from '../game/ground';
 import type { Terrain } from '../world/terrain';
 import { Geo, MATS } from '../props/kit/geo';
 import { glassMaterial, KIT, loadKit, ropeMaterial, solidMaterial, type Patch } from '../props/kit/material';
 import { Lods, Pool, View } from '../props/kit/pool';
 import { fitText, SignSheet } from '../props/kit/signs';
+import { Alighting } from './alight';
 import { hypot2 } from './hypot';
 import {
   BAR_PIVOT, bubbleHood, cabinDoors, cabinFar, cabinGlass, cabinMid, cabinNear, chairBar, chairFar, chairMid, chairNear, chairWidth, doorGlass, dragBox, dragFar,
   gondolaNear, GONDOLA, platter, tBar, TRAIN, TRAM, tramNear, type CabinShape,
 } from './carriers';
 import { Attendant, strip } from './attendant';
-import { corralDepth, corralFences, corralSpan, makeCorral, type Corral, type Spot } from './corral';
+import { cabinSpot, corralDepth, corralFences, corralSpan, makeCorral, type Corral, type Spot } from './corral';
 import { BRAKE, Drive, Pendulum } from './drive';
 import { BEAM, beamSpan, corralKey, corralModel, gateArm, gateMiddle, rampPost } from './gates';
 import { CHAIR_SWING, Envelope, RAMP_FREE } from './envelope';
@@ -76,6 +78,8 @@ export interface Moving extends Carriage {
   leftTop: boolean;
   /** Way out of the station at the top on foot, metres; NaN until the way is planned. */
   walk: number;
+  /** The people on that way; there once somebody has come up. */
+  alight: Alighting | null;
   /** Arrows on the floor and the board over the door on that way, 4 x 4 matrices, the board last. */
   marks: Float32Array | null;
   /** Carrier that the player has just left, and for how long it does not count as an obstacle. */
@@ -101,8 +105,7 @@ const BOARDS: Record<string, [string, string, string, string]> = {
   fr: ['LEVER LE GARDE-CORPS', 'RELEVER LES SPATULES', 'SORTIE', 'LÂCHER LA PERCHE'],
   en: ['OPEN THE BAR', 'SKI TIPS UP', 'GET OFF HERE', 'LET GO HERE'],
 };
-/** People stand here in a cabin, to the right and to the back of its middle; the middle is the place of the player. */
-const CABIN: [number, number][] = [[0.6, -0.7], [-0.6, -0.7], [0.6, 0.72], [-0.6, 0.72], [0.62, 0.02], [-0.62, 0.02]];
+
 const WAKE = 150;
 const SLEEP = 190;
 const PASSENGERS = 300;
@@ -188,6 +191,7 @@ export class LiftSystem {
   private readonly at = { x: 0, z: 0, hx: 0, hz: -1 };
   private readonly seat = new Float32Array(16);
   private readonly ridden: CarrierPose = newPose();
+  private readonly stood = { x: 0, z: 0 };
   private chairFarLods: Lods | null = null;
   private cabinFarLods: Lods | null = null;
   private barLods = new Map<number, Lods>();
@@ -335,7 +339,7 @@ export class LiftSystem {
       cx: (bottom.x + top.x) / 2, cy: 0, cz: (bottom.z + top.z) / 2, r: 0, bottom, top, seatScale: 1,
       drive: new Drive(l.speed), rock: new Pendulum(l.type === 'cable_car' ? 6.5 : l.type === 'gondola' ? 3.1 : 2.4),
       queue: null as unknown as StationQueue, level: null, riders: [], taken: new Uint8Array(0), awake: false, fed: false, guard: -1, main: 0, towers: null,
-      service: { start: 0, end: 0, slow: 0 }, gateY: 0, leftTop: false, walk: NaN, marks: null, left: -1, leftFor: 0,
+      service: { start: 0, end: 0, slow: 0 }, gateY: 0, leftTop: false, walk: NaN, alight: null, marks: null, left: -1, leftFor: 0,
     };
     let r = 0;
     for (let i = 0; i < l.line.length; i += 2) r = Math.max(r, hypot2(l.line[i] - mv.cx, l.line[i + 1] - mv.cz));
@@ -1350,7 +1354,7 @@ export class LiftSystem {
   /** People on the chairs that have left during the last minute. */
   private seatAhead(l: Moving): void {
     const { queue } = l;
-    this.seatOn(l, queue.next(0) - 1, queue.next(-Math.min(l.loop!.tUnload, PASSENGERS / l.lift.speed + 15)));
+    this.seatOn(l, queue.closed, queue.next(-Math.min(l.loop!.tUnload, PASSENGERS / l.lift.speed + 15)));
   }
 
   /** Fills the carriers from arrival `last` back to arrival `first` as the queue would have done it. */
@@ -1395,7 +1399,7 @@ export class LiftSystem {
       p.y = p.seat[13];
       p.z = p.seat[14];
     }
-    if (l.loop && this.demand > 0) this.seatOn(l, Math.min(queue.next(0) - 1, queue.next(queue.tau(mine) + BEHIND / l.lift.speed)), last + 1);
+    if (l.loop && this.demand > 0) this.seatOn(l, Math.min(queue.closed, queue.next(queue.tau(mine) + BEHIND / l.lift.speed)), last + 1);
   }
 
   /** Free way on which people come to the end of the line. */
@@ -1499,7 +1503,7 @@ export class LiftSystem {
     for (let i = riders.length - 1; i >= 0; i--) {
       const p = riders[i];
       if (p.stage === 'off') {
-        if (!this.walkOff(l, p, dt)) {
+        if (!(queue.c.foot ? this.alight(l, p, dt) : this.slideOff(l, p, dt))) {
           this.people.release(p);
           riders[i] = riders[riders.length - 1];
           riders.pop();
@@ -1514,6 +1518,11 @@ export class LiftSystem {
           p.s.lift.phase = 'exit';
           p.off = 0;
           p.v = l.service.slow;
+          if (queue.c.foot) {
+            this.wayOut(l).begin(p, p.v);
+            states.push(p.s);
+            continue;
+          }
           const e = this.exits[l.index];
           const h = Math.atan2(e.pts[2] - e.pts[0], -(e.pts[3] - e.pts[1]));
           p.side = (p.x - e.pts[0]) * Math.cos(h) + (p.z - e.pts[1]) * Math.sin(h);
@@ -1552,13 +1561,7 @@ export class LiftSystem {
     const { x, z, hx, hz } = this.at;
     const ground = l.level ?? this.groundAt(x, z);
     if (c.foot) {
-      const m = p.seat;
-      frame(m, x, ground + 0.02, z, hx, hz, 0);
-      p.s.lift.seat = m;
-      p.sitOn(0, 0, dt, 0.02);
-      p.s.gait.kind = p.v > 0.1 ? 'walk' : 'none';
-      p.s.gait.speed = p.v;
-      p.s.gait.phase = (p.s.gait.phase + (p.v * dt) / 1.3) % 1;
+      p.afoot(x, ground, z, Math.atan2(hx, -hz), p.v, dt);
     } else {
       const rise = l.level !== null ? 0 : (this.groundAt(x + hx * 0.6, z + hz * 0.6) - this.groundAt(x - hx * 0.6, z - hz * 0.6)) / 1.2;
       p.s.lift.seat = null;
@@ -1568,20 +1571,56 @@ export class LiftSystem {
     if (p.still) p.s.vel.x = p.s.vel.y = p.s.vel.z = p.s.speed = 0;
   }
 
+  /** Everything about the way of the people who come out of the cabins of a lift. */
+  private wayOut(l: Moving): Alighting {
+    const { top } = l;
+    this.snow ??= new Ground(this.terrain, this);
+    return (l.alight ??= new Alighting(
+      {
+        exit: this.exits[l.index], walk: l.walk, wide: l.lift.type !== 'gondola', snow: l.rail ? deckOf(l) + 7 : 5, floor: (x, z, along) => this.floorOff(l, x, z, along),
+        solid: this.around(top.x, top.z, 60, 50), inside: (x, z) => inZone(top, x, z, 0.9) || strip(l, top, x, z, 1),
+      },
+      this.snow,
+    ));
+  }
+  private snow: Ground | null = null;
+
+  /** Out of a cabin, on foot and then on skis, until nobody looks. */
+  private alight(l: Moving, p: Person, dt: number): boolean {
+    const way = this.wayOut(l);
+    const r = this.active;
+    way.step(p, dt, l.riders, this.player ?? (r && r.lift === l.lift && (r.phase === 'exit' || r.cue === 'doors') ? this.rider(r) : null));
+    if (!this.gone(l, p)) return true;
+    way.leave(p);
+    return false;
+  }
+  private rider(r: Ride): { com: V3; vel: V3 } {
+    this.walking.com = r.com;
+    this.walking.vel = r.velocity;
+    return this.walking;
+  }
+  private readonly walking = { com: { x: 0, y: 0, z: 0 } as V3, vel: { x: 0, y: 0, z: 0 } as V3 };
+
+  /** He is far down the way, or out of the picture. */
+  private gone(l: Moving, p: Person): boolean {
+    const { eye } = this;
+    const dx = p.x - eye.x;
+    const dz = p.z - eye.z;
+    return p.off > this.exits[l.index].pts.length / 2 + 44 || (p.off > 25 && (hypot2(dx, dz) > 120 || dx * eye.fx + dz * eye.fz < -4));
+  }
+
   /** Off the ramp, along the planned way and down the piste, until nobody looks. */
-  private walkOff(l: Moving, p: Person, dt: number): boolean {
+  private slideOff(l: Moving, p: Person, dt: number): boolean {
     const { pts, heading } = this.exits[l.index];
     const n = pts.length / 2;
     const end = n - 1;
-    const foot = l.queue.c.foot;
-    const walks = foot && p.off < l.walk;
-    let top = walks ? 1.35 : p.off > end ? 5 : 3;
+    let top = p.off > end ? 5 : 3;
     // The player, also while he is still getting off himself: nobody goes through him.
     const r = this.active;
     const me = this.player?.com ?? (r?.phase === 'exit' ? r.com : null);
     const vel = this.player?.vel ?? r?.velocity;
     let hurry = 0.9;
-    if (me && vel && !walks) {
+    if (me && vel) {
       const ex = me.x - p.x;
       const ez = me.z - p.z;
       const along = ex * p.hx + ez * p.hz;
@@ -1626,20 +1665,10 @@ export class LiftSystem {
     x += -hz * p.side;
     z += hx * p.side;
     const ground = this.groundAt(x, z);
-    const d = hypot2(x - this.eye.x, z - this.eye.z);
-    if (p.off > end + 45 || (p.off > 25 && (d > 120 || (x - this.eye.x) * this.eye.fx + (z - this.eye.z) * this.eye.fz < -4))) return false;
-    if (walks) {
-      const y = this.floorOff(l, x, z, p.off);
-      frame(p.seat, x, y + 0.02, z, hx, hz, 0);
-      p.s.lift.seat = p.seat;
-      p.sitOn(0, 0, dt, 0.02);
-    } else {
-      p.s.lift.seat = null;
-      p.s.carry = 0;
-      const rise = (this.groundAt(x + hx * 0.6, z + hz * 0.6) - this.groundAt(x - hx * 0.6, z - hz * 0.6)) / 1.2;
-      p.stand(x, ground, z, hx, hz, rise, p.v, dt);
-    }
-    return true;
+    const rise = (this.groundAt(x + hx * 0.6, z + hz * 0.6) - this.groundAt(x - hx * 0.6, z - hz * 0.6)) / 1.2;
+    p.s.lift.seat = null;
+    p.stand(x, ground, z, hx, hz, rise, p.v, dt);
+    return !this.gone(l, p);
   }
 
   /** Platform or snow `along` metres after leaving a cabin at the top. */
@@ -1705,10 +1734,9 @@ export class LiftSystem {
       ox = o.x;
       oz = o.z;
       if (place >= 0) {
-        const q = CABIN[place % CABIN.length];
-        const far = Math.floor(place / CABIN.length);
-        ox += q[0] - (type === 'gondola' ? 0 : far * 0.55);
-        oz += q[1] + (type === 'gondola' ? 0 : far * 1.4);
+        cabinSpot(type, place, this.stood);
+        ox += this.stood.x;
+        oz += this.stood.z;
       }
     }
     const down = type === 'gondola' ? 3.9 : type === 'cable_car' ? 8.2 : type === 'chair_lift' ? 3 : 0;
@@ -2117,6 +2145,7 @@ export class LiftSystem {
         const l = this.lifts[index];
         this.exits[index] = r.value;
         l.walk = this.walkEnd(l, r.value);
+        l.alight = null;
         l.marks = this.markWay(l, r.value);
         this.plan = null;
         return;
@@ -2217,7 +2246,8 @@ export class LiftSystem {
         floor: (x, z) => l.level ?? this.groundAt(x, z),
         world: (s, out) => this.world(queue.c, s, out),
         seatAt: (tau, place, sway, out, pose) => this.frameAt(l, tau, queue.c.foot ? -1 : place, sway, out, pose),
-        exit, ramp: queue.c.foot ? null : unloading, deck: deckOf(l), walk: l.walk,
+        exit, ramp: queue.c.foot ? null : unloading, deck: deckOf(l), walk: l.walk, free: (x, z, h) => this.wayOut(l).free(l.riders, x, z, h),
+        makeRoom: (x, z) => this.wayOut(l).makeRoom(l.riders, x, z),
         seatDrop: type === 'gondola' ? 3.9 : type === 'cable_car' ? 8.2 : type === 'chair_lift' ? 3 : 0, stand: standHeight(type),
         platform1: p ? p.y1 : l.rail ? l.rail.y[l.rail.y.length - 5] + 0.95 : platformHeight(this.terrain, top.x, top.z, top.dx, top.dz, 2),
         towers: this.towerTimes(l), kind, tStart: l.service.start, tEnd: l.service.end, slow: l.service.slow,

@@ -80,6 +80,8 @@ export class StationQueue {
   /** For cabins: arrival that is being filled, people in it, and the next time at which its door is free. */
   private filling = -1e9;
   private inside = 0;
+  /** The same without the player. */
+  private others = 0;
   private readonly doorFree = [0, 0];
   private now = 0;
   private arrive = 0;
@@ -228,7 +230,7 @@ export class StationQueue {
     p.v = 0;
     this.given[place] = Math.max(this.given[place], n);
     if (c.foot) {
-      if (n !== this.filling) this.inside = 0;
+      if (n !== this.filling) this.inside = this.others = 0;
       this.filling = n;
       this.inside++;
     }
@@ -240,10 +242,15 @@ export class StationQueue {
   resume(): void {
     for (const p of this.going) if (!p.player) this.people.release(p);
     this.going.length = 0;
-    this.inside = 0;
+    this.inside = this.others = 0;
     this.filling = this.next(-this.service.dwell);
     this.given.fill(this.next(0) - 1);
     this.doorFree.fill(0);
+  }
+
+  /** The last arrival into which nobody can get any more. */
+  get closed(): number {
+    return this.next(this.c.foot ? -this.stay : 0) - 1;
   }
 
   /** Seconds for which people can get into a cabin. */
@@ -350,7 +357,7 @@ export class StationQueue {
       // The first cabin with a free place whose door can still be reached.
       let len = wayLength(c, lane, 0);
       let n = Math.max(this.filling, Math.ceil((service.clock + walkTime(len) - stay - service.first) / c.period - 1e-9));
-      if (n === this.filling && this.inside >= c.seats) n++;
+      if (n === this.filling && (this.inside >= c.seats || (!p.player && this.others >= c.spots))) n++;
       const t = this.tau(n);
       // The door moves on while people walk to it.
       let door = 0;
@@ -365,12 +372,12 @@ export class StationQueue {
         this.gate = true;
         if (!this.wants()) continue;
       }
-      if (n !== this.filling) this.inside = 0;
+      if (n !== this.filling) this.inside = this.others = 0;
       this.filling = n;
       this.inside++;
       this.doorFree[file] = this.now + reach + 0.9;
       this.send(p, n, 0, len, door);
-      p.place = this.inside - 1;
+      if (!p.player) p.place = this.others++;
     }
   }
 

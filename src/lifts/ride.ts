@@ -52,7 +52,7 @@ export interface LiftRide {
   /** What the player does; to be set before `update`. */
   readonly input: LiftControl;
   update(dt: number): void;
-  /** In the queue: to the loading line. On the way: to shortly before the exit. Never past it. */
+  /** In the queue: to the loading line. On the way: to shortly before the exit, never past it. On foot out of a cabin: to the snow. */
   skip(): void;
   /** True while `skip` would leave something out. */
   readonly canSkip: boolean;
@@ -107,6 +107,10 @@ export interface RideSetup {
   deck: number;
   /** End of the way on foot, metres. */
   walk: number;
+  /** Speed at which somebody who walks out of a cabin does not run into the people ahead of him. */
+  free: (x: number, z: number, heading: number) => number;
+  /** He is at the end of it at once: nobody is to stand there. */
+  makeRoom: (x: number, z: number) => void;
   seatDrop: number;
   stand: number;
   platform1: number;
@@ -124,6 +128,8 @@ export interface RideSetup {
   release: () => void;
 }
 
+/** Seconds after which he goes on although somebody stands in his way out of a cabin. */
+const PATIENCE = 9;
 /** Height of the centre of mass with boots and skis while standing, and as the physics sets it up. */
 const STAND = 0.95;
 const COM = 0.885;
@@ -666,26 +672,28 @@ export class Ride implements LiftRide {
     this.finish();
   }
 
+  /** Seconds for which somebody has been in his way. */
+  private held = 0;
   /** On foot with the skis in the hand, out of the station to the snow. */
   private walkOut(h: number): void {
     const { s } = this;
-    const { pts } = s.exit;
     const left = this.rest - this.along;
-    this.speed = Math.min(1.35, this.speed + 1.2 * h, Math.sqrt(2 * 1.2 * Math.max(0, left)) + 0.02);
+    // Where he goes, which is not yet where he looks.
+    const { x, z, along } = this;
+    this.along = Math.min(this.rest, along + 0.3);
+    this.follow();
+    const free = left > 0.1 ? s.free(x, z, Math.atan2(this.x - x, -(this.z - z))) : 9;
+    this.along = along;
+    this.held = free < 0.1 ? this.held + h : 0;
+    this.speed = Math.min(1.35, this.speed + 1.2 * h, Math.sqrt(2 * 1.2 * Math.max(0, left)) + 0.02, this.held > PATIENCE ? 0.6 : free);
     this.along = Math.min(this.rest, this.along + this.speed * h);
-    let i = 1;
-    while (i < this.cum.length - 1 && this.cum[i] < this.along) i++;
-    const f = (this.along - this.cum[i - 1]) / (this.cum[i] - this.cum[i - 1] || 1);
     // The carrier may be a little beside the planned spot and still moving.
     const slow = Math.exp(-h / 0.35);
     this.offX += this.driftX * h;
     this.offZ += this.driftZ * h;
     this.driftX *= slow;
     this.driftZ *= slow;
-    const rest = 1 - smooth01(this.along / 4);
-    this.x = pts[i * 2 - 2] + (pts[i * 2] - pts[i * 2 - 2]) * f + this.offX * rest;
-    this.z = pts[i * 2 - 1] + (pts[i * 2 + 1] - pts[i * 2 - 1]) * f + this.offZ * rest;
-    let want = Math.atan2(pts[i * 2] - pts[i * 2 - 2], -(pts[i * 2 + 1] - pts[i * 2 - 1]));
+    let want = this.follow();
     if (left < 1) want = across(s.ground, this.x, this.z, want);
     const off = wrap(want - this.heading);
     this.heading = wrap(this.heading + Math.max(-2.4 * h, Math.min(2.4 * h, off)));
@@ -693,6 +701,20 @@ export class Ride implements LiftRide {
       this.speed = 0;
       this.finish();
     }
+  }
+
+  /** Puts him on the way at `along`; returns its direction there. */
+  private follow(): number {
+    const { pts } = this.s.exit;
+    let i = 1;
+    while (i < this.cum.length - 1 && this.cum[i] < this.along) i++;
+    const f = (this.along - this.cum[i - 1]) / (this.cum[i] - this.cum[i - 1] || 1);
+    const rest = 1 - smooth01(this.along / 4);
+    const dx = pts[i * 2] - pts[i * 2 - 2];
+    const dz = pts[i * 2 + 1] - pts[i * 2 - 1];
+    this.x = pts[i * 2 - 2] + dx * f + this.offX * rest;
+    this.z = pts[i * 2 - 1] + dz * f + this.offZ * rest;
+    return Math.atan2(dx, -dz);
   }
 
   private finish(): void {
@@ -729,9 +751,21 @@ export class Ride implements LiftRide {
 
   skip(): void {
     const { s } = this;
-    if (this.done || this.phase === 'exit') return;
+    if (!this.canSkip) return;
+    if (this.phase === 'exit') {
+      this.along = this.rest;
+      this.offX = this.offZ = this.driftX = this.driftZ = 0;
+      const way = this.follow();
+      this.heading = across(s.ground, this.x, this.z, way);
+      this.speed = 0;
+      s.makeRoom(this.x, this.z);
+      this.finish();
+      this.fresh = true;
+      this.write(0);
+      this.tell();
+      return;
+    }
     if (this.phase !== 'ride') {
-      if (!this.canSkip) return;
       this.walking = s.me.hold = false;
       s.queue.jump();
       this.fresh = true;
@@ -739,7 +773,6 @@ export class Ride implements LiftRide {
       return;
     }
     // At least two carriers before the end, so that the arrival of those ahead can be watched.
-    if (!this.canSkip) return;
     s.car.clock += s.tEnd - this.tau - this.lead;
     s.queue.resume();
     s.car.sway = this.swayV = 0;
@@ -760,6 +793,7 @@ export class Ride implements LiftRide {
   get canSkip(): boolean {
     const { me, tEnd } = this.s;
     if (this.phase === 'ride') return tEnd - this.tau > this.lead + 1;
+    if (this.phase === 'exit') return !this.done && this.mode === 'walk' && this.rest - this.along > 1.5;
     return !this.done && (me.stage === 'line' || (me.stage === 'go' && this.s.queue.tau(me.arrival) > 6));
   }
 

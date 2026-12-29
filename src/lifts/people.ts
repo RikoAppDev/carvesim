@@ -1,4 +1,6 @@
 import { RAGDOLL_POINTS, type LiftStance, type LiftType, type SkierState, type SkiState } from '../core/types';
+import type { Walker } from '../physics/walk';
+import type { Berth } from './alight';
 
 const v3 = () => ({ x: 0, y: 0, z: 0 });
 
@@ -88,6 +90,16 @@ export class Person {
   /** Way off the lift: lift index, distance, sideways offset. */
   lift = -1;
   off = 0;
+  /** Out of a cabin: the place for putting the skis on, who moves his feet there, and the direction in which he stands then. */
+  berth: Berth | null = null;
+  walker: Walker | null = null;
+  aim = 0;
+  /** He has got there; seconds since he left the way, and for which others have kept him waiting. */
+  there = false;
+  clock = 0;
+  wait = 0;
+  /** Where his skis lie. */
+  readonly lay = { x: 0, z: 0 };
   /** Last drawn position on the snow. */
   x = 0;
   y = 0;
@@ -126,6 +138,36 @@ export class Person {
     if (this.sidling >= 0) return;
     s.gait.phase = this.stepped;
     s.gait.speed = speed;
+  }
+
+  /** On foot at `v` m/s: a pair of steps is 1.3 m long. */
+  stride(v: number, dt: number): void {
+    const { gait } = this.s;
+    gait.kind = v > 0.1 ? 'walk' : 'none';
+    gait.speed = v;
+    gait.phase = (gait.phase + (v * dt) / 1.3) % 1;
+  }
+
+  /** On a floor or on snow of height `y` with the skis in the hand. */
+  afoot(x: number, y: number, z: number, heading: number, v: number, dt: number): void {
+    const { seat: m } = this;
+    const hx = Math.sin(heading);
+    const hz = -Math.cos(heading);
+    m[0] = -hz; m[1] = 0; m[2] = hx; m[3] = 0;
+    m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+    m[8] = -hx; m[9] = 0; m[10] = -hz; m[11] = 0;
+    m[12] = x; m[13] = y + 0.02; m[14] = z; m[15] = 1;
+    this.s.lift.seat = m;
+    this.sitOn(0, 0, dt, 0.02);
+    this.stride(v, dt);
+  }
+
+  /** Where he is when somebody else moves him. */
+  set(x: number, z: number, heading: number): void {
+    this.x = x;
+    this.z = z;
+    this.hx = Math.sin(heading);
+    this.hz = -Math.cos(heading);
   }
 
   /** Starts two side steps from the lane `from`; `side`: where he stands seen from the new one, `du`: way along the lane. */
@@ -268,6 +310,8 @@ export class People {
     p.stage = 'line';
     p.player = p.hold = p.still = false;
     p.v = p.react = p.along = p.off = p.side = 0;
+    p.berth = null;
+    p.walker?.stop();
     p.sidling = p.old = -1;
     p.lift = -1;
     p.character(r, foot);

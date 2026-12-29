@@ -60,6 +60,28 @@ export interface Corral {
   /** Arrivals of carriers, seconds; for cabins that wait, the time of a whole cycle. */
   period: number;
   seats: number;
+  /** People who find a place to stand in a cabin besides the player. */
+  spots: number;
+}
+
+/** People stand here in a cabin, to the right and to the back of its middle; the player has the aisle between them. */
+const GONDOLA_SPOTS: readonly (readonly [number, number])[] = [
+  [0.62, -0.86], [-0.62, 0.86], [0.62, 0.86], [-0.62, -0.86], [0.64, 0], [-0.64, 0], [0.64, -0.43], [-0.64, 0.43], [0.64, 0.43], [-0.64, -0.43],
+];
+/** The larger ones have several of these groups. */
+const GROUP: readonly (readonly [number, number])[] = [[0.6, -0.7], [-0.6, -0.7], [0.6, 0.72], [-0.6, 0.72], [0.62, 0.02], [-0.62, 0.02]];
+const GROUPS = { cable_car: 4, funicular: 3 } as const;
+
+export function cabinSpots(type: string): number {
+  return type === 'gondola' ? GONDOLA_SPOTS.length : GROUP.length * GROUPS[type as keyof typeof GROUPS];
+}
+
+export function cabinSpot(type: string, place: number, out: { x: number; z: number }): void {
+  const group = type === 'gondola' ? GONDOLA_SPOTS : GROUP;
+  const [x, z] = group[place % group.length];
+  const far = type === 'gondola' ? 0 : Math.floor(place / group.length);
+  out.x = x - far * 0.55;
+  out.z = z + far * 1.4;
 }
 
 /** Time to cover `len` metres from rest to rest. */
@@ -87,7 +109,7 @@ export function makeCorral(z: StationZone, period: number, length: number): Corr
   const g = spec.gauge / 2;
   const c: Corral = {
     kind: spec.type, x: z.x, z: z.z, dx: z.dx, dz: z.dz, gates: [], fast: -1, ua: 0, ub: -1, between: 1, pitch: PITCH_SKIS, rows: 6, room: MOST, fence: 0, inner: 1,
-    places: [], foot: false, ready: 1.4, files: 0, period, seats: n,
+    places: [], foot: false, ready: 1.4, files: 0, period, seats: n, spots: 0,
   };
   const board = boardAt(spec);
   if (spec.type === 'chair_lift' || spec.type === 'drag_lift') {
@@ -119,6 +141,7 @@ export function makeCorral(z: StationZone, period: number, length: number): Corr
     c.inner = 0;
   } else {
     c.foot = true;
+    c.spots = Math.min(n, cabinSpots(spec.type));
     c.pitch = PITCH_FOOT;
     c.inner = 0;
     c.ready = 0;
@@ -132,7 +155,7 @@ export function makeCorral(z: StationZone, period: number, length: number): Corr
     c.places.push({ a: gondola ? board : door, b: g + half + 0.3 });
     c.files = gondola ? 0.75 : 1;
     // The next cabin or two have to take everybody and the player.
-    c.room = Math.min(MOST, gondola ? Math.max(1, Math.floor((LONGEST - 6) / period)) * n - 1 : lanes * (tram ? 5 : 3));
+    c.room = Math.min(MOST, gondola ? Math.max(1, Math.floor((LONGEST - 6) / period)) * Math.min(n, c.spots + 1) - 1 : lanes * (tram ? 5 : 3));
     c.rows = Math.max(2, Math.ceil(c.room / lanes));
   }
   const lanes = c.fast >= 0 ? c.gates.length - 1 : c.gates.length;
