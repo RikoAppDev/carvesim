@@ -104,7 +104,7 @@ const DEFAULT_SETTINGS: Settings = {
   telemetry: false,
   rules: true,
   lifts: 'hand',
-  hand: 'right',
+  steer: 'right',
   reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
@@ -1031,7 +1031,7 @@ export class Game {
     const patrol = this.ui.settings.rules ? this.patrol : null;
     if (!patrol) this.patrol?.close();
     if (this.traffic) {
-      const there = this.ride || this.foot?.hidden || this.foot?.rescuing ? null : me;
+      const there = this.ride || this.foot?.hidden || this.foot?.carried ? null : me;
       this.traffic.update(dt / parts, s, there, patrol?.events);
       for (let k = 1; k < parts; k++) {
         if (skiing) me.advance(dt / parts, c);
@@ -1250,7 +1250,16 @@ export class Game {
     const s = this.sim?.state;
     if (!ride || !s) return;
     const { x, z } = ride.com;
+    const walks = ride.phase === 'exit';
     ride.skip();
+    if (walks) {
+      if (!ride.done) return;
+      const e = ride.exit;
+      this.letGo = 1.2;
+      this.passed = -1;
+      this.place({ x: e.x, z: e.z, heading: e.heading, aim: ride.hint, line: [] });
+      return;
+    }
     // Too far to follow: the view starts anew.
     if (Math.hypot(ride.com.x - x, ride.com.z - z) < 3) return;
     const m = ride.matrix.elements;
@@ -1292,7 +1301,7 @@ export class Game {
     const s = this.sim?.state;
     if (!s) return p;
     p.speed = this.ride ? 0 : s.speed;
-    p.wild = s.mode === 'crash' || s.mode === 'air' || !!this.foot?.rescuing;
+    p.wild = s.mode === 'crash' || s.mode === 'air' || !!this.foot?.carried;
     p.prompt = this.ride ? this.ride.canSkip : this.offer !== '';
     p.waits = !this.ride && !this.foot?.active && !p.wild && s.speed < 0.4 && !(this.race && !this.race.started);
     return p;
@@ -1331,13 +1340,11 @@ export class Game {
     if (!w || !s || this.phase !== 'play') return;
     if (this.ride) return this.skipLift();
     if (this.mode === 'race') return;
-    const near = w.lifts.nearest(s.com.x, s.com.z);
-    if (!near || s.speed > 6) return;
-    if (this.foot?.active || this.foot?.rescuing) {
-      this.ui.toast(this.ui.t('foot_lift'));
-      return;
-    }
-    this.takeLift(near.index);
+    const { foot } = this;
+    const near = s.speed > 6 ? null : w.lifts.nearest(s.com.x, s.com.z);
+    if (near && !foot?.active && !foot?.carried) return this.takeLift(near.index);
+    if (foot?.skip()) this.pisteTimer = 0;
+    else if (foot?.active) this.ui.toast(this.ui.t(near ? 'foot_lift' : 'foot_on_run'));
   }
 
   /* ----------------------------------------------------------------- view */
@@ -1531,14 +1538,14 @@ export class Game {
     }
   }
 
-  /** Tells once how to look around: on the first quiet part of a ride or while standing, when nothing else is said. */
+  /** Tells once in the ski school how to look around: on the first quiet part of a ride or while standing, when nothing else is said. */
   private hint(dt: number, h: HudData, s: SkierState): void {
     const { ride } = this;
     if (h.prompt === this.tip) h.prompt = null;
     this.tip = null;
-    if (this.untold <= 0) return;
+    if (this.untold <= 0 || h.touch || this.mode !== 'school') return;
     this.rest = !ride && s.speed < 0.4 && s.mode !== 'crash' ? this.rest + dt : 0;
-    const quiet = ride ? ride.phase === 'ride' && ride.cue === null && ride.remaining > HINT_FOR : this.rest > HINT_AFTER && this.mode === 'free' && !(h.touch && this.touch.fresh);
+    const quiet = ride ? ride.phase === 'ride' && ride.cue === null && ride.remaining > HINT_FOR : this.rest > HINT_AFTER;
     if (!quiet || h.prompt !== null || this.byBody || this.phase !== 'play') return;
     this.untold -= dt;
     if (this.untold <= 0) {
@@ -1546,7 +1553,7 @@ export class Game {
       this.learned();
       return;
     }
-    h.prompt = this.tip = this.ui.t(h.pad ? 'look_hint_pad' : h.touch && !ride ? 'th_look' : 'look_hint');
+    h.prompt = this.tip = this.ui.t(h.pad ? 'look_hint_pad' : 'look_hint');
   }
 
   private titleCamera(cam: THREE.PerspectiveCamera, w: World): void {
@@ -1587,7 +1594,7 @@ export class Game {
         ? null
         : this.patrol?.prompt
         ? this.patrol.prompt
-        : near && !this.foot?.active && !this.foot?.rescuing
+        : near && !this.foot?.active && !this.foot?.carried
           ? `[E] ${this.ui.t('act_use')}: ${w.resort.meta.lifts[near.index].name || this.ui.t('lift_' + w.resort.meta.lifts[near.index].type)}`
           : (this.foot?.prompt() ?? null);
       if (this.byBody) ({ text: h.prompt, act: this.offer } = handPrompt(h.prompt, !!this.foot?.active));
@@ -1611,7 +1618,7 @@ export class Game {
       h.lift.name = this.ride.lift.name;
       h.lift.progress = this.ride.progress;
       h.lift.remaining = this.ride.remaining;
-      h.lift.skip = !this.ride.canSkip ? null : this.ride.phase === 'ride' ? 'ride' : 'queue';
+      h.lift.skip = !this.ride.canSkip ? null : this.ride.phase === 'ride' ? 'ride' : this.ride.phase === 'exit' ? 'walk' : 'queue';
       h.lift.seated = this.ride.phase === 'ride';
     } else h.lift = null;
     h.tracker = this.ui.settings.control === 'camera' ? this.trackerView : null;
@@ -1643,6 +1650,7 @@ export class Game {
     c.seated = ride?.phase === 'ride' ? c.seated + dt : 0;
     c.cue = ride?.cue ?? null;
     c.canSkip = ride?.canSkip ?? false;
+    c.leaving = ride?.phase === 'exit';
     c.auto = this.ui.settings.lifts === 'auto' || this.mode === 'school';
     c.foot = foot?.doing ?? 'skis';
     c.plough = this.school !== null && this.school.view.index < 4;
@@ -1656,7 +1664,7 @@ export class Game {
   /** The one button says what is done next; hints name the way of the thumb and no keys. */
   private fingers(dt: number, h: HudData): void {
     const c = this.scene;
-    if (h.prompt?.includes('[') && (c.foot === 'led' || c.foot === 'far')) h.prompt = this.ui.t('foot_self_touch');
+    if (h.prompt?.includes('[') && c.foot === 'led') h.prompt = this.ui.t('foot_self_touch');
     else if (h.prompt) h.prompt = touchPrompt(h.prompt);
     this.touch.update(dt, c, c.cue, this.ride?.lift.type ?? this.stationType);
   }
@@ -1835,13 +1843,14 @@ export class Game {
   private move(m: TouchMove): void {
     if (this.phase !== 'play') return;
     this.audio.play('click');
-    if (m === 'board') this.interact();
-    else if (m === 'skipqueue' || m === 'skipride') this.skipLift();
+    if (m === 'board' || m === 'skipqueue' || m === 'skipride' || m === 'skipwalk') this.interact();
     else if (m === 'fast' || m === 'leave') {
       this.wish = m;
       this.wishFor = 0.7;
-    } else if (m === 'feetoff' || m === 'feeton' || m === 'lapse') this.action('feet');
-    else if (m === 'way' || m === 'map' || m === 'camera' || m === 'restart') this.action(m);
+    } else if (m === 'feetoff' || m === 'feeton') this.action('feet');
+    else if (m === 'way') {
+      if (this.foot?.skip()) this.pisteTimer = 0;
+    } else if (m === 'map' || m === 'camera' || m === 'restart') this.action(m);
   }
 
   private pause(): void {
@@ -1878,7 +1887,7 @@ export class Game {
     this.late = this.busy || this.renderer.down;
     if (this.late) return;
     this.rig.mode = s.camera;
-    this.input.touch.side = s.hand === 'right' ? 'left' : 'right';
+    this.input.touch.side = s.steer;
     this.rig.shake = !s.reducedMotion;
     this.renderer.setQuality(s.quality);
     const paced = `${s.quality} ${s.resolution}`;

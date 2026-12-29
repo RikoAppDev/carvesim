@@ -44,7 +44,7 @@ export interface Settings {
   /** Queueing, getting on and off a lift: by the player or without him. */
   lifts: 'hand' | 'auto';
   /** Side of a touch screen on which the buttons lie. */
-  hand: 'right' | 'left';
+  steer: 'right' | 'left';
 }
 
 /** A hard hit of the player: against what, and the speed across the surface, m/s. */
@@ -188,7 +188,7 @@ export interface HudData {
   race: RaceView | null;
   course: CourseView | null;
   lesson: LessonView | null;
-  lift: { type: LiftType; name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | null; /** On the lift, no longer in its queue. */ seated: boolean } | null;
+  lift: { type: LiftType; name: string; progress: number; remaining: number; /** What a skip leaves out now. */ skip: 'queue' | 'ride' | 'walk' | null; /** On the lift, no longer in its queue. */ seated: boolean } | null;
   /** Hint shown while something can be done here, already translated; keys stand in square brackets. */
   prompt: string | null;
   /** The player has to do at once what the prompt says. */

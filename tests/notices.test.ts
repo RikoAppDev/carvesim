@@ -126,7 +126,7 @@ describe('hints', () => {
 
 describe('texts on the line', () => {
   const what = ['too_near', 'bumped', 'collided', 'left_scene'];
-  const single = ['was_hit', 'was_near', 'cleared', 'withdrawn', 'they_are_fine', 'help_is_there', 'duty_stay', 'duty_return', 'duty_wait', 'duty_check', 'foot_on_run', 'foot_steep_touch', 'foot_no_room', 'foot_lift', 'foot_self_touch', 'cue_queue_touch', 'cue_fast_touch', 'cue_ready_touch', 'cue_drag_touch', 'cue_line', 'cue_bar', 'cue_early', 'cue_belt', 'dsq_gate', 'th_go', 'th_turn', 'th_stop', 'th_look', ...['full', 'rail', 'skis', 'closed', 'late', 'missed', 'helped', 'clear', 'thanks', 'way'].map((k) => `say_${k}`)];
+  const single = ['was_hit', 'was_near', 'cleared', 'withdrawn', 'they_are_fine', 'help_is_there', 'duty_stay', 'duty_return', 'duty_wait', 'duty_check', 'foot_on_run', 'foot_steep_touch', 'foot_no_room', 'foot_lift', 'foot_self_touch', 'cue_queue_touch', 'cue_fast_touch', 'cue_ready_touch', 'cue_drag_touch', 'cue_line', 'cue_bar', 'cue_early', 'cue_belt', 'dsq_gate', 'th_go', 'th_turn', 'th_stop', ...['full', 'rail', 'skis', 'closed', 'late', 'missed', 'helped', 'clear', 'thanks', 'way'].map((k) => `say_${k}`)];
 
   it.each(['sk', 'en'] as const)('are one short line each (%s)', (l) => {
     const all = single.map((k) => translate(k, l));

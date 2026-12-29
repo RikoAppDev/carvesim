@@ -1,17 +1,18 @@
 import type { ControlInput, ResortMeta, SkierState } from '../core/types';
 import { Walker, WALK_LIMIT, type SkierSim, type WalkInput } from '../physics';
 import { across, nearestSafeStart, roomForSkis, slopeAt, startAt, type Site, type Start } from './spawns';
-import { Guide, WayFinder } from './way';
+import { Guide, WayFinder, type Way } from './way';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** A way that takes longer is no walk any more, seconds. */
 const LONGEST = 1200;
-/** Ways from this length on can be shortened by a time lapse, metres. */
-export const LAPSE_FROM = 25;
-/** The picture comes back this far before the end of the way, metres. */
-const LAPSE_END = 1;
-const LAPSE_STEP = 1 / 30;
+/** Seconds for which the picture stays dark when a way is left out, and when the mountain rescue comes. */
+const DARK = 0.9;
+const DARK_RESCUE = 2.4;
+const STEP = 1 / 30;
+/** Seconds of the search for a way after which whoever does not want to walk it is taken to the nearest start instead. */
+const SEARCH = 1.5;
 /** Steepest place on which skis are put on, degrees. */
 const DRESS_SLOPE = 36;
 
@@ -38,10 +39,16 @@ export class OnFoot {
   guide: Guide | null = null;
   /** What the skier does as soon as he can. */
   private plan: Plan = 'none';
-  private lapse: 'none' | 'out' | 'run' | 'in' = 'none';
-  private lapseSteps = 0;
-  private rescue: 'none' | 'out' | 'dark' | 'in' = 'none';
-  private rescued: { start: Start; name: string } | null = null;
+  /** He is not going to walk that way but to be there. */
+  private eager = false;
+  /** Seconds for which the way has been searched since then. */
+  private sought = 0;
+  /** Taken to a start while the picture is dark. */
+  private ferry: 'none' | 'out' | 'dark' | 'in' = 'none';
+  private start: Start | null = null;
+  private dark = 0;
+  /** Steps that nobody hears. */
+  private quiet = false;
   private alpha = 0;
   private shown = 0;
   private text = '';
@@ -73,22 +80,19 @@ export class OnFoot {
   }
 
   /** What the feet are at, for the buttons on a touch screen. */
-  get doing(): 'skis' | 'busy' | 'walk' | 'led' | 'far' {
-    if (this.rescuing || this.lapse !== 'none' || this.walker.busy || this.plan !== 'none') return 'busy';
-    if (this.guide) {
-      const p = this.walker.position;
-      return this.guide.remaining(p.x, p.z) > LAPSE_FROM ? 'far' : 'led';
-    }
-    return this.active ? 'walk' : 'skis';
+  get doing(): 'skis' | 'busy' | 'walk' | 'led' {
+    if (this.carried || this.walker.busy || this.plan !== 'none') return 'busy';
+    return this.guide ? 'led' : this.active ? 'walk' : 'skis';
   }
 
   /** The picture is dark. */
   get hidden(): boolean {
-    return this.alpha === 1;
+    return this.alpha === 1 || this.quiet;
   }
 
-  get rescuing(): boolean {
-    return this.rescue !== 'none';
+  /** He is taken somewhere and does not get there on his own feet. */
+  get carried(): boolean {
+    return this.ferry !== 'none';
   }
 
   cancel(): void {
@@ -96,7 +100,8 @@ export class OnFoot {
     this.finder.cancel();
     this.guide = null;
     this.plan = 'none';
-    this.lapse = this.rescue = 'none';
+    this.ferry = 'none';
+    this.eager = false;
     this.face = null;
     this.alpha = 0;
     this.show();
@@ -110,13 +115,32 @@ export class OnFoot {
     this.goal = view;
   }
 
-  /** The key was pressed shortly: skis off or on, or faster on the way to the run. */
+  /** Leaves out what is left on foot: the way to the run, or putting on the skis. Returns false when there is nothing to leave out. */
+  skip(): boolean {
+    if (this.carried) return true;
+    if (this.plan === 'on' || this.walker.phase === 'putting') {
+      this.hurry();
+      return true;
+    }
+    if (this.guide) {
+      this.leaveOut(this.guide.way);
+      return true;
+    }
+    if (this.plan !== 'way') {
+      const { com } = this.sim.state;
+      if (this.site.terrain.pisteDistance(com.x, com.z) > 0) return false;
+      this.hold();
+    }
+    this.sought = 0;
+    return (this.eager = this.plan === 'way');
+  }
+
+  /** The key was pressed shortly: skis off or on, or no more of the way to the run. */
   press(): void {
-    if (this.rescuing || this.lapse !== 'none') return;
+    if (this.carried) return;
     const s = this.sim.state;
     if (this.guide) {
-      const p = this.walker.position;
-      if (this.walker.phase === 'walk' && this.guide.remaining(p.x, p.z) > LAPSE_FROM) this.lapse = 'out';
+      this.skip();
       return;
     }
     if (this.walker.phase === 'walk') {
@@ -127,7 +151,7 @@ export class OnFoot {
 
   /** The key was held: back to the run. */
   hold(): void {
-    if (this.rescuing || this.guide || this.walker.busy) return;
+    if (this.carried || this.guide || this.walker.busy) return;
     const s = this.sim.state;
     if (!this.active && s.mode !== 'crash' && s.speed >= 1) return;
     if (this.site.terrain.pisteDistance(s.com.x, s.com.z) > 0 && s.mode !== 'crash') {
@@ -135,6 +159,7 @@ export class OnFoot {
       return;
     }
     this.plan = 'way';
+    this.eager = false;
     this.again = 0;
     this.finder.cancel();
   }
@@ -145,11 +170,11 @@ export class OnFoot {
     const standing = s.mode === 'idle' || ((s.mode === 'ski' || s.mode === 'walk') && s.speed < 0.3);
     this.stood = standing ? this.stood + dt : 0;
     this.fallen = s.mode === 'crash' ? 0 : this.fallen + dt;
-    if (this.rescuing) return this.carried(dt);
-    this.decide(standing);
-    if (this.rescuing || !this.active) {
+    if (this.carried) return this.carry(dt);
+    this.decide(standing, dt);
+    if (this.carried || !this.active) {
       this.fade(0, dt, 0.6);
-      return this.rescuing;
+      return this.carried;
     }
     const w = this.walker;
     if (w.busy) {
@@ -159,14 +184,16 @@ export class OnFoot {
     }
     if (this.guide) {
       const own = Math.abs(c.steer) > 0.4 || c.brake > 0.4 || c.push || c.tuck > 0.4 || c.back;
-      if (own && this.lapse === 'none') this.guide = null;
+      if (own) this.guide = null;
       else {
-        this.follow(dt);
+        this.stride(dt);
+        this.fade(0, dt, 0.6);
         return true;
       }
     }
     if (this.plan === 'on') {
       this.dress(dt);
+      this.fade(0, dt, 0.6);
       return true;
     }
     this.input.forward = c.tuck > 0.3 || c.push ? 1 : c.brake > 0.3 || c.back ? -1 : 0;
@@ -181,26 +208,26 @@ export class OnFoot {
   prompt(): string | null {
     const t = this.host.t;
     const s = this.sim.state;
-    if (this.rescuing || this.lapse !== 'none' || this.walker.busy || this.plan === 'on') return null;
-    if (this.guide) {
-      const p = this.walker.position;
-      return `${this.guide.remaining(p.x, p.z) > LAPSE_FROM ? `[F] ${t('foot_faster')} ` : ''}[W] ${t('foot_self')}`;
-    }
+    if (this.carried || this.walker.busy || this.plan === 'on') return null;
+    if (this.guide) return `[E] ${t('skip_walk')} [W] ${t('foot_self')}`;
     if (this.plan === 'way') return t('foot_seek');
-    const way = `[${t('foot_hold')} F] ${t('foot_way')}`;
     const off = this.site.terrain.pisteDistance(s.com.x, s.com.z) < -1;
-    if (this.active) return `[F] ${t('foot_on')}${off ? ` ${way}` : ''}`;
-    if (s.mode === 'crash') return this.fallen === 0 && off && s.speed < 1 ? `[F] ${t('foot_off')} ${way}` : null;
+    const way = off ? `[E] ${t('foot_skip')} ` : '';
+    if (this.active) return `${way}[F] ${t('foot_on')}`;
+    if (s.mode === 'crash') return off && s.speed < 1 ? `${way}[F] ${t('foot_off')}` : null;
     if (this.stood < 1) return null;
-    return off || this.fallen < 12 ? `[F] ${t('foot_off')}${off ? ` ${way}` : ''}` : null;
+    return off || this.fallen < 12 ? `${way}[F] ${t('foot_off')}` : null;
   }
 
   /* ---------------------------------------------------------------- decisions */
 
-  private decide(standing: boolean): void {
+  private decide(standing: boolean, dt: number): void {
     const s = this.sim.state;
-    if (this.plan === 'way' && this.finder.state === 'idle' && s.mode !== 'crash') this.finder.start(s.com.x, s.com.z);
-    if (this.finder.state === 'busy' && !this.finder.step(3)) return;
+    if (this.plan === 'way' && this.finder.state === 'idle' && (s.mode !== 'crash' || (this.eager && s.speed < 1))) this.finder.start(s.com.x, s.com.z);
+    if (this.finder.state === 'busy' && !this.finder.step(this.eager ? 6 : 3)) {
+      if (this.eager && (this.sought += dt) > SEARCH) this.callRescue();
+      return;
+    }
     if (this.plan === 'way' && this.finder.state === 'done') {
       const way = this.finder.way;
       if (!way || way.seconds > LONGEST) {
@@ -209,7 +236,8 @@ export class OnFoot {
         this.callRescue();
         return;
       }
-      if (this.walker.phase === 'walk') {
+      if (this.eager) this.leaveOut(way);
+      else if (this.walker.phase === 'walk') {
         this.guide = new Guide(way);
         this.plan = 'none';
         this.finder.cancel();
@@ -246,7 +274,6 @@ export class OnFoot {
     this.input.forward = this.input.turn = 0;
     this.input.face = this.face;
     w.step(dt, this.input, this.sim.state);
-    this.fade(0, dt, 0.6);
     if ((w.still && Math.abs(wrap(this.face - w.position.heading)) < 0.02) || this.clock > 5) {
       this.plan = 'none';
       const at = w.layPlace();
@@ -267,38 +294,27 @@ export class OnFoot {
   /** Direction of the view after the skis are on. */
   private goal: number | null = null;
 
+  /** Puts the skis on at once. */
+  private hurry(): void {
+    const w = this.walker;
+    const s = this.sim.state;
+    this.quiet = true;
+    for (let n = 0; n < 400 && (w.busy || this.plan === 'on'); n++) {
+      if (!w.busy) this.dress(STEP);
+      else if (w.step(STEP, this.input, s) && !this.active) this.host.ready(this.face ?? s.heading);
+    }
+    this.quiet = false;
+  }
+
   /* ------------------------------------------------------------ way to the run */
 
-  private follow(dt: number): void {
-    const p = this.walker.position;
-    if (this.lapse === 'none' || this.lapse === 'in') {
-      this.stride(dt);
-      this.fade(0, dt, 0.6);
-      if (this.lapse === 'in' && this.alpha === 0) this.lapse = 'none';
-      return;
-    }
-    const g = this.guide!;
-    this.text = this.host.t('foot_lapse').replace('{min}', String(Math.max(1, Math.round((g.way.seconds * g.remaining(p.x, p.z)) / g.way.length / 60))));
-    if (this.lapse === 'out') {
-      this.stride(dt);
-      this.fade(1, dt, 0.45);
-      if (this.alpha === 1) {
-        this.lapse = 'run';
-        const left = (g.way.seconds * g.remaining(p.x, p.z)) / g.way.length;
-        this.lapseSteps = Math.max(8, Math.ceil(left / 2 / LAPSE_STEP));
-      }
-      return;
-    }
-    const until = performance.now() + 7;
-    for (let n = Math.ceil(this.lapseSteps * dt); n > 0 && this.guide; n--) {
-      if (this.guide.remaining(this.walker.position.x, this.walker.position.z) < LAPSE_END) {
-        this.lapse = 'in';
-        return;
-      }
-      this.stride(LAPSE_STEP);
-      if ((n & 7) === 0 && performance.now() > until) break;
-    }
-    if (!this.guide) this.lapse = 'in';
+  /** He is at the end of the way after a moment in the dark, on his skis. */
+  private leaveOut(way: Way): void {
+    const { pts } = way;
+    const p = this.sim.state.com;
+    const left = this.guide ? (way.seconds * this.guide.remaining(p.x, p.z)) / Math.max(1, way.length) : way.seconds;
+    const text = this.host.t('foot_lapse').replace('{min}', String(Math.max(1, Math.round(left / 60))));
+    this.take({ x: pts[pts.length - 2], z: pts[pts.length - 1], heading: way.heading, aim: way.aim, line: [] }, text, DARK);
   }
 
   private stride(dt: number): void {
@@ -329,40 +345,47 @@ export class OnFoot {
     }
   }
 
-  /* ----------------------------------------------------------- mountain rescue */
-
   private callRescue(): void {
     const s = this.sim.state;
     const to = nearestSafeStart(this.site, s.com.x, s.com.z);
-    this.rescued = { start: startAt(this.site, to.x, to.z, to.heading), name: to.name };
-    this.text = this.host.t('foot_rescue').replace('{name}', to.name);
-    this.rescue = 'out';
-    this.lapse = 'none';
+    this.take(startAt(this.site, to.x, to.z, to.heading), this.host.t('foot_rescue').replace('{name}', to.name), DARK_RESCUE);
+  }
+
+  /* ------------------------------------------------------ to a start in the dark */
+
+  private take(to: Start, text: string, dark: number): void {
+    this.finder.cancel();
+    this.start = to;
+    this.text = text;
+    this.dark = dark;
+    this.ferry = 'out';
     this.guide = null;
+    this.plan = 'none';
+    this.eager = false;
     this.clock = 0;
   }
 
-  private carried(dt: number): boolean {
+  private carry(dt: number): boolean {
     const w = this.walker;
-    if (this.rescue === 'out') {
+    if (this.ferry === 'out') {
       if (this.active) {
         this.input.forward = this.input.turn = 0;
         this.input.face = null;
         w.step(dt, this.input, this.sim.state);
       }
-      this.fade(1, dt, 0.7);
+      this.fade(1, dt, 0.5);
       if (this.alpha === 1) {
-        this.rescue = 'dark';
+        this.ferry = 'dark';
         w.stop();
-        this.host.place(this.rescued!.start);
+        this.host.place(this.start!);
         this.clock = 0;
       }
-    } else if (this.rescue === 'dark') {
+    } else if (this.ferry === 'dark') {
       this.clock += dt;
-      if (this.clock > 2.4) this.rescue = 'in';
+      if (this.clock > this.dark) this.ferry = 'in';
     } else {
-      this.fade(0, dt, 0.8);
-      if (this.alpha === 0) this.rescue = 'none';
+      this.fade(0, dt, 0.7);
+      if (this.alpha === 0) this.ferry = 'none';
     }
     return true;
   }

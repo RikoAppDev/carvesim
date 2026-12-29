@@ -11,12 +11,16 @@ const STORE = 'skier.touch.v1';
 /** Buttons that work for as long as they are held; the others act when the finger leaves them. */
 const HOLDS: Partial<Record<TouchMove, TouchHold>> = { go: 'go', off: 'go', wedge: 'wedge' };
 export const SIGNS: Record<TouchMove, IconName> = {
-  go: 'up', off: 'up', fast: 'fast', leave: 'exit', skipqueue: 'skip', skipride: 'skip', board: 'chair_lift', feetoff: 'skis', feeton: 'skis', way: 'way', lapse: 'skip',
+  go: 'up', off: 'up', fast: 'fast', leave: 'exit', skipqueue: 'skip', skipride: 'skip', skipwalk: 'skip', board: 'chair_lift', feetoff: 'skis', feeton: 'skis', way: 'way',
   wedge: 'wedge', map: 'map', camera: 'eye', restart: 'restart',
 };
 
 /** Seconds for which a learned movement is ticked off. */
 const PRAISE = 1.1;
+
+/** Arrows at the edge of the stick. */
+const WAYS =
+  '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 28l-4 4 4 4M55 28l4 4-4 4M28 9l4-4 4 4M28 55l4 4 4-4"/></svg>';
 
 /* Every string that moves something on the picture exists once, so that a moving thumb leaves no garbage behind. */
 const shiftX: string[] = [];
@@ -54,12 +58,11 @@ export interface TouchHost {
 }
 
 /**
- * Everything that fingers find on the picture: the stick wherever a thumb comes down, the pause, the small map, and
- * one place at the thumb that holds the jump or the one thing that is done next here.
+ * Everything that fingers find on the picture: the stick in its corner, the pause, the small map, and one place at the
+ * other thumb that holds the jump or the one thing that is done next here.
  */
 export class TouchLayer {
   readonly el: HTMLElement;
-  private readonly ring: Mover;
   private readonly knob: Mover;
   private readonly stick: HTMLElement;
   private readonly jump: HTMLButtonElement;
@@ -73,6 +76,7 @@ export class TouchLayer {
   private readonly first: FirstRide;
   private shown = false;
   private stickOn = false;
+  private stickHeld = false;
   private jumpOn = true;
   private chartOn = true;
   private hintOn: TouchHint | null = null;
@@ -90,9 +94,8 @@ export class TouchLayer {
     private readonly state: TouchState,
     private readonly host: TouchHost,
   ) {
-    this.ring = new Mover('touch-ring', h('i'));
     this.knob = new Mover('touch-knob', h('i'));
-    this.stick = h('div', { class: 'touch-stick away' }, this.ring.el, this.knob.el);
+    this.stick = h('div', { class: 'touch-stick away' }, h('i', { class: 'touch-ring', html: WAYS }), this.knob.el);
     this.jump = h('button', { type: 'button', class: 'touch-disc touch-jump', tabindex: '-1' }, ico('jump'), this.jumpWord);
     this.halt = h('button', { type: 'button', class: 'touch-disc touch-pause', tabindex: '-1' }, ico('pause'));
     this.chart = h('button', { type: 'button', class: 'touch-map', tabindex: '-1' });
@@ -130,10 +133,6 @@ export class TouchLayer {
     return `tm_${m}`;
   }
 
-  /** The player has not set off by touch yet and is being told how. */
-  get fresh(): boolean {
-    return !this.first.done.go;
-  }
 
   /** The controls come with the first finger and go with the first key. */
   show(on: boolean): void {
@@ -156,21 +155,25 @@ export class TouchLayer {
     if (wide !== this.wide) this.state.release();
     this.wide = wide;
     this.state.size(w, hh);
-    this.ring.el.style.setProperty('--reach', `${Math.round(this.state.reach)}px`);
+    this.stick.style.setProperty('--reach', `${Math.round(this.state.reach)}px`);
+    // The style sheet knows the corner and what of it belongs to the system.
+    const r = this.stick.getBoundingClientRect();
+    if (r.width > 0) this.state.place(r.left + r.width / 2, r.top + r.height / 2);
   }
 
   /** One picture. `s` tells what the player sees around him. */
   update(dt: number, s: TouchScene, cue: LiftCue | null, type: LiftType | null): void {
     if (!this.shown) return;
     const t = this.state;
-    if (t.shown !== this.stickOn) {
-      this.stickOn = t.shown;
-      this.stick.classList.toggle('away', !t.shown);
+    if (t.steers !== this.stickOn) {
+      this.stickOn = t.steers;
+      this.stick.classList.toggle('away', !t.steers);
     }
-    if (t.shown) {
-      this.ring.to(t.cx, t.cy);
-      this.knob.to(t.x, t.y);
+    if (t.held !== this.stickHeld) {
+      this.stickHeld = t.held;
+      this.stick.classList.toggle('held', t.held);
     }
+    this.knob.to(t.x * t.reach, t.y * t.reach);
     const skis = !s.riding && s.foot === 'skis';
     this.learn(dt, s, skis);
     if (cue !== this.cue || type !== this.type) {
@@ -216,7 +219,7 @@ export class TouchLayer {
     const f = this.first;
     if (f.over && this.praise <= 0 && this.hintOn === null) return;
     const was = this.hintOn;
-    if (f.update(dt, skis && s.mode !== 'crash' && !s.waiting, s.speed, this.state)) {
+    if (f.update(dt, s.game === 'school' && skis && s.mode !== 'crash' && !s.waiting, s.speed, this.state)) {
       remember(f.done);
       if (was && f.done[was]) {
         this.praise = PRAISE;

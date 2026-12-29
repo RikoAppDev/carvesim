@@ -319,7 +319,7 @@ export class Hud {
     const r = d.lift;
     this.ride.set(r !== null && r.seated);
     /* Fingers have a button for it. */
-    this.notices.hold('skip', !r?.skip || d.touch || d.pad ? null : { text: `[E] ${translate(r.skip === 'ride' ? 'skip_lift' : 'skip_queue', this.s.language)}`, kind: 'hint', for: HINT_FOR });
+    this.notices.hold('skip', !r?.skip || d.touch || d.pad ? null : { text: `[E] ${translate(`skip_${r.skip}`, this.s.language)}`, kind: 'hint', for: HINT_FOR });
     if (!r) {
       this.liftSaid = '';
       return;

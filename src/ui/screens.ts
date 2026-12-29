@@ -626,7 +626,7 @@ export function settingsScreen(a: App): Screen {
       t('settings'),
       h('h2', null, t('set_game')),
       ...(touchOnly()
-        ? [field(t('hand'), t('hand_help'), segmented(t('hand'), opt('hand_', ['right', 'left'] as const), s.hand, (v) => a.change({ hand: v })))]
+        ? [field(t('steer'), t('steer_help'), segmented(t('steer'), opt('steer_', ['right', 'left'] as const), s.steer, (v) => a.change({ steer: v })))]
         : [
             field(
               t('control'),
@@ -685,6 +685,7 @@ export const CONTROLS: readonly { action: string; keys: readonly string[]; pad: 
   { action: 'act_skip', keys: ['E', 'Enter'], pad: ['X'] },
   { action: 'act_feet', keys: ['F'], pad: ['B'] },
   { action: 'act_way', keys: ['F'], pad: ['B'], note: 'act_way_note' },
+  { action: 'act_look', keys: ['k_mouse'], pad: ['p_rstick'], note: 'act_look_note' },
   { action: 'act_view', keys: ['C'], pad: ['Y'] },
   { action: 'act_map', keys: ['M'], pad: ['View'] },
   { action: 'act_map_move', keys: ['←', '↑', '↓', '→', '+', '−'], pad: ['p_rstick', 'LT', 'RT'] },

@@ -26,7 +26,6 @@ export function fingerTable(t: (k: string) => string): HTMLElement {
     row(button('jump'), 'fg_jump'),
     row(button('wedge'), 'fg_wedge'),
     row(drawn('look'), 'fg_look'),
-    row(drawn('look'), 'fg_second'),
     row(button('chair_lift'), 'fg_more'),
   );
 }

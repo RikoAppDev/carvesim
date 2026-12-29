@@ -28,9 +28,10 @@ describe.each(resortIds())('walking back in %s', async (id) => {
     const { trees } = resort.rasters;
     const { pistes } = resort.meta;
     const input = neutralInput();
-    const max = { leap: 0, slip: 0, hit: 0, slope: 0, speed: 0, step: 0, search: 0, metres: 0, up: 0 };
+    const max = { leap: 0, slip: 0, hit: 0, slope: 0, speed: 0, step: 0, search: 0, metres: 0, up: 0, skip: 0 };
     let walked = 0;
     let rescued = 0;
+    let skipped = 0;
     let there = 0;
     const slow: string[] = [];
 
@@ -57,6 +58,8 @@ describe.each(resortIds())('walking back in %s', async (id) => {
       const s = sim.state;
       let done = false;
       let dark = false;
+      /* Every fourth one leaves the way out while he still lies there. */
+      const leaves = n % 4 === 0;
       const foot = new OnFoot(site, resort.meta, sim, {
         t: (k) => k,
         toast: () => {},
@@ -74,22 +77,23 @@ describe.each(resortIds())('walking back in %s', async (id) => {
       const body = new Contact(sim, { obstacles, markers: null, height: (px, pz) => terrain.height(px, pz) });
       sim.crash('balance');
       let t = 0;
-      for (; s.mode === 'crash' && t < 45; t += DT) body.advance(DT, input);
-      expect(s.mode, `on the feet again at ${x.toFixed(0)}, ${z.toFixed(0)}`).not.toBe('crash');
+      for (; s.mode === 'crash' && t < 45 && !(leaves && t > 1 && s.speed < 0.3); t += DT) body.advance(DT, input);
+      if (!leaves) expect(s.mode, `on the feet again at ${x.toFixed(0)}, ${z.toFixed(0)}`).not.toBe('crash');
       max.up = Math.max(max.up, t);
       const from = `${s.com.x.toFixed(0)}, ${s.com.z.toFixed(0)}`;
-      expect(obstacles.query(s.com.x, s.com.z, 0.28), `gets up inside a solid at ${from}`).toBeNull();
+      if (!leaves) expect(obstacles.query(s.com.x, s.com.z, 0.28), `gets up inside a solid at ${from}`).toBeNull();
 
       if (terrain.pisteDistance(s.com.x, s.com.z) > 0) {
         there++;
         continue;
       }
-      foot.hold();
+      if (leaves) expect(foot.skip(), `leaves the way out from ${from}`).toBe(true);
+      else foot.hold();
       const last = { ...s.com };
       const boots = s.skis.map((k) => ({ ...k.pos, up: true }));
       let way = 0;
       let time = 0;
-      for (; time < 1500 && !done && !(dark && !foot.rescuing); time += DT) {
+      for (; time < 1500 && !done && !(dark && !foot.carried); time += DT) {
         const q = performance.now();
         const onFoot = foot.update(DT, input);
         max.step = Math.max(max.step, performance.now() - q);
@@ -97,8 +101,9 @@ describe.each(resortIds())('walking back in %s', async (id) => {
         if (!onFoot && s.mode === 'crash') body.advance(DT, input);
         const d = Math.hypot(s.com.x - last.x, s.com.y - last.y, s.com.z - last.z);
         Object.assign(last, s.com);
-        if (foot.rescuing) continue;
-        max.leap = Math.max(max.leap, d - s.speed * DT);
+        if (foot.carried) continue;
+        // Getting up lifts him without a speed.
+        if (s.mode !== 'crash') max.leap = Math.max(max.leap, d - s.speed * DT);
         if (!foot.active) continue;
         way += d;
         max.speed = Math.max(max.speed, s.speed);
@@ -116,7 +121,11 @@ describe.each(resortIds())('walking back in %s', async (id) => {
       }
       max.search = Math.max(max.search, foot.finder.spent);
       max.metres = Math.max(max.metres, way);
-      if (dark) rescued++;
+      if (leaves) {
+        expect(dark, `is taken to a run from ${from}`).toBe(true);
+        max.skip = Math.max(max.skip, time);
+        skipped++;
+      } else if (dark) rescued++;
       else if (done) walked++;
       if (time > 900) slow.push(`${way.toFixed(0)} m in ${time.toFixed(0)} s`);
       const end = `from ${from}, now at ${s.com.x.toFixed(0)}, ${s.com.z.toFixed(0)}`;
@@ -126,11 +135,12 @@ describe.each(resortIds())('walking back in %s', async (id) => {
       expect(inStation(resort.meta, s.com.x, s.com.z, 0.5), `ends in a station ${end}`).toBe(false);
     }
     console.log(
-      `${id}, ${freshDepth} m: walked ${walked}, rescued ${rescued}, slid onto a run ${there}; on the feet after at most ${max.up.toFixed(1)} s, longest way ${max.metres.toFixed(0)} m, ` +
+      `${id}, ${freshDepth} m: walked ${walked}, rescued ${rescued}, left out ${skipped} in at most ${max.skip.toFixed(1)} s, slid onto a run ${there}; on the feet after at most ${max.up.toFixed(1)} s, longest way ${max.metres.toFixed(0)} m, ` +
         `steepest ${max.slope.toFixed(0)} degrees, fastest ${max.speed.toFixed(2)} m/s, slip ${(max.slip * 100).toFixed(2)} cm, leap ${(max.leap * 100).toFixed(1)} cm, ` +
         `overlap ${(max.hit * 1000).toFixed(1)} mm, search ${max.search.toFixed(0)} ms, worst step ${max.step.toFixed(1)} ms${slow.length ? `; long: ${slow.join(', ')}` : ''}`,
     );
-    expect(walked + rescued + there).toBe(PLACES);
+    expect(walked + rescued + skipped + there).toBe(PLACES);
+    expect(max.skip).toBeLessThan(6);
     expect(max.slip).toBeLessThan(0.02);
     expect(max.leap).toBeLessThan(0.03);
     expect(max.hit).toBeLessThan(0.02);

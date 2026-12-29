@@ -5,10 +5,10 @@ import type { LiftCue } from '../lifts';
 /** What a button does for as long as a finger is on it. */
 export type TouchHold = 'jump' | 'wedge' | 'go';
 /**
- * stick: steers, brakes and pushes. speed: a second thumb beside it, only brakes and pushes. look: turns the view.
+ * stick: steers, brakes and pushes. look: turns the view.
  * hold: on a button; as long as no other finger steers it does that too, so that one thumb can jump out of a turn.
  */
-export type TouchRole = 'none' | 'stick' | 'speed' | 'look' | 'hold';
+export type TouchRole = 'none' | 'stick' | 'look' | 'hold';
 
 interface Finger {
   id: number;
@@ -16,7 +16,7 @@ interface Finger {
   hold: TouchHold | null;
   x: number;
   y: number;
-  /** Centre of its stick. */
+  /** Where it neither steers nor brakes. */
   cx: number;
   cy: number;
   /** `read` has seen it. */
@@ -31,9 +31,9 @@ const REACH_MIN = 54;
 const REACH_MAX = 78;
 /** Deflection in a corner of the picture, where there is less room than that. */
 const REACH_CORNER = 26;
-/** Share of the height above which a finger looks around on the side of the stick too, and share of the width that is this side. */
-const LOOK = 0.4;
-const SIDE = 0.5;
+/** How far from the middle of the stick a thumb still takes hold of it, and how far beside it the thumb may come down without steering, shares of the reach. */
+const GRAB = 1.7;
+const BESIDE = 0.35;
 /** Trembling of a resting thumb, as a share of the reach. */
 const DEAD = 0.07;
 /** Share of the steering that grows evenly; the rest grows with the third power, so that small angles are fine and full ones close. */
@@ -77,16 +77,17 @@ export class TouchState {
   airPitch = 0;
   /** The view is held by a finger. */
   looking = false;
-  /** Side of the picture that belongs to the stick; on the other one every finger looks around. */
-  side: 'left' | 'right' = 'left';
+  /** Lower corner of the picture in which the stick is; everywhere else a finger looks around. */
+  side: 'left' | 'right' = 'right';
 
-  /** The stick as it is drawn: its centre and the thumb, CSS px. */
-  shown = false;
+  /** Middle of the stick, CSS px: it stays where it is. */
   cx = 0;
   cy = 0;
+  reach = 64;
+  /** A thumb is on it, and how far it has pushed it to the right and down, shares of the reach. */
+  held = false;
   x = 0;
   y = 0;
-  reach = 64;
 
   private readonly fingers: Finger[] = Array.from({ length: MOST }, () => ({ id: -1, role: 'none', hold: null, x: 0, y: 0, cx: 0, cy: 0, seen: false }));
   /** Nothing can be steered, so every finger looks around. */
@@ -110,6 +111,19 @@ export class TouchState {
     this.w = w;
     this.h = h;
     this.reach = Math.max(REACH_MIN, Math.min(REACH_MAX, REACH * Math.min(w, h)));
+    const edge = this.reach + 24;
+    this.place(this.side === 'right' ? w - edge : edge, h - edge);
+  }
+
+  /** Middle of the stick, CSS px. */
+  place(x: number, y: number): void {
+    this.cx = x;
+    this.cy = y;
+  }
+
+  /** There is something to steer. */
+  get steers(): boolean {
+    return !this.free;
   }
 
   /** Shorter side of the picture, CSS px. */
@@ -117,21 +131,28 @@ export class TouchState {
     return Math.min(this.w, this.h);
   }
 
-  /** On a lift there is nothing to steer. A thumb that has steered until then looks around from where it is. */
+  /** On a lift there is nothing to steer. A thumb that has steered until then looks around from where it is, and steers again afterwards. */
   roam(on: boolean): void {
     if (on === this.free) return;
     this.free = on;
-    if (!on) return;
     for (const f of this.fingers) {
-      if (f.role !== 'stick' && f.role !== 'speed') continue;
-      f.role = 'none';
-      if (!this.has('look')) f.role = 'look';
-      else f.id = -1;
+      if (on && f.role === 'stick') {
+        f.role = 'none';
+        if (!this.has('look')) f.role = 'look';
+        else f.id = -1;
+      } else if (!on && f.role === 'look' && this.grabs(f.x, f.y) && !this.has('stick')) {
+        f.role = 'stick';
+        f.cx = f.x;
+        f.cy = f.y;
+      }
     }
   }
 
-  private looks(x: number, y: number): boolean {
-    return this.free || y < this.h * LOOK || (this.side === 'left' ? x > this.w * SIDE : x < this.w * (1 - SIDE));
+  /** The place belongs to the stick; so does what lies between it and the edges of the picture. */
+  private grabs(x: number, y: number): boolean {
+    const dx = Math.min(0, this.side === 'right' ? x - this.cx : this.cx - x);
+    const dy = Math.min(0, y - this.cy);
+    return dx * dx + dy * dy < (GRAB * this.reach) ** 2;
   }
 
   /** Number of fingers that count. */
@@ -149,9 +170,8 @@ export class TouchState {
     if (!f) return 'none';
     let role: TouchRole = 'hold';
     if (!hold) {
-      if (this.looks(x, y)) role = this.has('look') ? 'none' : 'look';
-      else role = this.has('stick') ? (this.has('speed') ? 'none' : 'speed') : 'stick';
-      if (role === 'none') return role;
+      role = this.free || this.has('stick') || !this.grabs(x, y) ? 'look' : 'stick';
+      if (role === 'look' && this.has('look')) return 'none';
     }
     f.id = id;
     f.role = role;
@@ -159,6 +179,14 @@ export class TouchState {
     f.x = f.cx = x;
     f.y = f.cy = y;
     f.seen = false;
+    if (role === 'stick') {
+      // Nobody hits the middle without looking.
+      const dx = x - this.cx;
+      const dy = y - this.cy;
+      const k = Math.min(1, (BESIDE * this.reach) / Math.max(1e-3, Math.sqrt(dx * dx + dy * dy)));
+      f.cx = this.cx + dx * k;
+      f.cy = this.cy + dy * k;
+    }
     return role;
   }
 
@@ -171,17 +199,12 @@ export class TouchState {
     }
     f.x = x;
     f.y = y;
-    /* The centre follows on each axis, so that turning back answers at once however far the thumb has wandered. */
-    const r = this.reach;
-    f.cx = Math.max(x - r, Math.min(x + r, f.cx));
-    f.cy = Math.max(y - r, Math.min(y + r, f.cy));
   }
 
   /** The finger is gone. A cancelled one does nothing any more, not even what its button had begun. */
   up(id: number, cancelled = false): void {
     const f = this.find(id);
     if (!f) return;
-    const was = f.role;
     if (f.hold === 'jump' && !cancelled) {
       this.jumped = 0;
       this.lateJump ||= !f.seen;
@@ -190,13 +213,6 @@ export class TouchState {
     f.id = -1;
     f.role = 'none';
     f.hold = null;
-    if (was !== 'stick') return;
-    /* The other thumb takes over from where it is, without a jerk. */
-    for (const o of this.fingers) {
-      if (o.role !== 'speed') continue;
-      o.role = 'stick';
-      o.cx = o.x;
-    }
   }
 
   /** No finger counts any more: a menu, the page in the background, the device turned round. */
@@ -207,8 +223,8 @@ export class TouchState {
       f.hold = null;
     }
     this.steer = this.tuck = this.brake = this.wedge = this.airYaw = this.airPitch = 0;
-    this.jump = this.push = this.looking = this.shown = this.lateJump = this.lateGo = this.flying = false;
-    this.lookX = this.lookY = 0;
+    this.jump = this.push = this.looking = this.held = this.lateJump = this.lateGo = this.flying = false;
+    this.lookX = this.lookY = this.x = this.y = 0;
     this.jumped = 9;
   }
 
@@ -222,7 +238,6 @@ export class TouchState {
   /** Works out the controls of one frame. `air`: the skier flies. */
   read(dt: number, air: boolean): void {
     let hand: Finger | null = null;
-    let speed: Finger | null = null;
     let jump = this.lateJump;
     let go = this.lateGo;
     let wedge = false;
@@ -231,7 +246,6 @@ export class TouchState {
       if (f.role === 'none') continue;
       f.seen = true;
       if (f.role === 'stick' || (f.role === 'hold' && !hand)) hand = f;
-      else if (f.role === 'speed') speed = f;
       else if (f.role === 'look') this.looking = true;
       jump ||= f.hold === 'jump';
       go ||= f.hold === 'go';
@@ -244,23 +258,14 @@ export class TouchState {
     if (hand) {
       dx = this.share(hand.x - hand.cx, hand.x >= hand.cx ? this.w - hand.cx : hand.cx);
       if (hand.role === 'stick') dy = this.share(hand.y - hand.cy, hand.y >= hand.cy ? this.h - hand.cy : hand.cy);
-      this.cx = hand.cx;
-      this.cy = hand.cy;
-      this.x = hand.x;
-      this.y = hand.y;
     }
-    this.shown = hand !== null && hand.role === 'stick';
+    this.held = hand !== null && hand.role === 'stick';
+    this.x = this.held ? dx : 0;
+    this.y = this.held ? dy : 0;
     const side = Math.abs(dx);
-    let down = pull(dy, side);
-    let up = pull(-dy, side);
-    if (speed) {
-      const d = this.share(speed.y - speed.cy, speed.y >= speed.cy ? this.h - speed.cy : speed.cy);
-      down = Math.max(down, pull(d, 0));
-      up = Math.max(up, pull(-d, 0));
-    }
     this.steer = bend(dx);
-    this.brake = down;
-    this.tuck = Math.max(up, go ? 1 : 0);
+    this.brake = pull(dy, side);
+    this.tuck = Math.max(pull(-dy, side), go ? 1 : 0);
     this.push = this.tuck > 0.2;
     this.wedge = wedge ? 1 : 0;
     this.jump = jump;
@@ -326,7 +331,7 @@ export function setOff(c: ControlInput, heading: number, aim: number): boolean {
 /* ---------------------------------------------------------------- what else can be done here */
 
 /** Everything besides steering, jumping and the pause. It has a button only while it makes sense. */
-export type TouchMove = 'go' | 'off' | 'fast' | 'leave' | 'skipqueue' | 'skipride' | 'board' | 'feetoff' | 'feeton' | 'way' | 'lapse' | 'wedge' | 'map' | 'camera' | 'restart';
+export type TouchMove = 'go' | 'off' | 'fast' | 'leave' | 'skipqueue' | 'skipride' | 'skipwalk' | 'board' | 'feetoff' | 'feeton' | 'way' | 'wedge' | 'map' | 'camera' | 'restart';
 
 /** What the player can see around him; one object that is filled again and again. */
 export interface TouchScene {
@@ -339,12 +344,14 @@ export interface TouchScene {
   riding: boolean;
   cue: LiftCue | null;
   canSkip: boolean;
+  /** On foot out of a cabin. */
+  leaving: boolean;
   /** The lift does everything on its own. */
   auto: boolean;
   /** A lift can be boarded here. */
   station: boolean;
-  /** skis: on; busy: changing them or looking for the way; walk: on foot; led: walks back to the run on his own; far: the same with a long way to go. */
-  foot: 'skis' | 'busy' | 'walk' | 'led' | 'far';
+  /** skis: on; busy: changing them or looking for the way; walk: on foot; led: walks back to the run on his own. */
+  foot: 'skis' | 'busy' | 'walk' | 'led';
   /** Away from the run. */
   off: boolean;
   /** The lesson asks for the plough. */
@@ -356,7 +363,7 @@ export interface TouchScene {
 }
 
 export const newScene = (): TouchScene => ({
-  game: 'free', mode: 'idle', speed: 0, still: 0, riding: false, cue: null, canSkip: false, auto: false, station: false, foot: 'skis', off: false,
+  game: 'free', mode: 'idle', speed: 0, still: 0, riding: false, cue: null, canSkip: false, leaving: false, auto: false, station: false, foot: 'skis', off: false,
   plough: false, waiting: false, seated: 0,
 });
 
@@ -367,13 +374,14 @@ export const SKIP_FOR = 8;
 export function nextMove(s: TouchScene): TouchMove | null {
   const { cue } = s;
   if (s.riding) {
+    if (s.leaving) return s.canSkip ? 'skipwalk' : null;
     if (cue === null) return s.canSkip && s.seated > 0 && s.seated < SKIP_FOR ? 'skipride' : null;
     const queue = cue === 'queue' || cue === 'fast' || cue === 'gate';
     if (s.auto) return queue && s.canSkip ? 'skipqueue' : null;
     if (queue) return 'go';
     return cue === 'now' || cue === 'letgo' || cue === 'doors' ? 'off' : null;
   }
-  if (s.foot === 'far') return 'lapse';
+  if (s.foot === 'led') return 'skipwalk';
   if (s.foot === 'walk') return s.off ? 'way' : 'feeton';
   if (s.foot !== 'skis') return null;
   if (s.game === 'race') return s.mode !== 'crash' && s.still > 0.8 && !s.waiting ? 'restart' : null;
@@ -389,10 +397,10 @@ export function allMoves(s: TouchScene, out: TouchMove[]): void {
   const { cue, foot } = s;
   if (s.riding) {
     const queue = cue === 'queue' || cue === 'fast';
-    if (s.canSkip) out.push(s.seated > 0 ? 'skipride' : 'skipqueue');
+    if (s.canSkip) out.push(s.leaving ? 'skipwalk' : s.seated > 0 ? 'skipride' : 'skipqueue');
     if (cue === 'fast') out.push('fast');
     if (queue) out.push('leave');
-  } else if (foot === 'far') out.push('lapse');
+  } else if (foot === 'led') out.push('skipwalk');
   else if (foot === 'walk') {
     out.push('feeton');
     if (s.off) out.push('way');

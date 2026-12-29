@@ -134,7 +134,7 @@ describe('the picture itself', () => {
 describe('prompts for a raised hand', () => {
   it('keeps one meaning', () => {
     expect(handPrompt('[E] Nastúpiť: Lanovka', false)).toEqual({ text: '[hand] Nastúpiť', act: 'interact' });
-    expect(handPrompt('[F] Vyzuť lyže [podrž F] Späť na zjazdovku', false)).toEqual({ text: '[hand] Späť na zjazdovku', act: 'way' });
+    expect(handPrompt('[E] Preskočiť na zjazdovku [F] Vyzuť lyže', false)).toEqual({ text: '[hand] Preskočiť na zjazdovku', act: 'interact' });
     expect(handPrompt('[F] Obuť lyže', true)).toEqual({ text: '[hand] Obuť lyže', act: 'feet' });
   });
 

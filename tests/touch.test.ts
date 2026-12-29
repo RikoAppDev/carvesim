@@ -44,100 +44,112 @@ describe('pull', () => {
   });
 });
 
+/** Puts finger `id` on the middle of the stick and moves it by shares of the reach. */
+const grab = (t: TouchState, id = 1, dx = 0, dy = 0) => {
+  expect(t.down(id, t.cx, t.cy)).toBe('stick');
+  t.move(id, t.cx + dx * t.reach, t.cy + dy * t.reach);
+};
+
 describe('the stick', () => {
-  it('has its centre where the thumb comes down', () => {
+  it('stays in its lower corner, on the right unless the player wants it on the left', () => {
     const t = state();
-    expect(t.down(1, 120, 700)).toBe('stick');
-    t.read(DT, false);
-    expect([t.steer, t.tuck, t.brake, t.shown]).toEqual([0, 0, 0, true]);
-    t.move(1, 120 + t.reach, 700);
-    t.read(DT, false);
-    expect(t.steer).toBe(1);
-    expect(t.cx).toBeCloseTo(120, 6);
-    expect([t.cy, t.x]).toEqual([700, 120 + t.reach]);
+    expect(t.cx).toBeGreaterThan(W / 2);
+    expect(t.cy).toBeGreaterThan(H * 0.8);
+    const { cx, cy } = t;
+    grab(t);
+    for (const [x, y] of [[40, 300], [W, H], [cx, 100]]) {
+      t.move(1, x, y);
+      t.read(DT, false);
+      expect([t.cx, t.cy]).toEqual([cx, cy]);
+    }
+    const left = new TouchState();
+    left.side = 'left';
+    left.size(W, H);
+    expect(left.cx).toBeCloseTo(W - cx, 6);
   });
 
   it('answers in the frame that follows the finger', () => {
     const t = state();
-    t.down(1, 190, 700);
-    t.move(1, 220, 700);
+    grab(t, 1, 0.45);
     t.read(DT, false);
     expect(t.steer).toBeGreaterThan(0.1);
   });
 
-  it('follows a thumb that wanders off, so that turning back answers at once', () => {
+  it('does not steer when a thumb comes down a little beside the middle', () => {
     const t = state();
-    t.down(1, 100, 700);
-    for (let x = 100; x <= 330; x += 5) t.move(1, x, 700);
+    for (const [dx, dy] of [[0.3, 0], [-0.3, 0], [0, 0.3], [0.2, -0.2]]) {
+      t.down(1, t.cx + dx * t.reach, t.cy + dy * t.reach);
+      t.read(DT, false);
+      expect([t.steer, t.tuck, t.brake, t.held, t.x, t.y]).toEqual([0, 0, 0, true, 0, 0]);
+      t.up(1);
+    }
+  });
+
+  it('steers at once for a thumb that comes down at its edge', () => {
+    const t = state();
+    t.down(1, t.cx - t.reach, t.cy);
     t.read(DT, false);
-    expect(t.steer).toBe(1);
-    t.move(1, 330 - 1.2 * t.reach, 700);
+    expect(t.steer).toBeLessThan(-0.3);
+    t.move(1, t.cx - 1.35 * t.reach, t.cy);
     t.read(DT, false);
-    expect(t.steer).toBeLessThan(0);
+    expect(t.steer).toBe(-1);
+  });
+
+  it('is full at its edge and stays full beyond it', () => {
+    const t = state();
+    grab(t, 1, -1);
+    t.read(DT, false);
+    expect(t.steer).toBe(-1);
+    t.move(1, t.cx - 3 * t.reach, t.cy);
+    t.read(DT, false);
+    expect([t.steer, t.x]).toEqual([-1, -1]);
+    t.move(1, t.cx, t.cy);
+    t.read(DT, false);
+    expect(t.steer).toBe(0);
   });
 
   it('brakes down, pushes up and leaves straight when lifted', () => {
     const t = state();
-    t.down(1, 190, 650);
-    t.move(1, 190, 650 + t.reach);
+    grab(t, 1, 0, 1);
     t.read(DT, false);
     expect([t.brake, t.tuck, t.push]).toEqual([1, 0, false]);
-    t.move(1, 190, 650 - t.reach);
+    t.move(1, t.cx, t.cy - t.reach);
     t.read(DT, false);
     expect([t.brake, t.tuck, t.push]).toEqual([0, 1, true]);
-    t.move(1, 190 + t.reach, 640);
+    t.move(1, t.cx + t.reach, t.cy);
     t.up(1);
     t.read(DT, false);
-    expect([t.steer, t.tuck, t.brake, t.shown, t.count]).toEqual([0, 0, 0, false, 0]);
+    expect([t.steer, t.tuck, t.brake, t.held, t.count]).toEqual([0, 0, 0, false, 0]);
   });
 
   it('reaches full deflection also beside the edge of the picture', () => {
     const t = state();
-    t.side = 'right';
-    t.down(1, W - 34, 700);
-    t.move(1, W - 4, 700);
+    t.place(W - 34, H - 40);
+    t.down(1, t.cx, t.cy);
+    t.move(1, W - 4, t.cy);
     t.read(DT, false);
     expect(t.steer).toBe(1);
-    const low = state();
-    low.down(1, 190, H - 40);
-    low.move(1, 190, H - 6);
-    low.read(DT, false);
-    expect(low.brake).toBe(1);
+    t.move(1, t.cx, H - 6);
+    t.read(DT, false);
+    expect(t.brake).toBe(1);
   });
 
   it('keeps full steering while the thumb slides down its arc', () => {
     const t = state();
-    t.down(1, 190, 650);
-    t.move(1, 190 + t.reach, 650 + 0.4 * t.reach);
+    grab(t, 1, 1, 0.4);
     t.read(DT, false);
     expect([t.steer, t.brake]).toEqual([1, 0]);
-  });
-
-  it('gives braking and pushing to a second thumb', () => {
-    const t = state(844, 390);
-    t.down(1, 150, 280);
-    t.move(1, 150 + t.reach, 280);
-    expect(t.down(2, 350, 280)).toBe('speed');
-    t.move(2, 390, 280 + t.reach);
-    t.read(DT, false);
-    expect([t.steer, t.brake]).toEqual([1, 1]);
-    t.up(1);
-    t.read(DT, false);
-    expect([t.steer, t.brake]).toEqual([0, 1]);
-    t.move(2, 390 - t.reach, 280 + t.reach);
-    t.read(DT, false);
-    expect(t.steer).toBe(-1);
   });
 });
 
 describe('looking around', () => {
-  it('happens in the upper part and steers nothing', () => {
+  it('happens above the stick and steers nothing', () => {
     const t = state();
     expect(t.down(1, 200, 100)).toBe('look');
     t.move(1, 240, 90);
     t.move(1, 260, 90);
     t.read(DT, false);
-    expect([t.looking, t.steer, t.tuck, t.shown]).toEqual([true, 0, 0, false]);
+    expect([t.looking, t.steer, t.tuck, t.held]).toEqual([true, 0, 0, false]);
     const d = { x: 0, y: 0 };
     t.look(d);
     expect(d).toEqual({ x: 60, y: -10 });
@@ -145,27 +157,34 @@ describe('looking around', () => {
     expect(d).toEqual({ x: 0, y: 0 });
   });
 
-  it('has the half beside the stick for itself, at any height, on the side that the setting gives it', () => {
-    for (const [side, own, free] of [['left', 60, W - 60], ['right', W - 60, 60]] as const)
-      for (const y of [420, 600, H - 30]) {
-        const t = state();
-        t.side = side;
-        expect(t.down(1, own, y)).toBe('stick');
-        expect(t.down(2, free, y)).toBe('look');
-        t.move(1, own + (side === 'left' ? t.reach : -t.reach), y);
-        t.move(2, free + 20, y);
-        t.read(DT, false);
-        expect([Math.abs(t.steer), t.looking]).toEqual([1, true]);
+  it('has everything but the corner of the stick, also for the other thumb', () => {
+    for (const side of ['left', 'right'] as const) {
+      const t = new TouchState();
+      t.side = side;
+      t.size(W, H);
+      const far = side === 'right' ? 60 : W - 60;
+      const edge = side === 'right' ? W - 4 : 4;
+      for (const [x, y] of [[far, H - 30], [far, 420], [t.cx, H * 0.6]]) {
+        expect(t.down(1, x, y)).toBe('look');
+        t.up(1);
       }
+      expect(t.down(1, edge, H - 4)).toBe('stick');
+      t.up(1);
+      grab(t, 1, side === 'right' ? -1 : 1);
+      expect(t.down(2, far, 600)).toBe('look');
+      t.move(2, far + 20, 600);
+      t.read(DT, false);
+      expect([Math.abs(t.steer), t.looking]).toEqual([1, true]);
+      expect(t.down(3, t.cx, t.cy)).toBe('none');
+    }
   });
 
-  it('has the whole picture on a lift, and takes over a thumb that steered before', () => {
+  it('has the whole picture on a lift, takes over a thumb that steered before and gives it back', () => {
     const t = state();
-    t.down(1, 80, 700);
-    t.move(1, 80 + t.reach, 700);
+    grab(t, 1, -1);
     t.roam(true);
     t.read(DT, false);
-    expect([t.steer, t.shown, t.looking]).toEqual([0, false, true]);
+    expect([t.steer, t.held, t.steers, t.looking]).toEqual([0, false, false, true]);
     const d = { x: 0, y: 0 };
     t.look(d);
     expect(d).toEqual({ x: 0, y: 0 });
@@ -174,8 +193,13 @@ describe('looking around', () => {
       expect(t.down(2, x, y)).toBe('look');
       t.up(2);
     }
+    t.down(3, t.cx + 0.8 * t.reach, t.cy);
     t.roam(false);
-    expect(t.down(3, 80, 700)).toBe('stick');
+    t.read(DT, false);
+    expect([t.steer, t.held, t.looking]).toEqual([0, true, false]);
+    t.move(3, t.cx - 0.2 * t.reach, t.cy);
+    t.read(DT, false);
+    expect(t.steer).toBe(-1);
   });
 
   it('does not jump when a second finger comes or the first one goes', () => {
@@ -231,12 +255,11 @@ describe('buttons', () => {
     expect(t.jump).toBe(false);
   });
 
-  it('leaves the steering to the thumb on the picture', () => {
+  it('leaves the steering to the thumb on the stick', () => {
     const t = state();
-    t.down(1, 100, 700);
-    t.move(1, 100 + t.reach, 700);
-    t.down(2, 340, 760, 'jump');
-    t.move(2, 340 - t.reach, 760);
+    t.down(2, 60, 760, 'jump');
+    grab(t, 1, 1);
+    t.move(2, 60 - t.reach, 760);
     t.read(DT, false);
     expect([t.steer, t.jump]).toEqual([1, true]);
   });
@@ -245,37 +268,34 @@ describe('buttons', () => {
 describe('in the air', () => {
   it('does not spin a skier who holds a turn over a crest', () => {
     const t = state();
-    t.down(1, 190, 700);
-    t.move(1, 190 + t.reach, 700);
+    grab(t, 1, 1);
     for (let i = 0; i < 60; i++) t.read(DT, false);
     t.read(DT, true);
     expect(t.airYaw).toBe(0);
-    t.move(1, 190 - t.reach, 700);
+    t.move(1, t.cx - t.reach, t.cy);
     t.read(DT, true);
     expect(t.airYaw).toBe(-1);
   });
 
   it('does not spin a skier who lets a turn and a tuck go up there', () => {
     const t = state();
-    t.down(1, 190, 600);
-    t.move(1, 190 + t.reach, 600 - t.reach);
+    grab(t, 1, 1, -1);
     for (let i = 0; i < 60; i++) t.read(DT, false);
     t.read(DT, true);
     for (let k = 10; k >= 0; k--) {
-      t.move(1, 190 + (t.reach * k) / 10, 600 - (t.reach * k) / 10);
+      t.move(1, t.cx + (t.reach * k) / 10, t.cy - (t.reach * k) / 10);
       t.read(DT, true);
       expect([Math.abs(t.airYaw), Math.abs(t.airPitch)]).toEqual([0, 0]);
     }
-    t.move(1, 190, 600 - t.reach);
+    t.move(1, t.cx, t.cy - t.reach);
     t.read(DT, true);
     expect(t.airPitch).toBe(1);
   });
 
   it('takes the spin of a jump that was meant', () => {
     const t = state();
-    t.down(1, 100, 700);
-    t.move(1, 100 + t.reach, 700);
-    t.down(2, 340, 760, 'jump');
+    grab(t, 1, 1);
+    t.down(2, 60, 760, 'jump');
     t.read(DT, false);
     t.up(2);
     t.read(DT, false);
@@ -320,15 +340,14 @@ describe('fingers that get lost', () => {
       for (const id of on) t.up(id, r() < 0.5);
       t.read(DT, false);
       t.read(DT, false);
-      expect([t.count, t.steer, t.tuck, t.brake, t.wedge, t.jump, t.push, t.shown, t.looking]).toEqual([0, 0, 0, 0, 0, false, false, false, false]);
+      expect([t.count, t.steer, t.tuck, t.brake, t.wedge, t.jump, t.push, t.held, t.looking]).toEqual([0, 0, 0, 0, 0, false, false, false, false]);
     }
   });
 
   it('take the place of a finger with the same number whose end never came', () => {
     const t = state();
-    t.down(1, 100, 700);
-    t.move(1, 170, 700);
-    t.down(1, 300, 700);
+    grab(t, 1, 1);
+    t.down(1, t.cx, t.cy);
     t.read(DT, false);
     expect([t.count, t.steer]).toEqual([1, 0]);
   });
@@ -343,8 +362,7 @@ describe('Input', () => {
     vi.stubGlobal('addEventListener', () => {});
     const i = new Input(() => {});
     i.touch.size(W, H);
-    i.touch.down(1, 190, 700);
-    i.touch.move(1, 190 - i.touch.reach, 700 + i.touch.reach);
+    grab(i.touch, 1, -1, 1);
     const c = blank();
     i.read(DT, c);
     expect([c.steer, c.brake, c.back]).toEqual([-1, 1, true]);
@@ -380,6 +398,12 @@ describe('the one button', () => {
   it('offers to skip a ride at its beginning only', () => {
     expect(next({ riding: true, cue: null, canSkip: true, seated: 2 })).toBe('skipride');
     expect(next({ riding: true, cue: null, canSkip: true, seated: 20 })).toBe(null);
+  });
+
+  it('offers to skip every walk: out of a cabin and back to the run', () => {
+    expect(next({ riding: true, leaving: true, cue: null, canSkip: true })).toBe('skipwalk');
+    expect(next({ riding: true, leaving: true, cue: null })).toBe(null);
+    expect(next({ mode: 'walk', foot: 'led', off: true })).toBe('skipwalk');
   });
 
   it('is the way back beside the run, the skis on foot, the restart in a race', () => {
@@ -440,6 +464,8 @@ describe('what the pause offers', () => {
     expect(at({ mode: 'ski', off: true, station: true })).toEqual(['board', 'way', 'feetoff', 'camera']);
     expect(at({ riding: true, cue: 'fast', canSkip: true })).toEqual(['skipqueue', 'fast', 'leave', 'camera']);
     expect(at({ riding: true, cue: null, canSkip: true, seated: 60 })).toEqual(['skipride', 'camera']);
+    expect(at({ riding: true, leaving: true, cue: null, canSkip: true })).toEqual(['skipwalk', 'camera']);
+    expect(at({ mode: 'walk', foot: 'led', off: true })).toEqual(['skipwalk', 'camera']);
     expect(at({ mode: 'walk', foot: 'walk', off: true })).toEqual(['feeton', 'way', 'camera']);
     expect(at({ mode: 'ski', game: 'race' })).toEqual(['camera']);
   });

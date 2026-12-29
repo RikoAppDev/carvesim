@@ -137,7 +137,8 @@ The picture belongs to the slope. The middle 70 % of the width between 25 % and 
 | way of a lift | in the place of the speed | on a lift |
 | small map | upper right on a phone, lower right on a large screen | faint above 30 km/h unless another piste is near; not on a lift and not in a lesson |
 | the line | upper edge | one message, hint or request at a time |
-| one button | lower corner at the thumb | the jump, or what is most likely done next |
+| stick | lower right corner | while there is something to steer; the setting `steer` puts it on the left and the button on the right |
+| one button | the other lower corner | the jump, or what is most likely done next |
 
 `src/ui/notices.ts` decides what stands on the line and knows nothing of the page. Messages (`GameUI.say`) come by rank: danger, race, rule, information. They stay for 2.5 s at most, the same rule is not repeated for 30 s, information waits until the skier is slower than 30 km/h. Hints stand until they are taken back: `GameUI.hint(name, text, { draw })` shows one, `GameUI.hint(name, null)` belongs to the moment in which the player has done it. `src/ui/hud.ts` draws the numbers and the line, `src/ui/hud.css` places them. Numbers have a dark edge instead of a box, so they can be read on snow and on rock.
 
@@ -145,7 +146,7 @@ The picture belongs to the slope. The middle 70 % of the width between 25 % and 
 
 | File | Content |
 |---|---|
-| `src/game/touch.ts` | `TouchState`: what the fingers on the glass mean, without browser. The first finger on the half away from the buttons is a stick whose centre follows it, a second one there takes over the speed. On the other half, in the upper 40 % and anywhere on a lift after the queue (`roam`) a finger looks around, and one on a button may steer as well. `nextMove`: the one thing most likely done next. `allMoves`: everything else, for the pause. `OneButton`: keeps that button without flicker and removes what a lift asked for in the frame in which it is over, also from under a finger. `setOff`: a push at a start first turns the skier into the run. `FirstRide`: the three hints of the first run |
+| `src/game/touch.ts` | `TouchState`: what the fingers on the glass mean, without browser. The stick stays in its corner; a finger that comes down within 1.7 radii of its middle steers. Everywhere else, and anywhere on a lift after the queue (`roam`), a finger looks around, and one on a button steers as long as no other one is on the stick. `nextMove`: the one thing most likely done next. `allMoves`: everything else, for the pause. `OneButton`: keeps that button without flicker and removes what a lift asked for in the frame in which it is over, also from under a finger. `setOff`: a push at a start first turns the skier into the run. `FirstRide`: the three hints of the first run |
 | `src/ui/touch.ts` | `TouchLayer`: events of the browser, stick and buttons. Moves only `transform` and `opacity`, writes nothing that has not changed |
 | `src/game/look.ts` | `Look`: the view as fingers, mouse and right stick turn it. Whoever turns it owns it (`mine`): it stays on a lift, while standing, lying and walking, and goes back 0.6 s after the last touch while skiing, within a second of setting off, and at a `call` (the chair comes, bar up, getting off, the player does something). `Game.turnView` holds these rules and the views that the game leads by itself |
 | `src/game/input.ts` | keys, gamepad and fingers become one `ControlInput`; the last one used decides which signs are shown |
@@ -157,7 +158,7 @@ The picture belongs to the slope. The middle 70 % of the width between 25 % and 
 | `src/ui/phone.css` | classes on the page: `tall` (a phone upright), `wide` (on its side), `large` (everything else), `coarse` (fingers are the only pointer); `fingers` on the interface while fingers steer. Menus on small screens are here, the run is in `hud.css` |
 | `src/ui/awake.ts` | keeps the screen on while somebody skis |
 
-The stick answers on a curve: 7 % of the way is dead, half the steering lies at 70 %. The centre stays within one radius of the thumb, so a change of direction works at once however far the thumb has wandered. In the air only a movement away from the middle turns or tucks, so letting the stick go does not spin the skier. A finger that the system takes away counts as lifted. Going to the background, turning the phone while moving, and a lost gamepad pause the game.
+The stick answers on a curve: 7 % of the way is dead, half the steering lies at 70 %. It never moves. Nobody hits its middle without looking, so a thumb that comes down up to 0.35 radii beside it starts neutral there. In the air only a movement away from the middle turns or tucks, so letting the stick go does not spin the skier. A finger that the system takes away counts as lifted. Going to the background, turning the phone while moving, and a lost gamepad pause the game.
 
 ## In front of the camera
 
@@ -189,7 +190,7 @@ The tracker is a guess from a flat picture and errs in two ways that the code pu
 | `src/physics/walk.ts` | `Walker`: planted feet, speed from slope and snow, taking the skis off and putting them on |
 | `src/game/spawns.ts` | places to stand: starts, jumps on the map, getting up between trees, search for a freeride line |
 | `src/game/way.ts` | `WayFinder`: A* on a 2 m raster within 400 m, 3 ms per frame; `Guide` follows the way |
-| `src/game/onfoot.ts` | the key for the skis, the way to the run with its time lapse, the mountain rescue |
+| `src/game/onfoot.ts` | the key for the skis, the way to the run on foot or left out in the dark (`skip`: when no way is found within 1.5 s, the nearest safe start), the mountain rescue |
 
 Lifts: one clock per lift moves all its carriers, so slowing down can never make one of them jump.
 
@@ -199,13 +200,14 @@ Lifts: one clock per lift moves all its carriers, so slowing down can never make
 | `src/lifts/corral.ts`, `gates.ts` | lanes, gates and loading line from type, seats and capacity; what is drawn and what is solid |
 | `src/lifts/queue.ts`, `people.ts` | who stands where, who goes to which carrier, side steps into a gap of the lane beside; reused figures for the crowd renderer |
 | `src/lifts/ride.ts` | the player from the queue to the snow at the top: board, ride, get off in the window of ±0.9 s, or miss it |
+| `src/lifts/alight.ts` | `Alighting`: the others on their way out of a cabin: in a file through the door, to a place beside the way, onto the skis, down to the run |
 | `src/lifts/unload.ts` | way off the ramp: past the turning carriers, 1.5 m clear on either side, at 4 to 15 km/h without a key |
 | `src/lifts/exit.ts` | planned way from the place of getting off to the piste, by either side of the wheel |
 | `src/lifts/envelope.ts` | clearance envelope of all carriers after the Austrian and Bavarian rules named there; whatever is placed asks it first |
 | `src/lifts/attendant.ts` | slows or stops a lift for somebody in the way; the carrier that still arrives pushes and does not pass through |
 | `src/game/escort.ts` | leads a skier who got up in a station out of it by holding the keys |
 
-`check:clearance` moves every carrier along all lifts, `check:getoff` rides them with every way of getting off, `check:guard` puts somebody in the way of the carriers, `check:company` skips rides and looks for the people who shared them.
+`check:clearance` moves every carrier along all lifts, `check:getoff` rides them with every way of getting off, `check:guard` puts somebody in the way of the carriers, `check:company` skips rides and looks for the people who shared them, `check:afoot` follows everybody who walks out of a cabin: the legs move with the way, nobody stands in somebody else, the skis are put on and do not appear.
 
 In mode `lift` `state.lift` tells the pose solver the phase, the seat and how far sitting down and the bar have moved (0 to 1); limbs are not animated in `src/lifts`.
 

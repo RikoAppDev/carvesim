@@ -570,8 +570,9 @@ export class GameUI implements App {
   private applySettings(): void {
     document.documentElement.lang = this.settings.language;
     this.ui.classList.toggle('calm', this.settings.reducedMotion);
-    this.ui.classList.toggle('left-hand', this.settings.hand === 'left');
+    this.ui.classList.toggle('stick-left', this.settings.steer === 'left');
     this.touch?.words(this.settings.language);
+    this.touch?.size();
   }
 }
 
